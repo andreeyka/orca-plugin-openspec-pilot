@@ -2,8 +2,9 @@
   "manifestVersion": 2,
   "id": "openspec-pilot",
   "name": "OpenSpec Pilot",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Single-workspace OpenSpec pilot and instrument panel for Orca: five-stage spec-driven workflow, Superpowers conflict preflight, cross-agent OpenSpec 2.4 commands, structured specification and task package inspector, inputless chat targeting, and GitHub/GitLab pull and merge request tracking.",
+  "repository": "https://github.com/andreeyka/orca-plugin-openspec-pilot",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.248"
@@ -25,9 +26,10 @@
       {
         "key": "defaultMode",
         "title": "Default workspace mode",
-        "description": "Start workspaces in OpenSpec Pilot mode or quiet Free chat mode.",
+        "description": "How new workspaces start. You can switch any workspace between OpenSpec Pilot and Free chat at the top of the panel.",
         "type": "string",
         "enum": ["pilot", "free"],
+        "enumLabels": ["OpenSpec Pilot", "Free chat"],
         "default": "pilot"
       }
     ]

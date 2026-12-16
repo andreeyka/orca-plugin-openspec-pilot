@@ -1,0 +1,397 @@
+import { assert, test } from 'orca/testing'
+import { collectCheckpoints, parseChangeArtifacts, pathsOverlap } from './spec-parser'
+
+const SAMPLE_PROPOSAL = `# Proposal
+
+## Why
+
+<!-- Template hint that should be ignored -->
+
+Teams need reliable outbound webhook delivery with clear retry semantics so partner integrations recover cleanly from brief outages.
+
+Second paragraph stays out of the summary.
+
+## Capabilities
+
+### New Capabilities
+<!-- Placeholder comment: - \`<capability-path>\`: ignored -->
+- \`<capability-path>\`: placeholder ignored
+- \`webhooks\`: Outbound event delivery and retries
+- auth/oauth: Signed token exchange
+
+### Modified Capabilities
+- \`<existing-capability-path>\`: placeholder ignored
+- billing: Track webhook usage counts
+
+## Open Questions
+
+<!-- Commented out question -->
+- Should retry backoff cap at 15 minutes or 1 hour?
+- [x] Resolved question that should not appear
+`
+
+const SAMPLE_SPEC_WEBHOOKS = `# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: Idempotent retries
+Deliveries SHALL carry a stable idempotency key and retry transient failures with backoff.
+
+#### Scenario: Transient server error triggers retry
+- **WHEN** the target endpoint responds with HTTP 503
+- **THEN** the worker schedules an exponential retry keeping the same delivery key
+
+## MODIFIED Requirements
+
+### Requirement: Signature verification
+Payloads SHALL include an HMAC-SHA256 signature header.
+
+#### Scenario: Signed payload accepted
+- **WHEN** a webhook event is dispatched
+- **THEN** the request carries a valid signature header
+
+## REMOVED Requirements
+
+### Requirement: Legacy plain-text hooks
+**Reason**: Replaced by signed JSON payloads.
+
+## RENAMED Requirements
+
+- FROM: \`### Requirement: Basic event push\`
+- TO: \`### Requirement: Structured event delivery\`
+`
+
+const SAMPLE_DESIGN = `# Design
+
+## Decisions
+
+1. **Per-endpoint delivery queue**
+   - *Decision:* Partition outbound deliveries by endpoint ID so one slow consumer never stalls others.
+   - *Alternatives considered:* Single global queue.
+
+2. **HMAC-SHA256 header signing**
+   - *Rationale:* Standard verification without extra runtime dependencies.
+
+### Use deterministic jitter
+- *Decision:* Spread retries smoothly.
+
+- **Dead-letter retention**: Keep failed events for 7 days.
+
+## Open Questions
+
+<!-- Ignored template comment -->
+- What maximum payload size should be enforced?
+`
+
+const SAMPLE_TASKS = `# Tasks
+
+## 1. Queue Core and Retry Policy
+
+Covers: webhooks/Idempotent retries, billing
+Files: src/webhooks/queue.ts, \`src/webhooks/retry.ts\`
+Depends on: none
+
+- [x] 1.1 Implement delivery queue and exponential backoff retry scheduler
+- [ ] 1.2 Add unit tests verifying idempotent retry keys via vitest
+
+## 2. Signature Verification
+
+Covers: webhooks/Signature verification
+Files: src/webhooks/sign.ts
+Depends on: 1
+
+- [ ] 2.1 Sign outbound payloads with HMAC-SHA256 and check headers in tests
+
+## Workflow follow-up
+
+- [ ] Archive change after review
+`
+
+test('parseChangeArtifacts parses proposal, delta specs, design decisions, open questions, and task packages', () => {
+  const parsed = parseChangeArtifacts({
+    proposal: SAMPLE_PROPOSAL,
+    design: SAMPLE_DESIGN,
+    tasks: SAMPLE_TASKS,
+    specs: [
+      { path: 'specs/webhooks/spec.md', text: SAMPLE_SPEC_WEBHOOKS },
+      {
+        path: 'specs/auth/oauth/spec.md',
+        text: `## ADDED Requirements\n\n### Requirement: Token exchange\nExchange signed tokens.\n\n#### Scenario: Valid grant\n- **WHEN** a grant arrives\n- **THEN** a token is issued\n`
+      }
+    ]
+  })
+
+  assert.equal(
+    parsed.why,
+    'Teams need reliable outbound webhook delivery with clear retry semantics so partner integrations recover cleanly from brief outages.'
+  )
+  assert.deepEqual(parsed.declaredCapabilities, ['webhooks', 'auth/oauth', 'billing'])
+  assert.deepEqual(parsed.openQuestions, [
+    { source: 'proposal.md', text: 'Should retry backoff cap at 15 minutes or 1 hour?' },
+    { source: 'design.md', text: 'What maximum payload size should be enforced?' }
+  ])
+  assert.deepEqual(parsed.decisions, [
+    'Per-endpoint delivery queue',
+    'HMAC-SHA256 header signing',
+    'Use deterministic jitter',
+    'Dead-letter retention'
+  ])
+
+  assert.equal(parsed.requirements.length, 5)
+  assert.deepEqual(
+    parsed.requirements.map((req) => [req.capability, req.delta, req.name]),
+    [
+      ['webhooks', 'ADDED', 'Idempotent retries'],
+      ['webhooks', 'MODIFIED', 'Signature verification'],
+      ['webhooks', 'REMOVED', 'Legacy plain-text hooks'],
+      ['webhooks', 'RENAMED', 'Structured event delivery'],
+      ['auth/oauth', 'ADDED', 'Token exchange']
+    ]
+  )
+  assert.equal(parsed.requirements[0].summary, 'Deliveries SHALL carry a stable idempotency key and retry transient failures with backoff.')
+  assert.deepEqual(parsed.requirements[0].scenarios, [
+    {
+      name: 'Transient server error triggers retry',
+      steps: [
+        '**WHEN** the target endpoint responds with HTTP 503',
+        '**THEN** the worker schedules an exponential retry keeping the same delivery key'
+      ]
+    }
+  ])
+  assert.equal(parsed.requirements[3].summary, 'Renamed from Basic event push')
+
+  assert.equal(parsed.packages.length, 2)
+  assert.deepEqual(parsed.packages[0], {
+    index: 1,
+    title: '1. Queue Core and Retry Policy',
+    covers: ['webhooks/Idempotent retries', 'billing'],
+    files: ['src/webhooks/queue.ts', 'src/webhooks/retry.ts'],
+    dependsOn: ['none'],
+    parallel: true,
+    tasks: [
+      {
+        id: '1.1',
+        text: '1.1 Implement delivery queue and exponential backoff retry scheduler',
+        done: true,
+        hasVerification: false
+      },
+      {
+        id: '1.2',
+        text: '1.2 Add unit tests verifying idempotent retry keys via vitest',
+        done: false,
+        hasVerification: true
+      }
+    ]
+  })
+  assert.equal(parsed.packages[1].dependsOn[0], '1')
+  assert.equal(parsed.packages[1].parallel, true)
+  assert.equal(parsed.packages[1].tasks[0].hasVerification, true)
+
+  assert.deepEqual(parsed.requirements[0].coveringTasks, ['1.1', '1.2'])
+  assert.deepEqual(parsed.requirements[1].coveringTasks, ['2.1'])
+  assert.deepEqual(parsed.requirements[4].coveringTasks, [])
+})
+
+test('parseChangeArtifacts handles plain markdown tasks without package metadata and links mentions', () => {
+  const parsed = parseChangeArtifacts({
+    proposal: null,
+    design: null,
+    tasks: `## Core work
+
+- [ ] Implement Idempotent retries for outbound events
+- [x] Verify dark mode toggle with orca plugin test .
+`,
+    specs: [
+      {
+        path: 'specs/webhooks/spec.md',
+        text: `## ADDED Requirements\n\n### Requirement: Idempotent retries\nRetry safely.\n`
+      }
+    ]
+  })
+
+  assert.equal(parsed.packages.length, 1)
+  assert.equal(parsed.packages[0].index, null)
+  assert.equal(parsed.packages[0].parallel, false)
+  assert.deepEqual(parsed.packages[0].files, [])
+  assert.equal(parsed.packages[0].tasks[0].id, null)
+  assert.equal(parsed.packages[0].tasks[0].hasVerification, false)
+  assert.equal(parsed.packages[0].tasks[1].hasVerification, true)
+  assert.equal(parsed.requirements[0].coveringTasks.length, 1)
+})
+
+test('pathsOverlap handles exact matches, directory containment, globs, and disjoint trees', () => {
+  assert.equal(pathsOverlap('src/worker.ts', './src/worker.ts'), true)
+  assert.equal(pathsOverlap('src/api', 'src/api/client.ts'), true)
+  assert.equal(pathsOverlap('src/api/', 'src/api/v1/client.ts'), true)
+  assert.equal(pathsOverlap('src/api', 'src/api-v2/client.ts'), false)
+  assert.equal(pathsOverlap('src/*.ts', 'src/handlers.ts'), true)
+  assert.equal(pathsOverlap('src/*.ts', 'src/handlers.tsx'), false)
+  assert.equal(pathsOverlap('src/*.ts', 'src/api/client.ts'), false)
+  assert.equal(pathsOverlap('src/*.ts', 'src/handlers.*'), true)
+  assert.equal(pathsOverlap('src/api/**', 'src/api/v1/x.ts'), true)
+  assert.equal(pathsOverlap('src/api/**', 'src/ui/**'), false)
+  assert.equal(pathsOverlap('*.json', 'orca-plugin.json'), true)
+  assert.equal(pathsOverlap('src/api', 'src/**/*.ts'), true)
+  assert.equal(pathsOverlap('src/api.ts', 'src/**/*.json'), false)
+  assert.equal(pathsOverlap('src/**/test.ts', 'src/a/b/test.ts'), true)
+  assert.equal(pathsOverlap('', 'src/worker.ts'), false)
+})
+
+test('collectCheckpoints surfaces calm pre-code checkpoints and respects dependencies', () => {
+  const parsed = parseChangeArtifacts({
+    proposal: SAMPLE_PROPOSAL,
+    design: SAMPLE_DESIGN,
+    tasks: `# Tasks
+
+## 1. Base Setup
+
+Covers: webhooks/Idempotent retries
+Files: src/api
+Depends on: none
+
+- [ ] 1.1 Set up base types
+
+## 2. Client Adapter
+
+Covers: webhooks/Signature verification
+Files: src/api/client.ts
+Depends on: none
+
+- [ ] 2.1 Build client adapter
+
+## 3. Dependent Integration
+
+Files: src/api/client.ts
+Depends on: 2
+
+- [ ] 3.1 Wire adapter after package 2
+
+## 4. Transitive Consumer
+
+Files: src/api/client.ts
+Depends on: 3
+
+- [ ] 4.1 Verify integration after package 3
+`,
+    specs: [
+      { path: 'specs/webhooks/spec.md', text: SAMPLE_SPEC_WEBHOOKS },
+      {
+        path: 'specs/auth/oauth/spec.md',
+        text: `## ADDED Requirements\n\n### Requirement: Token exchange\nExchange signed tokens.\n`
+      }
+    ]
+  })
+
+  const checkpoints = collectCheckpoints({
+    parsed,
+    hasTasksFile: true,
+    skipSpecs: false,
+    validation: {
+      valid: false,
+      issues: [
+        { level: 'ERROR', path: 'specs/auth/oauth/spec.md', message: 'Scenario is required' },
+        { level: 'WARNING', path: 'design.md', message: 'Consider noting rollback steps' }
+      ]
+    },
+    planDirtyForParallel: true,
+    tasksOlderThanSpecs: true
+  })
+
+  const byId = new Map(checkpoints.map((cp) => [cp.id, cp]))
+
+  const valErr = byId.get('validation-0')
+  assert.ok(valErr)
+  assert.equal(valErr.blockingApply, true)
+  assert.equal(valErr.tone, 'warning')
+  assert.equal(valErr.targetFile, 'specs')
+  assert.equal(valErr.fixAction, 'update')
+
+  const valWarn = byId.get('validation-1')
+  assert.ok(valWarn)
+  assert.equal(valWarn.blockingApply, false)
+  assert.equal(valWarn.tone, 'accent')
+
+  const openQuestions = checkpoints.filter((cp) => cp.id.startsWith('open-question-'))
+  assert.equal(openQuestions.length, 2)
+  assert.equal(openQuestions[0].targetFile, 'proposal.md')
+  assert.equal(openQuestions[0].fixAction, null)
+  assert.equal(openQuestions[1].targetFile, 'design.md')
+
+  const missingSpec = byId.get('missing-spec-billing')
+  assert.ok(missingSpec)
+  assert.equal(missingSpec.targetFile, 'proposal.md')
+  assert.equal(missingSpec.fixAction, 'update')
+
+  const uncovered = checkpoints.filter((cp) => cp.id.startsWith('uncovered-req-'))
+  assert.equal(uncovered.length, 1)
+  assert.equal(uncovered[0].targetFile, 'specs/auth/oauth/spec.md')
+  assert.equal(uncovered[0].targetItem, 'Requirement: Token exchange')
+  assert.equal(uncovered[0].title, 'Requirement has no linked task yet')
+
+  const overlaps = checkpoints.filter((cp) => cp.id.startsWith('parallel-overlap-'))
+  assert.deepEqual(
+    overlaps.map((cp) => cp.id),
+    ['parallel-overlap-1-2', 'parallel-overlap-1-3', 'parallel-overlap-1-4']
+  )
+  assert.equal(byId.has('parallel-overlap-2-3'), false)
+  assert.equal(byId.has('parallel-overlap-2-4'), false)
+  assert.equal(byId.has('parallel-overlap-3-4'), false)
+
+  assert.ok(byId.has('parallel-plan-uncommitted'))
+  assert.equal(byId.get('parallel-plan-uncommitted')?.targetFile, 'tasks.md')
+
+  assert.ok(byId.has('tasks-older-than-specs'))
+  assert.equal(byId.get('tasks-older-than-specs')?.tone, 'accent')
+  assert.equal(byId.get('tasks-older-than-specs')?.fixAction, 'update')
+
+  for (const cp of checkpoints) {
+    assert.ok(cp.tone === 'accent' || cp.tone === 'warning')
+    assert.equal(/\b(hole|broken|danger)\b/i.test(`${cp.title} ${cp.detail}`), false)
+  }
+})
+
+test('collectCheckpoints suppresses spec checks when skipSpecs is true and ignores serial/sequential plans for dirty check', () => {
+  const parsed = parseChangeArtifacts({
+    proposal: SAMPLE_PROPOSAL,
+    design: null,
+    tasks: `# Tasks
+
+## 1. First
+
+Files: src/a.ts
+Depends on: none
+
+- [ ] 1.1 Do first
+
+## 2. Second
+
+Files: src/a.ts
+Depends on: 1
+
+- [ ] 2.1 Do second
+
+## 3. Serial
+
+Files: src/a.ts
+Depends on: serial
+
+- [ ] 3.1 Do serial
+`,
+    specs: []
+  })
+
+  const checkpoints = collectCheckpoints({
+    parsed,
+    hasTasksFile: true,
+    skipSpecs: true,
+    validation: null,
+    planDirtyForParallel: true,
+    tasksOlderThanSpecs: false
+  })
+
+  assert.equal(checkpoints.some((cp) => cp.id.startsWith('missing-spec-')), false)
+  assert.equal(checkpoints.some((cp) => cp.id.startsWith('uncovered-req-')), false)
+  assert.equal(checkpoints.some((cp) => cp.id.startsWith('parallel-overlap-')), false)
+  assert.equal(checkpoints.some((cp) => cp.id === 'parallel-plan-uncommitted'), false)
+  assert.equal(checkpoints.some((cp) => cp.id === 'tasks-older-than-specs'), false)
+})

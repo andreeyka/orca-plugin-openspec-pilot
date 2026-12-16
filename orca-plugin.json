@@ -1,0 +1,43 @@
+{
+  "manifestVersion": 2,
+  "id": "openspec-pilot",
+  "name": "OpenSpec Pilot",
+  "version": "1.0.0",
+  "description": "Single-workspace OpenSpec pilot and instrument panel for Orca: five-stage spec-driven workflow, Superpowers conflict preflight, cross-agent OpenSpec 2.4 commands, structured specification and task package inspector, inputless chat targeting, and GitHub/GitLab pull and merge request tracking.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "openspec-pilot",
+        "title": "OpenSpec Pilot",
+        "icon": "layers",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "defaultMode",
+        "title": "Default workspace mode",
+        "description": "Start workspaces in OpenSpec Pilot mode or quiet Free chat mode.",
+        "type": "string",
+        "enum": ["pilot", "free"],
+        "default": "pilot"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "terminal:send" },
+    { "kind": "settings:own" },
+    { "kind": "storage:own" }
+  ]
+}

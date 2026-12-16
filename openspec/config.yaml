@@ -1,0 +1,71 @@
+schema: spec-driven
+context: |
+  Follow the repository instructions in AGENTS.md and CLAUDE.md where present.
+  Preserve the authority of existing architecture documents and active plans.
+  Link the relevant documents and avoid duplicating requirements.
+rules:
+  tasks:
+    - Give each item a stable number, an observable outcome and a verification step.
+    - 'Under each numbered "## N. Title" group heading, state "Covers: <capability>/<Requirement>, ..." (or "Covers: maintenance" when skip_specs is true), "Files: <paths or globs>" and "Depends on: <group numbers | none>".'
+    - Include a final coordinator task for documentation review against the integrated diff. Name affected documents and checks, or explain why no updates are needed.
+operations:
+  apply:
+    guidance:
+      - In a local Orca integration worktree, the coordinator owns tasks.md and automatically archives the assigned change after acceptance, before opening the MR. Workers and reviewers must leave the shared checklist and archive alone.
+      - After resuming, check the change ID, branch and any existing archive. An early completed instruction is not proof of acceptance. Closing a window does not trigger archive.
+      - After implementation, tests and review, the coordinator checks affected documentation against the full change, even for existing plans without a documentation task. Do this before marking the final review complete.
+      - By default work locally. Do not require MCP or a published branch for local tasks. Only for an explicit remote worker assignment, verify the published plan revision before dispatch through MCP. Remote workers leave openspec/ unchanged.
+  archive:
+    guidance:
+      - For local Orca, only the coordinator may finalize the assigned change. Check only the workers actually assigned to this change. Require acceptance, tests and required reviews on the integrated revision. Keep it open on failure.
+      - Before archiving, follow check-acceptance and report the documentation reviewed, updates and check results, or explain why no updates were needed. After sync, verify the resulting specs and any affected links.
+      - Check for an existing archive. Run strict change validation before archive, sync all deltas, then run openspec validate --all --strict and openspec validate --archived. Include the archive and current specs in the same MR as the implementation. Do not merge without explicit permission.
+lifecycle:
+  actions:
+    check-plan:
+      instructions: |
+        Check the change against the project rules and run strict change validation.
+        For parallel work, use the same committed plan for all workers.
+        Only the coordinator updates tasks.md after reviewing the evidence.
+    finish-local-change:
+      instructions: |
+        Only the local Orca coordinator assigned to this change may finalize it.
+        Skip this action in worker sessions and outside the assigned integration worktree.
+        Start the automatic archive step as part of finishing the workspace, before
+        submitting the integration branch for merge. Use only the assigned change ID.
+        Check for a previously verified archive of this change first.
+        Require all assigned workers to have finished, all tasks to be checked, and tests and
+        required reviews to have passed for the current integrated revision.
+        Read the archive instructions and complete check-acceptance, including
+        the documentation review, before running the archive command.
+        If any evidence is missing, keep the change open and report the reason.
+        Otherwise archive the change, update the affected specs, validate both the
+        current specs and the archive, and include the result in the same merge request.
+        Never merge, push or remove a workspace on the authority of this action alone.
+    check-acceptance:
+      instructions: |
+        Check that all tasks are complete and match the integrated diff.
+        Verify the project checks and the required review. Stop on missing evidence.
+        The coordinator compares the complete integrated diff against the approved
+        requirements and all affected documentation, including unchanged files.
+        Check relevant README and docs, CLI examples, API contracts, config and
+        .env.example, agent instructions, ADRs, changelog and OpenSpec deltas.
+        Follow repository conventions. Fix discrepancies within scope. Leave unrelated
+        issues for separate work. Run a full documentation audit only on request.
+        Run applicable documentation builds, link checks and example tests when
+        available. Otherwise check affected sections manually and state the limits.
+        Report reviewed paths, edits and results, or justify why no edits are needed.
+        After edits, repeat affected checks and required reviews on the final revision.
+        Keep the change open if discrepancies remain or required checks are missing
+        or failing. A completed checklist alone does not establish acceptance.
+        Do not merge without explicit approval.
+  triggers:
+    - on: change.apply.before
+      action: check-plan
+      mode: auto
+    - on: change.apply.completed
+      action: finish-local-change
+      mode: auto
+    - on: change.archive.before
+      action: check-acceptance
+      mode: auto

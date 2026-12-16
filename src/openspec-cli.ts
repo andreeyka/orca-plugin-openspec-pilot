@@ -1,0 +1,290 @@
+import type { Runner } from './pull-requests'
+
+export interface ArtifactNode {
+  id: string
+  status: 'done' | 'skipped' | 'ready' | 'blocked'
+  requires: string[]
+}
+
+export interface CliChangeStatus {
+  schemaName: string
+  isPlanningComplete: boolean
+  applyRequires: string[]
+  artifacts: ArtifactNode[]
+}
+
+export interface ValidationIssue {
+  level: 'ERROR' | 'WARNING' | 'INFO'
+  path: string
+  message: string
+}
+
+const CLI_TIMEOUT_MS = 10_000
+const SAFE_CHANGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/
+const ARTIFACT_STATUSES = new Set<ArtifactNode['status']>(['done', 'skipped', 'ready', 'blocked'])
+const VALIDATION_LEVELS = new Set<ValidationIssue['level']>(['ERROR', 'WARNING', 'INFO'])
+const STANDARD_ORDER = ['proposal', 'specs', 'design', 'tasks']
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isSafeChangeName(change: string): boolean {
+  return SAFE_CHANGE_NAME.test(change)
+}
+
+function parseArtifactNode(raw: unknown): ArtifactNode | null {
+  if (!isRecord(raw)) {
+    return null
+  }
+  const { id, status, requires } = raw
+  if (typeof id !== 'string' || id.length === 0) {
+    return null
+  }
+  if (typeof status !== 'string' || !ARTIFACT_STATUSES.has(status as ArtifactNode['status'])) {
+    return null
+  }
+  const deps = Array.isArray(requires) ? requires.filter((item): item is string => typeof item === 'string') : []
+  return { id, status: status as ArtifactNode['status'], requires: deps }
+}
+
+export async function readCliStatus(
+  run: Runner,
+  workspacePath: string,
+  change: string
+): Promise<CliChangeStatus | null> {
+  if (!isSafeChangeName(change)) {
+    return null
+  }
+  const output = await run('openspec', ['status', '--change', change, '--json'], {
+    cwd: workspacePath,
+    timeoutMs: CLI_TIMEOUT_MS
+  })
+  if (output === null) {
+    return null
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(output)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.artifacts)) {
+    return null
+  }
+  const artifacts: ArtifactNode[] = []
+  for (const item of parsed.artifacts) {
+    const node = parseArtifactNode(item)
+    if (!node) {
+      return null
+    }
+    artifacts.push(node)
+  }
+  const schemaName =
+    typeof parsed.schemaName === 'string' && parsed.schemaName.length > 0 ? parsed.schemaName : 'spec-driven'
+  const isPlanningComplete =
+    typeof parsed.isPlanningComplete === 'boolean'
+      ? parsed.isPlanningComplete
+      : typeof parsed.isComplete === 'boolean'
+        ? parsed.isComplete
+        : artifacts.every((artifact) => artifact.status === 'done' || artifact.status === 'skipped')
+  const applyRequires = Array.isArray(parsed.applyRequires)
+    ? parsed.applyRequires.filter((item): item is string => typeof item === 'string')
+    : []
+  return {
+    schemaName,
+    isPlanningComplete,
+    applyRequires,
+    artifacts
+  }
+}
+
+function artifactIdOf(entry: string): string {
+  const cleaned = entry.trim().replace(/^\.\//, '').replace(/\/+$/, '')
+  if (cleaned === 'proposal.md' || cleaned === 'proposal') {
+    return 'proposal'
+  }
+  if (cleaned === 'specs') {
+    return 'specs'
+  }
+  if (cleaned === 'design.md' || cleaned === 'design') {
+    return 'design'
+  }
+  if (cleaned === 'tasks.md' || cleaned === 'tasks') {
+    return 'tasks'
+  }
+  return cleaned.replace(/\.md$/i, '')
+}
+
+function isArtifactPresent(entry: string, id: string, presentFiles: string[]): boolean {
+  if (id === 'specs') {
+    return presentFiles.some((file) => file.startsWith('specs/') && file.endsWith('.md'))
+  }
+  const cleaned = entry.trim().replace(/^\.\//, '').replace(/\/+$/, '')
+  if (presentFiles.includes(cleaned)) {
+    return true
+  }
+  if (!cleaned.endsWith('.md')) {
+    return (
+      presentFiles.includes(`${cleaned}.md`) ||
+      presentFiles.some((file) => file.startsWith(`${cleaned}/`) && file.endsWith('.md'))
+    )
+  }
+  return false
+}
+
+function standardRequiresFor(id: string, idSet: Set<string>): string[] {
+  if (id === 'specs' || id === 'design') {
+    return idSet.has('proposal') ? ['proposal'] : []
+  }
+  if (id === 'tasks') {
+    const deps = ['specs', 'design'].filter((dep) => idSet.has(dep))
+    if (deps.length > 0) {
+      return deps
+    }
+    return idSet.has('proposal') ? ['proposal'] : []
+  }
+  return []
+}
+
+export function fallbackChangeStatus(
+  presentFiles: string[],
+  requiredArtifacts: string[],
+  skipSpecs: boolean
+): CliChangeStatus {
+  const normalizedFiles = presentFiles.map((file) => file.trim().replace(/^\.\//, ''))
+  const seen = new Set<string>()
+  const entries: { id: string; raw: string; order: number }[] = []
+
+  requiredArtifacts.forEach((raw, index) => {
+    const id = artifactIdOf(raw)
+    if (!id || seen.has(id)) {
+      return
+    }
+    seen.add(id)
+    entries.push({ id, raw, order: index })
+  })
+
+  entries.sort((a, b) => {
+    const rankA = STANDARD_ORDER.indexOf(a.id)
+    const rankB = STANDARD_ORDER.indexOf(b.id)
+    if (rankA !== -1 && rankB !== -1) {
+      return rankA - rankB
+    }
+    if (rankA !== -1) {
+      return -1
+    }
+    if (rankB !== -1) {
+      return 1
+    }
+    return a.order - b.order
+  })
+
+  const idSet = new Set(entries.map((entry) => entry.id))
+  const resolved = new Map<string, 'done' | 'skipped' | 'pending'>()
+
+  for (const entry of entries) {
+    if (entry.id === 'specs' && skipSpecs) {
+      resolved.set(entry.id, 'skipped')
+    } else if (isArtifactPresent(entry.raw, entry.id, normalizedFiles)) {
+      resolved.set(entry.id, 'done')
+    } else {
+      resolved.set(entry.id, 'pending')
+    }
+  }
+
+  const artifacts: ArtifactNode[] = entries.map((entry) => {
+    const requires = standardRequiresFor(entry.id, idSet)
+    const base = resolved.get(entry.id) ?? 'pending'
+    if (base === 'done' || base === 'skipped') {
+      return { id: entry.id, status: base, requires }
+    }
+    const depsSatisfied = requires.every((dep) => {
+      const state = resolved.get(dep)
+      return state === 'done' || state === 'skipped'
+    })
+    return {
+      id: entry.id,
+      status: depsSatisfied ? 'ready' : 'blocked',
+      requires
+    }
+  })
+
+  const isPlanningComplete = artifacts.every((artifact) => artifact.status === 'done' || artifact.status === 'skipped')
+  const applyRequires = idSet.has('tasks')
+    ? ['tasks']
+    : artifacts.filter((artifact) => artifact.status !== 'skipped').map((artifact) => artifact.id)
+
+  return {
+    schemaName: 'spec-driven',
+    isPlanningComplete,
+    applyRequires,
+    artifacts
+  }
+}
+
+function parseValidationIssue(raw: unknown): ValidationIssue | null {
+  if (!isRecord(raw)) {
+    return null
+  }
+  const levelRaw = typeof raw.level === 'string' ? raw.level.toUpperCase() : ''
+  if (!VALIDATION_LEVELS.has(levelRaw as ValidationIssue['level'])) {
+    return null
+  }
+  const message = typeof raw.message === 'string' ? raw.message.trim() : ''
+  if (!message) {
+    return null
+  }
+  const path = typeof raw.path === 'string' ? raw.path.trim() : ''
+  return {
+    level: levelRaw as ValidationIssue['level'],
+    path,
+    message
+  }
+}
+
+export async function readCliValidation(
+  run: Runner,
+  workspacePath: string,
+  change: string
+): Promise<{ valid: boolean; issues: ValidationIssue[] } | null> {
+  if (!isSafeChangeName(change)) {
+    return null
+  }
+  const output = await run('openspec', ['validate', change, '--type', 'change', '--strict', '--json'], {
+    cwd: workspacePath,
+    timeoutMs: CLI_TIMEOUT_MS,
+    allowNonZeroStdout: true
+  })
+  if (output === null) {
+    return null
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(output)
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.items) || parsed.items.length === 0) {
+    return null
+  }
+  const first = parsed.items[0]
+  if (!isRecord(first) || typeof first.valid !== 'boolean') {
+    return null
+  }
+  const rawIssues = first.issues === undefined ? [] : first.issues
+  if (!Array.isArray(rawIssues)) {
+    return null
+  }
+  const issues: ValidationIssue[] = []
+  for (const item of rawIssues) {
+    const issue = parseValidationIssue(item)
+    if (issue) {
+      issues.push(issue)
+    }
+  }
+  return {
+    valid: first.valid,
+    issues
+  }
+}

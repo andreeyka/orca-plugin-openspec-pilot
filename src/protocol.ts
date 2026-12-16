@@ -14,8 +14,6 @@ export type {
   TaskPackageItem
 } from './spec-parser'
 
-export type WorkspaceMode = 'pilot' | 'free'
-
 export type PilotStep = 'start' | 'build-plan' | 'review-plan' | 'apply' | 'verify-finish'
 
 export type ProcedureId =
@@ -100,6 +98,12 @@ export interface ChildWorkerStatus {
   state: 'working' | 'permission' | 'done' | 'active' | 'inactive'
 }
 
+export interface WorkspaceLockRecord {
+  lockedAt: number
+  boundChange: string | null
+  completedChange: string | null
+}
+
 export interface EmptyStartView {
   suggestedSlug: string
   ticket: Ticket | null
@@ -130,7 +134,10 @@ export interface WorkspaceSnapshot {
   workspaceId: string | null
   workspaceName: string | null
   branch: string | null
-  defaultMode: WorkspaceMode
+  openspecByDefault: boolean
+  sessionLocked: boolean
+  workspaceSealed: boolean
+  sealedNotice: string | null
   preflight: PreflightReport | null
   availableChanges: string[]
   emptyStart: EmptyStartView | null
@@ -157,19 +164,23 @@ declare module 'orca' {
     'workspace.get': { input: WorkspaceQueryInput | undefined; output: WorkspaceSnapshot }
     'workspace.pullRequests': { input: WorkspaceQueryInput | undefined; output: WorkspaceSnapshot }
     'procedure.run': {
-      input: { workspaceId: string; change: string | null; procedure: ProcedureId; terminalId: string }
-      output: { sent: boolean; message: string }
+      input: {
+        workspaceId: string
+        change: string | null
+        procedure: ProcedureId
+        terminalId: string | null
+        agent?: string | null
+      }
+      output: { sent: boolean; message: string; preparedText?: string | null }
     }
     'task.run': {
-      input: ChangeRef & { task: string; terminalId: string }
-      output: { sent: boolean; message: string }
+      input: ChangeRef & { task: string; terminalId: string | null; agent?: string | null }
+      output: { sent: boolean; message: string; preparedText?: string | null }
     }
     'chat.target': {
-      input: ChangeRef & { file: string; item?: string | null; terminalId: string }
-      output: { sent: boolean; focused: boolean; message: string }
+      input: ChangeRef & { file: string; item?: string | null; terminalId: string | null }
+      output: { sent: boolean; focused: boolean; message: string; preparedText?: string | null }
     }
-    'change.files': { input: ChangeRef; output: { files: string[]; truncated: boolean } }
-    'change.read': { input: ChangeRef & { path: string }; output: { text: string | null } }
     'change.edit': { input: ChangeRef & { path: string }; output: { opened: boolean; message: string } }
     'change.spend': { input: ChangeRef; output: { spend: ChangeSpendDetail | null } }
     'spend.history': { input: undefined; output: { history: SpendHistory | null } }

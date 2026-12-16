@@ -18,17 +18,23 @@ import {
   type Files
 } from './changes'
 import { CONFIG_FILE, parseConfig, type BoardConfig } from './config'
-import { fallbackChangeStatus, readCliStatus, readCliValidation, type CliChangeStatus, type ValidationIssue } from './openspec-cli'
+import {
+  fallbackChangeStatus,
+  readCliStatus,
+  readCliValidation,
+  type ArtifactNode,
+  type CliChangeStatus,
+  type ValidationIssue
+} from './openspec-cli'
 import { checkPreflight, type PreflightReport } from './preflight'
 import type {
   ActiveTaskView,
   ChangeRef,
   ChildWorkerStatus,
   EmptyStartView,
-  ProcedureId,
   PullRequest,
   Ticket,
-  WorkspaceMode,
+  WorkspaceLockRecord,
   WorkspaceQueryInput,
   WorkspaceSnapshot
 } from './protocol'
@@ -64,21 +70,41 @@ interface Located {
   root: string
   config: BoardConfig
   problems: string[]
-  defaultMode: WorkspaceMode
+  openspecByDefault: boolean
 }
 
 interface CachedTarget {
   change: string
-  directory: string
+  directory: string | null
   archived: boolean
   ticket: Ticket | null
 }
 
 const OPENSPEC = 'openspec'
 const RUNS_EXTENSION = '.jsonl'
+const LOCK_PREFIX = 'workspace-lock:'
 const DRIFT_THRESHOLD_MS = 2_000
 const GIT_TIMEOUT_MS = 5_000
 const READY_AGENT_STATES = new Set(['waiting', 'done'])
+
+const BASE_REF_CANDIDATES = [
+  'refs/remotes/origin/HEAD',
+  'refs/remotes/origin/main',
+  'refs/remotes/origin/master',
+  'refs/remotes/origin/develop',
+  'refs/heads/main',
+  'refs/heads/master',
+  'refs/heads/develop'
+]
+
+const SEALED_FALLBACK_ARTIFACTS: ArtifactNode[] = [
+  { id: 'proposal', status: 'done', requires: [] },
+  { id: 'specs', status: 'done', requires: ['proposal'] },
+  { id: 'design', status: 'done', requires: ['proposal'] },
+  { id: 'tasks', status: 'done', requires: ['specs', 'design'] }
+]
+
+const SEALED_REFUSAL = 'This workspace task is already completed. Create a new Orca workspace to start another task.'
 
 const isLocal = (workspace: WorkspaceRow): boolean => workspace.hostId === null || workspace.hostId === 'local'
 
@@ -139,6 +165,39 @@ function parseLinePaths(output: string | null): string[] {
     .filter((line) => line.length > 0)
 }
 
+function pickBaseRef(output: string | null, currentBranch: string | null): string | null {
+  const found = new Set(parseLinePaths(output))
+  if (found.size === 0) {
+    return null
+  }
+  const currentClean = (currentBranch ?? '').trim().replace(/^refs\/heads\//, '')
+  for (const candidate of BASE_REF_CANDIDATES) {
+    if (!found.has(candidate)) {
+      continue
+    }
+    const shortName = candidate.replace(/^refs\/(remotes\/origin|heads)\//, '')
+    if (shortName !== currentClean) {
+      return candidate
+    }
+  }
+  return null
+}
+
+function parseLockRecord(raw: unknown): WorkspaceLockRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null
+  }
+  const obj = raw as Record<string, unknown>
+  if (typeof obj.lockedAt !== 'number') {
+    return null
+  }
+  return {
+    lockedAt: obj.lockedAt,
+    boundChange: typeof obj.boundChange === 'string' && obj.boundChange.length > 0 ? obj.boundChange : null,
+    completedChange: typeof obj.completedChange === 'string' && obj.completedChange.length > 0 ? obj.completedChange : null
+  }
+}
+
 function childWorkersOf(located: Located, change: string, ticket: Ticket | null): ChildWorkerStatus[] {
   return located.others
     .filter((other) => {
@@ -182,6 +241,8 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     emptyStart: EmptyStartView | null
     task: ActiveTaskView | null
     preflight: PreflightReport | null
+    sessionLocked: boolean
+    workspaceSealed: boolean
   } | null = null
   let watched: { path: string; stop: () => void } | null = null
 
@@ -193,13 +254,46 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     watched = { path, stop: io.watch(path, () => orca.panels.post('board.changed', { at: Date.now() })) }
   }
 
-  async function readDefaultMode(): Promise<WorkspaceMode> {
+  async function readOpenspecByDefault(): Promise<boolean> {
     try {
-      const value = await orca.settings.get('defaultMode')
-      return value === 'free' ? 'free' : 'pilot'
+      const value = await orca.settings.get('openspecByDefault')
+      return value !== false
     } catch {
-      return 'pilot'
+      return true
     }
+  }
+
+  async function readWorkspaceLock(workspaceId: string): Promise<WorkspaceLockRecord | null> {
+    try {
+      return parseLockRecord(await orca.storage.get(`${LOCK_PREFIX}${workspaceId}`))
+    } catch {
+      return null
+    }
+  }
+
+  async function saveWorkspaceLock(
+    workspaceId: string,
+    previous: WorkspaceLockRecord | null,
+    next: WorkspaceLockRecord
+  ): Promise<WorkspaceLockRecord> {
+    if (
+      previous &&
+      previous.lockedAt === next.lockedAt &&
+      previous.boundChange === next.boundChange &&
+      previous.completedChange === next.completedChange
+    ) {
+      return previous
+    }
+    try {
+      await orca.storage.set(`${LOCK_PREFIX}${workspaceId}`, {
+        lockedAt: next.lockedAt,
+        boundChange: next.boundChange,
+        completedChange: next.completedChange
+      })
+    } catch {
+      // Ignore storage write failure; resolved state still holds in memory and git history
+    }
+    return next
   }
 
   async function locate(): Promise<Located | string> {
@@ -207,9 +301,9 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     if (!context) {
       return 'No workspace is focused'
     }
-    const [{ workspaces }, defaultMode] = await Promise.all([
+    const [{ workspaces }, openspecByDefault] = await Promise.all([
       orca.host.call('workspace.list', { includeStatus: true }),
-      readDefaultMode()
+      readOpenspecByDefault()
     ])
     const focused = pickFocused(workspaces, context.workspaceId, context.branch, context.displayName)
     if (typeof focused === 'string') {
@@ -223,24 +317,39 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     const root = `${workspace.path}/${OPENSPEC}`
     const { config, problems } = parseConfig(await io.text(`${root}/${CONFIG_FILE}`))
     const others = workspaces.filter((w) => w.id !== workspace.id && isLocal(w))
-    return { workspace, others, root, config, problems, defaultMode }
+    return { workspace, others, root, config, problems, openspecByDefault }
   }
 
   async function readGitChangesState(workspace: WorkspaceRow): Promise<{ dirtyPaths: string[]; touchedPaths: string[] }> {
     const porcelain = await io.run(
       'git',
-      ['status', '--porcelain', '--untracked-files=all', '--', 'openspec/changes'],
+      ['status', '--porcelain', '--untracked-files=all', '--', 'openspec/changes', 'openspec/specs'],
       { cwd: workspace.path, timeoutMs: GIT_TIMEOUT_MS }
     )
     const dirtyPaths = parsePorcelainPaths(porcelain)
     if (isDefaultBaseBranch(workspace.branch)) {
       return { dirtyPaths, touchedPaths: dirtyPaths }
     }
-    const committed = await io.run(
+    const refsOut = await io.run(
       'git',
-      ['show', '--pretty=format:', '--name-only', 'HEAD', '--', 'openspec/changes'],
+      ['for-each-ref', '--format=%(refname)', ...BASE_REF_CANDIDATES],
       { cwd: workspace.path, timeoutMs: GIT_TIMEOUT_MS }
     )
+    const baseRef = pickBaseRef(refsOut, workspace.branch)
+    let committed = baseRef
+      ? await io.run(
+          'git',
+          ['log', '--pretty=format:', '--name-only', `${baseRef}..HEAD`, '--', 'openspec/changes', 'openspec/specs'],
+          { cwd: workspace.path, timeoutMs: GIT_TIMEOUT_MS }
+        )
+      : null
+    if (committed === null) {
+      committed = await io.run(
+        'git',
+        ['show', '--pretty=format:', '--name-only', 'HEAD', '--', 'openspec/changes', 'openspec/specs'],
+        { cwd: workspace.path, timeoutMs: GIT_TIMEOUT_MS }
+      )
+    }
     const touched = [...new Set([...dirtyPaths, ...parseLinePaths(committed)])]
     return { dirtyPaths, touchedPaths: touched }
   }
@@ -249,7 +358,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     if (!io.mtime) {
       return { signature: mdFiles.join('|'), tasksOlderThanSpecs: false }
     }
-    const times = await Promise.all(mdFiles.map(async (file) => [file, await io.mtime!(  `${baseDir}/${file}`)] as const))
+    const times = await Promise.all(mdFiles.map(async (file) => [file, await io.mtime!(`${baseDir}/${file}`)] as const))
     const signature = times.map(([file, at]) => `${file}:${at ?? 0}`).join('|')
     const tasksAt = times.find(([file]) => file === 'tasks.md')?.[1] ?? null
     const specTimes = times
@@ -290,7 +399,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
   }
 
   async function activeAgentKind(preferred?: string | null): Promise<string | null> {
-    if (preferred !== undefined) {
+    if (preferred !== undefined && preferred !== null) {
       return preferred
     }
     try {
@@ -312,7 +421,10 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         workspaceId: null,
         workspaceName: null,
         branch: null,
-        defaultMode: 'pilot',
+        openspecByDefault: true,
+        sessionLocked: false,
+        workspaceSealed: false,
+        sealedNotice: null,
         preflight: null,
         availableChanges: [],
         emptyStart: null,
@@ -325,12 +437,13 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     }
 
     const agent = await activeAgentKind(query?.agent)
-    const [rootEntries, activeList, archivedDirs, preflight, gitState] = await Promise.all([
+    const [rootEntries, activeList, archivedDirs, preflight, gitState, existingLock] = await Promise.all([
       io.list(located.root),
       listChanges(io, located.root),
       listArchivedChanges(io, located.root),
       checkPreflight({ io, workspacePath: located.workspace.path, homeDir, agent }),
-      readGitChangesState(located.workspace)
+      readGitChangesState(located.workspace),
+      readWorkspaceLock(located.workspace.id)
     ])
 
     const hasOpenspecRoot = rootEntries !== null || activeList !== null
@@ -339,10 +452,16 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       watchPath(activeList !== null ? `${located.root}/changes` : located.root)
     }
 
+    const siblings = located.others
+      .filter((other) => !located.workspace.projectId || other.projectId === located.workspace.projectId)
+      .map((other) => ({ name: other.name, branch: other.branch }))
+
     const resolved = resolveWorkspaceTask({
       workspaceName: located.workspace.name,
       branch: located.workspace.branch,
       selectedChange: query?.selectedChange ?? null,
+      lock: existingLock,
+      siblings,
       hasOpenspecRoot,
       activeChanges,
       archivedDirs,
@@ -351,14 +470,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     })
 
     const targets = new Map<string, CachedTarget>()
-    for (const name of activeChanges) {
-      targets.set(name, {
-        change: name,
-        directory: `changes/${name}`,
-        archived: false,
-        ticket: ticketOf(name, located.config)
-      })
-    }
 
     if (resolved.kind === 'empty') {
       const procedures = emptyStartProcedures({
@@ -376,12 +487,23 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         hasOpenspecRoot: resolved.hasOpenspecRoot,
         procedures
       }
-      current = { located, targets, emptyStart, task: null, preflight }
+      current = {
+        located,
+        targets,
+        emptyStart,
+        task: null,
+        preflight,
+        sessionLocked: resolved.sessionLocked,
+        workspaceSealed: false
+      }
       return {
         workspaceId: located.workspace.id,
         workspaceName: located.workspace.name,
         branch: located.workspace.branch,
-        defaultMode: located.defaultMode,
+        openspecByDefault: located.openspecByDefault,
+        sessionLocked: resolved.sessionLocked,
+        workspaceSealed: false,
+        sealedNotice: null,
         preflight,
         availableChanges: resolved.inheritedChanges,
         emptyStart,
@@ -394,24 +516,41 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     }
 
     const archived = resolved.kind === 'archived'
-    const directory = archived ? `changes/${resolved.archiveDir}` : `changes/${resolved.change}`
-    const fullDir = `${located.root}/${directory}`
+    const onDiskDirectory = archived
+      ? resolved.archiveDir
+        ? `changes/${resolved.archiveDir}`
+        : null
+      : `changes/${resolved.change}`
+    const displayDirectory = onDiskDirectory ?? `changes/${ARCHIVE}/${resolved.change}`
     const ticket = ticketOf(resolved.change, located.config)
-    targets.set(resolved.change, { change: resolved.change, directory, archived, ticket })
+    targets.set(resolved.change, { change: resolved.change, directory: onDiskDirectory, archived, ticket })
 
-    const [listedFiles, metaText, proposalText, designText, tasksText, runsText] = await Promise.all([
-      listDirectoryMarkdownFiles(io, fullDir, located.config.exclude),
-      io.text(`${fullDir}/.openspec.yaml`),
-      io.text(`${fullDir}/proposal.md`),
-      io.text(`${fullDir}/design.md`),
-      io.text(`${fullDir}/tasks.md`),
-      located.config.runs ? io.text(`${fullDir}/${located.config.runs.file}`) : null
-    ])
+    await saveWorkspaceLock(located.workspace.id, existingLock, {
+      lockedAt: existingLock?.lockedAt ?? Date.now(),
+      boundChange: existingLock?.boundChange ?? resolved.change,
+      completedChange: archived ? resolved.change : (existingLock?.completedChange ?? null)
+    })
 
-    const specPaths = listedFiles.files.filter((file) => file.startsWith('specs/') && file.endsWith('.md'))
-    const specFiles = await Promise.all(
-      specPaths.map(async (path) => ({ path, text: (await io.text(`${fullDir}/${path}`)) ?? '' }))
-    )
+    const fullDir = onDiskDirectory ? `${located.root}/${onDiskDirectory}` : null
+    const [listedFiles, metaText, proposalText, designText, tasksText, runsText] = fullDir
+      ? await Promise.all([
+          listDirectoryMarkdownFiles(io, fullDir, located.config.exclude),
+          io.text(`${fullDir}/.openspec.yaml`),
+          io.text(`${fullDir}/proposal.md`),
+          io.text(`${fullDir}/design.md`),
+          io.text(`${fullDir}/tasks.md`),
+          located.config.runs ? io.text(`${fullDir}/${located.config.runs.file}`) : null
+        ])
+      : [{ files: [] as string[], truncated: false }, null, null, null, null, null]
+
+    const specPaths = fullDir
+      ? listedFiles.files.filter((file) => file.startsWith('specs/') && file.endsWith('.md'))
+      : []
+    const specFiles = fullDir
+      ? await Promise.all(
+          specPaths.map(async (path) => ({ path, text: (await io.text(`${fullDir}/${path}`)) ?? '' }))
+        )
+      : []
 
     const prQuery = {
       workspacePath: located.workspace.path,
@@ -434,16 +573,28 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     }
 
     const skipSpecs = isSkipSpecs(metaText)
-    const { signature, tasksOlderThanSpecs } = await readChangeTimes(fullDir, listedFiles.files)
-    const { status, validation } = await resolveCliChecks(
-      located,
-      resolved.change,
-      archived,
-      listedFiles.files,
-      skipSpecs,
-      signature,
-      preflight.openspecCli
-    )
+    const { signature, tasksOlderThanSpecs } = fullDir
+      ? await readChangeTimes(fullDir, listedFiles.files)
+      : { signature: 'sealed-no-dir', tasksOlderThanSpecs: false }
+    const { status, validation } = fullDir
+      ? await resolveCliChecks(
+          located,
+          resolved.change,
+          archived,
+          listedFiles.files,
+          skipSpecs,
+          signature,
+          preflight.openspecCli
+        )
+      : {
+          status: {
+            schemaName: 'spec-driven',
+            isPlanningComplete: true,
+            applyRequires: ['tasks'],
+            artifacts: SEALED_FALLBACK_ARTIFACTS
+          } satisfies CliChangeStatus,
+          validation: null
+        }
 
     const parsed = parseChangeArtifacts({
       proposal: proposalText,
@@ -452,7 +603,9 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       specs: specFiles
     })
     const planDirty =
-      !archived && gitState.dirtyPaths.some((path) => path.startsWith(`${OPENSPEC}/${directory}/`))
+      !archived &&
+      onDiskDirectory !== null &&
+      gitState.dirtyPaths.some((path) => path.startsWith(`${OPENSPEC}/${onDiskDirectory}/`))
     const checkpoints = archived
       ? []
       : collectCheckpoints({
@@ -491,12 +644,12 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     const task: ActiveTaskView = {
       change: resolved.change,
       archived,
-      directory,
+      directory: displayDirectory,
       step,
       schemaName: status.schemaName,
       artifacts: status.artifacts,
       tasks,
-      resume: resumeLine(tasksText, located.config.resumeLine),
+      resume: archived ? null : resumeLine(tasksText, located.config.resumeLine),
       ticket,
       pullRequests,
       pullRequestsUnknown,
@@ -507,12 +660,23 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       childWorkers: childWorkersOf(located, resolved.change, ticket)
     }
 
-    current = { located, targets, emptyStart: null, task, preflight }
+    current = {
+      located,
+      targets,
+      emptyStart: null,
+      task,
+      preflight,
+      sessionLocked: true,
+      workspaceSealed: resolved.workspaceSealed
+    }
     return {
       workspaceId: located.workspace.id,
       workspaceName: located.workspace.name,
       branch: located.workspace.branch,
-      defaultMode: located.defaultMode,
+      openspecByDefault: located.openspecByDefault,
+      sessionLocked: true,
+      workspaceSealed: resolved.workspaceSealed,
+      sealedNotice: resolved.sealedNotice,
       preflight,
       availableChanges: resolved.available,
       emptyStart: null,
@@ -560,37 +724,55 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     return state && target ? { located: state.located, target } : null
   }
 
-  async function fileOf(ref: ChangeRef, path: string): Promise<{ located: Located; relativePath: string } | null> {
+  async function fileOf(
+    ref: ChangeRef,
+    path: string
+  ): Promise<{ located: Located; directory: string; relativePath: string } | null> {
     const found = await targetOf(ref)
-    if (!found) {
+    if (!found || !found.target.directory) {
       return null
     }
-    const fullDir = `${found.located.root}/${found.target.directory}`
+    const directory = found.target.directory
+    const fullDir = `${found.located.root}/${directory}`
     const { files } = await listDirectoryMarkdownFiles(io, fullDir, found.located.config.exclude)
     if (files.includes(path)) {
-      return { located: found.located, relativePath: `${found.target.directory}/${path}` }
+      return { located: found.located, directory, relativePath: `${directory}/${path}` }
     }
     if (path === 'specs') {
       const firstSpec = files.find((candidate) => candidate.startsWith('specs/'))
       if (firstSpec) {
-        return { located: found.located, relativePath: `${found.target.directory}/${firstSpec}` }
+        return { located: found.located, directory, relativePath: `${directory}/${firstSpec}` }
       }
     }
     return null
   }
 
-  async function resolveReadyTerminal(
-    terminalId: string
-  ): Promise<{ agent: string | null } | { error: string }> {
+  async function resolveExecutionTarget(
+    terminalId: string | null,
+    preferredAgent?: string | null
+  ): Promise<
+    | { mode: 'terminal'; terminalId: string; agent: string | null }
+    | { mode: 'chat'; agent: string | null }
+    | { error: string }
+  > {
     const { agents } = await orca.host.call('agents.list')
-    const chosen = agents.find((agent) => agent.terminalId === terminalId)
-    if (!chosen) {
-      return { error: 'That agent terminal is gone' }
+    if (terminalId) {
+      const chosen = agents.find((agent) => agent.terminalId === terminalId)
+      if (!chosen) {
+        return { error: 'That agent terminal is gone' }
+      }
+      if (!READY_AGENT_STATES.has(chosen.state)) {
+        return { error: `The agent is ${chosen.state}; wait until it stops` }
+      }
+      return { mode: 'terminal', terminalId, agent: chosen.agent }
     }
-    if (!READY_AGENT_STATES.has(chosen.state)) {
-      return { error: `The agent is ${chosen.state}; wait until it stops` }
+    const chatAgents = agents.filter((agent) => !agent.terminalId)
+    if (chatAgents.length === 0) {
+      return { error: 'Pick an agent first' }
     }
-    return { agent: chosen.agent }
+    const matched =
+      (preferredAgent ? chatAgents.find((agent) => agent.agent === preferredAgent) : undefined) ?? chatAgents[0]
+    return { mode: 'chat', agent: matched.agent ?? preferredAgent ?? null }
   }
 
   orca.panels.handle('workspace.get', async (input) => snapshot(input, null))
@@ -598,18 +780,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
   orca.panels.handle('workspace.pullRequests', async (input) =>
     snapshot(input, { fresh: input?.fresh === true })
   )
-
-  orca.panels.handle('change.files', async (ref) => {
-    const found = await targetOf(ref)
-    return found
-      ? listDirectoryMarkdownFiles(io, `${found.located.root}/${found.target.directory}`, found.located.config.exclude)
-      : { files: [], truncated: false }
-  })
-
-  orca.panels.handle('change.read', async (ref) => {
-    const file = await fileOf(ref, ref.path)
-    return { text: file ? await io.text(`${file.located.root}/${file.relativePath}`) : null }
-  })
 
   orca.panels.handle('change.edit', async (ref) => {
     const file = await fileOf(ref, ref.path)
@@ -623,19 +793,22 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     return { opened: true, message: `Opened ${ref.path}` }
   })
 
-  orca.panels.handle('procedure.run', async ({ workspaceId, change, procedure, terminalId }) => {
-    const terminal = await resolveReadyTerminal(terminalId)
-    if ('error' in terminal) {
-      return { sent: false, message: terminal.error }
+  orca.panels.handle('procedure.run', async ({ workspaceId, change, procedure, terminalId, agent }) => {
+    const target = await resolveExecutionTarget(terminalId, agent)
+    if ('error' in target) {
+      return { sent: false, message: target.error }
     }
-    const freshSnap = await snapshot({ agent: terminal.agent, selectedChange: change }, null)
+    const freshSnap = await snapshot({ agent: target.agent, selectedChange: change }, null)
     if (freshSnap.workspaceId !== workspaceId || !current) {
       return { sent: false, message: 'The focused workspace changed; refresh the panel' }
+    }
+    if (freshSnap.workspaceSealed) {
+      return { sent: false, message: SEALED_REFUSAL }
     }
     if (freshSnap.preflight?.superpowers) {
       return { sent: false, message: SUPERPOWERS_BLOCK_REASON }
     }
-    let actions: typeof freshSnap.emptyStart extends null ? never : NonNullable<typeof freshSnap.emptyStart>['procedures'] = []
+    let actions: NonNullable<typeof freshSnap.emptyStart>['procedures'] = []
     if (freshSnap.task) {
       if (change !== null && freshSnap.task.change !== change) {
         return { sent: false, message: 'That change is not the active task of this workspace' }
@@ -657,31 +830,71 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     if (chosen.disabledReason) {
       return { sent: false, message: chosen.disabledReason }
     }
+
+    const existingLock = await readWorkspaceLock(workspaceId)
+    const nextBoundChange = freshSnap.task
+      ? freshSnap.task.change
+      : procedure === 'new' || procedure === 'propose'
+        ? (change ?? freshSnap.emptyStart?.suggestedSlug ?? null)
+        : (existingLock?.boundChange ?? null)
+
+    if (target.mode === 'chat') {
+      await saveWorkspaceLock(workspaceId, existingLock, {
+        lockedAt: existingLock?.lockedAt ?? Date.now(),
+        boundChange: nextBoundChange,
+        completedChange: existingLock?.completedChange ?? null
+      })
+      if (!freshSnap.sessionLocked) {
+        orca.panels.post('board.changed', { at: Date.now() })
+      }
+      return {
+        sent: false,
+        preparedText: chosen.previewCommand,
+        message: 'Command ready below — paste into the Orca chat pane'
+      }
+    }
+
     const { accepted } = await orca.host.call('terminal.sendText', {
-      terminalId,
+      terminalId: target.terminalId,
       text: chosen.previewCommand,
       enter: true
     })
+    if (accepted) {
+      await saveWorkspaceLock(workspaceId, existingLock, {
+        lockedAt: existingLock?.lockedAt ?? Date.now(),
+        boundChange: nextBoundChange,
+        completedChange: existingLock?.completedChange ?? null
+      })
+      if (!freshSnap.sessionLocked) {
+        orca.panels.post('board.changed', { at: Date.now() })
+      }
+    }
     return {
       sent: accepted,
       message: accepted ? `Sent ${chosen.previewCommand}` : 'Orca did not accept the text'
     }
   })
 
-  orca.panels.handle('task.run', async ({ workspaceId, change, task, terminalId }) => {
-    const terminal = await resolveReadyTerminal(terminalId)
-    if ('error' in terminal) {
-      return { sent: false, message: terminal.error }
+  orca.panels.handle('task.run', async ({ workspaceId, change, task, terminalId, agent }) => {
+    const target = await resolveExecutionTarget(terminalId, agent)
+    if ('error' in target) {
+      return { sent: false, message: target.error }
     }
     const state = await ensureCurrent(workspaceId, change)
-    if (!state || !state.task || state.task.change !== change || state.task.archived) {
+    if (!state) {
+      return { sent: false, message: 'That task does not belong to the active change of this workspace' }
+    }
+    if (state.workspaceSealed) {
+      return { sent: false, message: SEALED_REFUSAL }
+    }
+    if (!state.task || state.task.change !== change || state.task.archived) {
       return { sent: false, message: 'That task does not belong to the active change of this workspace' }
     }
     const preflight = await checkPreflight({
       io,
       workspacePath: state.located.workspace.path,
       homeDir,
-      agent: terminal.agent
+      agent: target.agent
     })
     if (preflight.superpowers) {
       return { sent: false, message: SUPERPOWERS_BLOCK_REASON }
@@ -701,35 +914,50 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         task,
         branch: state.located.workspace.branch ?? 'HEAD'
       },
-      terminal.agent
+      target.agent
     )
     if ('refused' in built) {
       return { sent: false, message: built.refused }
     }
-    const { accepted } = await orca.host.call('terminal.sendText', { terminalId, text: built.text, enter: true })
+    if (target.mode === 'chat') {
+      return {
+        sent: false,
+        preparedText: built.text,
+        message: 'Task command ready below — paste into the Orca chat pane'
+      }
+    }
+    const { accepted } = await orca.host.call('terminal.sendText', {
+      terminalId: target.terminalId,
+      text: built.text,
+      enter: true
+    })
     return { sent: accepted, message: accepted ? `Sent ${built.text}` : 'Orca did not accept the text' }
   })
 
   orca.panels.handle('chat.target', async ({ workspaceId, change, file, item, terminalId }) => {
-    const terminal = await resolveReadyTerminal(terminalId)
-    if ('error' in terminal) {
-      return { sent: false, focused: false, message: terminal.error }
+    const target = await resolveExecutionTarget(terminalId)
+    if ('error' in target) {
+      return { sent: false, focused: false, message: target.error }
     }
     const resolvedFile = await fileOf({ workspaceId, change }, file)
     if (!resolvedFile) {
       return { sent: false, focused: false, message: 'That file is not part of this workspace change' }
     }
-    const target = current?.targets.get(change)
-    if (!target) {
-      return { sent: false, focused: false, message: 'That change is not active in this workspace' }
-    }
-    const fileWithinChange = resolvedFile.relativePath.slice(target.directory.length + 1)
-    const built = buildTargetPrefix(target.directory, fileWithinChange, item ?? null)
+    const fileWithinChange = resolvedFile.relativePath.slice(resolvedFile.directory.length + 1)
+    const built = buildTargetPrefix(resolvedFile.directory, fileWithinChange, item ?? null)
     if ('refused' in built) {
       return { sent: false, focused: false, message: built.refused }
     }
+    if (target.mode === 'chat') {
+      return {
+        sent: false,
+        focused: false,
+        preparedText: built.text,
+        message: `Prepared ${fileWithinChange} pointer below — paste into the Orca chat pane`
+      }
+    }
     const { accepted } = await orca.host.call('terminal.sendText', {
-      terminalId,
+      terminalId: target.terminalId,
       text: built.text,
       enter: false
     })
@@ -739,7 +967,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     let focused = false
     if (orca.host.has('terminal.focus')) {
       try {
-        focused = (await orca.host.call('terminal.focus', { terminalId })).focused
+        focused = (await orca.host.call('terminal.focus', { terminalId: target.terminalId })).focused
       } catch {
         focused = false
       }
@@ -750,8 +978,9 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
   orca.panels.handle('change.spend', async (ref) => {
     const found = await targetOf(ref)
     const runs = found?.located.config.runs
+    const directory = found?.target.directory
     const text =
-      found && runs ? await io.text(`${found.located.root}/${found.target.directory}/${runs.file}`) : null
+      found && directory && runs ? await io.text(`${found.located.root}/${directory}/${runs.file}`) : null
     return { spend: text === null ? null : changeSpendDetail(parseRuns(text)) }
   })
 

@@ -13,7 +13,6 @@ import {
   host,
   IconButton,
   Link,
-  Markdown,
   on,
   plugin,
   Progress,
@@ -23,6 +22,7 @@ import {
   set,
   Spinner,
   Stack,
+  Switch,
   Tab,
   Table,
   Tabs,
@@ -50,7 +50,6 @@ import type {
   Spend,
   SpendHistory,
   TaskPackage,
-  WorkspaceMode,
   WorkspaceSnapshot
 } from './protocol'
 import { formatMinutes, formatMoney, formatTokens, MODELS_ON_CARD, modelLabel, spendLine } from './spend-format'
@@ -120,42 +119,45 @@ const READY_AGENT_STATES = new Set<AgentState>(['waiting', 'done'])
 
 interface AgentOption {
   value: string
+  terminalId: string | null
   label: string
   state: AgentState
   kind: string | null
 }
 
-const TABS = ['specs', 'tasks', 'files', 'runs'] as const
+const TABS = ['specs', 'tasks', 'runs'] as const
 type TabId = (typeof TABS)[number]
 
 const snapshot = atom<WorkspaceSnapshot | null>(null)
 const failure = atom<string | null>(null)
 const notice = atom<string | null>(null)
+const preparedSnippet = atom<string | null>(null)
 const agents = atom<AgentOption[]>([])
 const contextName = atom<string | null>(null)
 const agentChoice = atom('agent', '', { persist: 'workspace' })
-const workspaceMode = atom('mode', '', { persist: 'workspace' })
+const openspecToggle = atom('openspecEnabled', '', { persist: 'workspace' })
 const selectedChange = atom('selectedChange', '', { persist: 'workspace' })
 const activeTab = atom<TabId>('specs')
 const manualTabChange = atom<string | null>(null)
-const filesChangeKey = atom<string | null>(null)
-const files = atom<{ files: string[]; truncated: boolean } | null>(null)
-const fileChoice = atom('')
-const fileText = atom<string | null>(null)
 const spendChangeKey = atom<string | null>(null)
 const spendDetail = atom<ChangeSpendDetail | null>(null)
 const spendShown = atom(false)
 const spendHistoryData = atom<SpendHistory | null>(null)
-const freeFilesOpen = atom(false)
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-function effectiveMode(snap: WorkspaceSnapshot | null): WorkspaceMode {
-  const persisted = read(workspaceMode)
-  if (persisted === 'pilot' || persisted === 'free') {
-    return persisted
+function isOpenspecEnabled(snap: WorkspaceSnapshot | null): boolean {
+  if (snap?.sessionLocked) {
+    return true
   }
-  return snap?.defaultMode ?? 'pilot'
+  const persisted = read(openspecToggle)
+  if (persisted === 'on') {
+    return true
+  }
+  if (persisted === 'off') {
+    return false
+  }
+  return snap?.openspecByDefault ?? true
 }
 
 function defaultTabForStep(step: PilotStep): TabId {
@@ -169,49 +171,6 @@ function queryInput(fresh = false) {
     agent: chosenAgent()?.kind ?? null,
     selectedChange: read(selectedChange) || null,
     fresh
-  }
-}
-
-async function chooseFile(ref: ChangeRef, path: string): Promise<void> {
-  const key = `${ref.workspaceId}:${ref.change}`
-  set(filesChangeKey, key)
-  set(fileChoice, path)
-  set(fileText, null)
-  try {
-    const { text } = await plugin.request('change.read', { ...ref, path }, REQUEST)
-    if (read(fileChoice) === path && read(filesChangeKey) === key) {
-      set(fileText, text ?? '')
-    }
-  } catch (error) {
-    set(notice, messageOf(error))
-  }
-}
-
-async function ensureFilesLoaded(ref: ChangeRef, force = false): Promise<void> {
-  const key = `${ref.workspaceId}:${ref.change}`
-  if (!force && read(filesChangeKey) === key && read(files) !== null) {
-    return
-  }
-  set(filesChangeKey, key)
-  if (force || read(files) === null) {
-    set(files, null)
-  }
-  try {
-    const listed = await plugin.request('change.files', ref, REQUEST)
-    if (read(filesChangeKey) !== key) {
-      return
-    }
-    set(files, listed)
-    const currentChoice = read(fileChoice)
-    const nextFile = currentChoice && listed.files.includes(currentChoice) ? currentChoice : listed.files[0]
-    if (nextFile) {
-      await chooseFile(ref, nextFile)
-    } else {
-      set(fileChoice, '')
-      set(fileText, null)
-    }
-  } catch (error) {
-    set(notice, messageOf(error))
   }
 }
 
@@ -255,21 +214,11 @@ function syncTaskTabAndResources(next: WorkspaceSnapshot, forceReload = false): 
   }
   const ref: ChangeRef = { workspaceId: next.workspaceId, change: task.change }
   const key = `${ref.workspaceId}:${ref.change}`
-  if (read(filesChangeKey) && read(filesChangeKey) !== key) {
-    set(filesChangeKey, null)
-    set(files, null)
-    set(fileChoice, '')
-    set(fileText, null)
-  }
   if (read(spendChangeKey) && read(spendChangeKey) !== key) {
     set(spendChangeKey, null)
     set(spendDetail, null)
   }
-  const showing = read(activeTab)
-  if (showing === 'files' || (effectiveMode(next) === 'free' && read(freeFilesOpen))) {
-    void ensureFilesLoaded(ref, forceReload)
-  }
-  if (showing === 'runs' && task.spend !== null) {
+  if (read(activeTab) === 'runs' && task.spend !== null) {
     void loadSpendDetail(ref, forceReload)
   }
 }
@@ -359,20 +308,27 @@ async function loadAgents(): Promise<void> {
     ])
     set(contextName, context?.displayName ?? null)
     const terminalTitles = new Map((context?.terminals ?? []).map((terminal) => [terminal.id, terminal.title]))
-    const options = listed.flatMap((agent): AgentOption[] => {
-      if (!agent.terminalId) {
-        return []
-      }
-      const title = cleanTitle(terminalTitles.get(agent.terminalId) ?? agent.title)
-      const named = title ? ` — "${title}"` : ''
-      return [
-        {
+    const options = listed.map((agent, index): AgentOption => {
+      if (agent.terminalId) {
+        const title = cleanTitle(terminalTitles.get(agent.terminalId) ?? agent.title)
+        const named = title ? ` — "${title}"` : ''
+        return {
           value: agent.terminalId,
+          terminalId: agent.terminalId,
           label: `${agentKindLabel(agent.agent)}, ${AGENT_STATE_LABEL[agent.state]}${named}`,
           state: agent.state,
           kind: agent.agent
         }
-      ]
+      }
+      const title = cleanTitle(agent.title ?? agent.task?.title ?? null)
+      const named = title ? ` — "${title}"` : ''
+      return {
+        value: `chat:${agent.sessionId ?? index}`,
+        terminalId: null,
+        label: `${agentKindLabel(agent.agent)} (chat), ${AGENT_STATE_LABEL[agent.state]}${named}`,
+        state: agent.state,
+        kind: agent.agent
+      }
     })
     set(agents, options)
     if (!options.some((option) => option.value === read(agentChoice))) {
@@ -383,8 +339,8 @@ async function loadAgents(): Promise<void> {
   }
 }
 
-function selectAgent(terminalId: string): void {
-  set(agentChoice, terminalId)
+function selectAgent(choice: string): void {
+  set(agentChoice, choice)
   void load()
 }
 
@@ -400,13 +356,15 @@ function switchTab(nextValue: string): void {
   const snap = read(snapshot)
   if (snap?.task && snap.workspaceId) {
     set(manualTabChange, snap.task.change)
-    const ref: ChangeRef = { workspaceId: snap.workspaceId, change: snap.task.change }
-    if (next === 'files') {
-      void ensureFilesLoaded(ref)
-    } else if (next === 'runs' && snap.task.spend !== null) {
-      void loadSpendDetail(ref)
+    if (next === 'runs' && snap.task.spend !== null) {
+      void loadSpendDetail({ workspaceId: snap.workspaceId, change: snap.task.change })
     }
   }
+}
+
+function recordDispatchResult(result: { message: string; preparedText?: string | null }): void {
+  set(notice, result.message)
+  set(preparedSnippet, result.preparedText ?? null)
 }
 
 async function editFile(ref: ChangeRef, path: string): Promise<void> {
@@ -418,35 +376,54 @@ async function editFile(ref: ChangeRef, path: string): Promise<void> {
 }
 
 async function runProcedure(workspaceId: string, change: string | null, procedure: ProcedureId): Promise<void> {
+  const agent = chosenAgent()
   try {
     const result = await plugin.request(
       'procedure.run',
-      { workspaceId, change, procedure, terminalId: read(agentChoice) },
+      {
+        workspaceId,
+        change,
+        procedure,
+        terminalId: agent?.terminalId ?? null,
+        agent: agent?.kind ?? null
+      },
       REQUEST
     )
-    set(notice, result.message)
+    recordDispatchResult(result)
+    await load(true)
   } catch (error) {
     set(notice, messageOf(error))
   }
 }
 
 async function runSingleTask(ref: ChangeRef, task: string): Promise<void> {
+  const agent = chosenAgent()
   try {
-    const result = await plugin.request('task.run', { ...ref, task, terminalId: read(agentChoice) }, REQUEST)
-    set(notice, result.message)
+    const result = await plugin.request(
+      'task.run',
+      {
+        ...ref,
+        task,
+        terminalId: agent?.terminalId ?? null,
+        agent: agent?.kind ?? null
+      },
+      REQUEST
+    )
+    recordDispatchResult(result)
   } catch (error) {
     set(notice, messageOf(error))
   }
 }
 
 async function targetChat(ref: ChangeRef, file: string, item?: string | null): Promise<void> {
+  const agent = chosenAgent()
   try {
     const result = await plugin.request(
       'chat.target',
-      { ...ref, file, item: item ?? null, terminalId: read(agentChoice) },
+      { ...ref, file, item: item ?? null, terminalId: agent?.terminalId ?? null },
       REQUEST
     )
-    set(notice, result.message)
+    recordDispatchResult(result)
   } catch (error) {
     set(notice, messageOf(error))
   }
@@ -478,13 +455,10 @@ export function setup(ctx: PanelContext): void {
     }),
     on('workspace.changed', () => {
       set(manualTabChange, null)
-      set(filesChangeKey, null)
-      set(files, null)
-      set(fileChoice, '')
-      set(fileText, null)
       set(spendChangeKey, null)
       set(spendDetail, null)
       set(notice, null)
+      set(preparedSnippet, null)
       void bootstrap()
     }),
     on('agent.status.changed', ({ state }) => {
@@ -502,12 +476,18 @@ function terminalBlocker(): string | null {
   if (!agent) {
     return 'Pick an agent first'
   }
+  if (agent.terminalId === null) {
+    return null
+  }
   return READY_AGENT_STATES.has(agent.state)
     ? null
     : `The agent is ${AGENT_STATE_LABEL[agent.state]}; wait until it stops`
 }
 
 function procedureBlocker(snap: WorkspaceSnapshot): string | null {
+  if (snap.workspaceSealed) {
+    return 'This workspace task is completed; open a new Orca workspace for new work'
+  }
   if (snap.preflight?.superpowers) {
     return SUPERPOWERS_BLOCK_REASON
   }
@@ -536,23 +516,47 @@ function AgentPicker({ workspaceName }: { workspaceName: string | null }) {
   )
 }
 
+function PreparedChatSnippet() {
+  const snippet = read(preparedSnippet)
+  if (!snippet) {
+    return null
+  }
+  return (
+    <Callout tone="accent" icon="copy" title="Ready for Orca chat">
+      <Stack gap="xs">
+        <CodeView code={snippet} wrap />
+        <Row gap="xs">
+          <Button size="xs" variant="ghost" icon="close" onPress={() => set(preparedSnippet, null)}>
+            Dismiss
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
 function PreflightBanners({ snap }: { snap: WorkspaceSnapshot }) {
   const preflight = snap.preflight
   if (!preflight) {
     return null
   }
   if (preflight.superpowers) {
+    const canTurnOff = !snap.sessionLocked
     return (
       <Callout tone="warning" icon="warning" title="Superpowers is active for this agent">
         <Stack gap="xs">
           <Text size="xs">
-            {`Detected in ${preflight.superpowers.source}. Disable Superpowers before running OpenSpec Pilot procedures, or switch this workspace to Free chat.`}
+            {canTurnOff
+              ? `Detected in ${preflight.superpowers.source}. Disable Superpowers before running OpenSpec Pilot procedures, or turn off OpenSpec for this workspace.`
+              : `Detected in ${preflight.superpowers.source}. This workspace session is locked to OpenSpec; disable Superpowers and re-check to continue.`}
           </Text>
           <CodeView code={preflight.superpowers.remediation} language="sh" wrap />
           <Row gap="xs" wrap>
-            <Button size="sm" variant="outline" onPress={() => set(workspaceMode, 'free')}>
-              Switch to Free chat
-            </Button>
+            {canTurnOff ? (
+              <Button size="sm" variant="outline" onPress={() => set(openspecToggle, 'off')}>
+                Turn off OpenSpec
+              </Button>
+            ) : null}
             <Button size="sm" variant="ghost" icon="refresh" onPress={refresh}>
               Re-check
             </Button>
@@ -585,13 +589,13 @@ function PreflightBanners({ snap }: { snap: WorkspaceSnapshot }) {
   return null
 }
 
-function StepStepper({ current }: { current: PilotStep }) {
+function StepStepper({ current, completed }: { current: PilotStep; completed: boolean }) {
   const activeIndex = PILOT_STEPS.find((entry) => entry.step === current)?.index ?? 1
   return (
     <Row gap="xs" wrap>
       {PILOT_STEPS.map((entry) => {
-        const done = entry.index < activeIndex
-        const here = entry.index === activeIndex
+        const done = completed || entry.index < activeIndex
+        const here = !completed && entry.index === activeIndex
         const tone: Tone = done ? 'success' : here ? 'accent' : 'neutral'
         const suffix = done ? ' ✓' : ''
         return (
@@ -681,18 +685,17 @@ function PullRequestsBlock({ task, pending }: { task: ActiveTaskView; pending: b
 function EmptyStartCard(props: {
   workspaceId: string
   start: EmptyStartView
+  sessionLocked: boolean
   availableChanges: string[]
   blocker: string | null
 }) {
+  const description = !props.start.hasOpenspecRoot
+    ? 'OpenSpec is not initialized in this repository yet.'
+    : props.sessionLocked
+      ? 'This workspace session is locked to OpenSpec. Finish discovery or create the workspace change below.'
+      : 'Starting any OpenSpec procedure below locks this workspace session to one OpenSpec change.'
   return (
-    <Card
-      title="Start workspace task"
-      description={
-        props.start.hasOpenspecRoot
-          ? 'No OpenSpec change is bound to this workspace yet. Explore decisions or create the change below.'
-          : 'OpenSpec is not initialized in this repository yet.'
-      }
-    >
+    <Card title="Start workspace task" description={description}>
       <Stack gap="sm">
         <Row gap="xs" align="center" wrap>
           <Text muted size="xs">Suggested change:</Text>
@@ -704,10 +707,10 @@ function EmptyStartCard(props: {
           procedures={props.start.procedures}
           blocker={props.blocker}
         />
-        {props.availableChanges.length > 0 ? (
+        {!props.sessionLocked && props.availableChanges.length > 0 ? (
           <Select
             label="Bind an existing active change"
-            placeholder="Pick an active change from openspec/changes…"
+            placeholder="Pick an unclaimed active change from openspec/changes…"
             value={read(selectedChange)}
             options={props.availableChanges.map((name) => ({ value: name, label: name }))}
             onChange={chooseWorkspaceChange}
@@ -760,7 +763,7 @@ function PointsToReview(props: {
                       icon="edit"
                       onPress={() => editFile(props.ref, checkpoint.targetFile!)}
                     >
-                      Open file
+                      Open in editor
                     </Button>
                   ) : null}
                   {checkpoint.fixAction === 'update' ? (
@@ -833,18 +836,24 @@ function RequirementCard(props: { ref: ChangeRef; req: SpecRequirement; chatBloc
   )
 }
 
-function OverviewAndSpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: string | null }) {
+function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: string | null }) {
   const { parsed } = props.task
   const hasProposal = Boolean(parsed.why) || parsed.declaredCapabilities.length > 0
   const hasDesign = parsed.decisions.length > 0 || parsed.openQuestions.length > 0
   const hasReqs = parsed.requirements.length > 0
 
   if (!hasProposal && !hasDesign && !hasReqs) {
-    return (
+    return props.task.archived ? (
+      <EmptyState
+        icon="check"
+        title="Specifications delivered on branch"
+        description="This change has been archived and its specifications live in openspec/specs/."
+      />
+    ) : (
       <EmptyState
         icon="book"
         title="No specifications yet"
-        description="Run Explore, Start step by step, or Draft full plan to build proposal, specs, and design."
+        description="Use the procedure controls above to build proposal, specs, and design."
       />
     )
   }
@@ -935,7 +944,7 @@ function OverviewAndSpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chat
             ))}
             <Row gap="xs">
               <Button size="xs" variant="ghost" icon="edit" onPress={() => editFile(props.ref, 'design.md')}>
-                Open design.md
+                Open in editor
               </Button>
             </Row>
           </Stack>
@@ -1061,12 +1070,20 @@ function TasksTab(props: {
     <Stack gap="sm">
       <ChildWorkersCard workers={props.task.childWorkers} />
       {packages.length === 0 ? (
-        <EmptyState icon="info" title="No tasks" description="tasks.md holds no checkbox list yet." />
+        props.task.archived ? (
+          <EmptyState
+            icon="check"
+            title="All tasks completed"
+            description="This workspace task was archived on the branch."
+          />
+        ) : (
+          <EmptyState icon="info" title="No tasks" description="tasks.md holds no checkbox list yet." />
+        )
       ) : (
         <Stack gap="sm">
           <Row justify="end">
             <Button size="xs" variant="outline" icon="edit" onPress={() => editFile(props.ref, 'tasks.md')}>
-              Open tasks.md
+              Open in editor
             </Button>
           </Row>
           {packages.map((pkg) => (
@@ -1081,38 +1098,6 @@ function TasksTab(props: {
           ))}
         </Stack>
       )}
-    </Stack>
-  )
-}
-
-function FilesTab({ change }: { change: ChangeRef }) {
-  const listed = read(files)
-  const path = read(fileChoice)
-  const text = read(fileText)
-  return (
-    <Stack gap="md">
-      {listed === null ? (
-        <Spinner label="Listing files" />
-      ) : listed.files.length === 0 ? (
-        <EmptyState icon="info" title="No markdown files" />
-      ) : (
-        <Row gap="xs" align="end" justify="between" wrap>
-          <Select
-            label="File"
-            value={path}
-            options={listed.files.map((file) => ({ value: file, label: file }))}
-            onChange={(value) => chooseFile(change, value)}
-          />
-          {path ? (
-            <Button size="sm" variant="outline" icon="edit" onPress={() => editFile(change, path)}>
-              Open in editor
-            </Button>
-          ) : null}
-        </Row>
-      )}
-      {listed?.truncated ? <Text muted size="xs">Only the first files are listed.</Text> : null}
-      {path && text === null ? <Spinner label="Reading the file" /> : null}
-      {text !== null ? <Markdown content={text} /> : null}
     </Stack>
   )
 }
@@ -1228,9 +1213,24 @@ function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: Acti
   const chatBlocker = terminalBlocker()
   const progress = task.tasks.total > 0 ? Math.round((task.tasks.done / task.tasks.total) * 100) : 0
   const showing = read(activeTab)
+  const tasksTabLabel = task.tasks.total > 0 ? `Tasks (${task.tasks.done}/${task.tasks.total})` : 'Tasks'
 
   return (
     <Stack gap="md">
+      {snap.sealedNotice ? (
+        <Callout tone="warning" icon="warning" title="Second change blocked in completed workspace">
+          <Text size="xs">{snap.sealedNotice}</Text>
+        </Callout>
+      ) : null}
+
+      {snap.workspaceSealed ? (
+        <Callout tone="success" icon="check" title={`Workspace task completed (${task.change})`}>
+          <Text size="xs">
+            This workspace has completed its OpenSpec specification lifecycle. Starting a second OpenSpec task here is disabled — create a new Orca workspace for new work.
+          </Text>
+        </Callout>
+      ) : null}
+
       <Card title={task.change}>
         <Stack gap="xs">
           <Row gap="xs" wrap>
@@ -1247,9 +1247,11 @@ function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: Acti
             {task.childWorkers.length > 0 ? (
               <Badge tone="accent">{`Workers: ${task.childWorkers.length}`}</Badge>
             ) : null}
-            <Text muted size="xs">
-              {task.tasks.total > 0 ? `${task.tasks.done} of ${task.tasks.total} tasks` : 'No tasks yet'}
-            </Text>
+            {task.tasks.total > 0 ? (
+              <Text muted size="xs">{`${task.tasks.done} of ${task.tasks.total} tasks`}</Text>
+            ) : !task.archived ? (
+              <Text muted size="xs">No tasks yet</Text>
+            ) : null}
           </Row>
           {task.tasks.total > 0 ? <Progress label={`${task.change} tasks`} labelHidden value={progress} /> : null}
           {task.resume ? <Text size="sm">{`Next: ${task.resume}`}</Text> : null}
@@ -1272,14 +1274,11 @@ function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: Acti
       />
 
       <Tabs label="Inspector" value={showing} onChange={switchTab}>
-        <Tab value="specs" label="Overview & Specs" icon="book">
-          <OverviewAndSpecsTab ref={ref} task={task} chatBlocker={chatBlocker} />
+        <Tab value="specs" label="Specs" icon="book">
+          <SpecsTab ref={ref} task={task} chatBlocker={chatBlocker} />
         </Tab>
-        <Tab value="tasks" label="Tasks" icon="check">
+        <Tab value="tasks" label={tasksTabLabel} icon="check">
           <TasksTab ref={ref} task={task} procBlocker={procBlocker} chatBlocker={chatBlocker} />
-        </Tab>
-        <Tab value="files" label="Files" icon="file-text">
-          <FilesTab change={ref} />
         </Tab>
         {task.spend !== null ? (
           <Tab value="runs" label="Agent runs" icon="bar-chart-3">
@@ -1291,43 +1290,24 @@ function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: Acti
   )
 }
 
-function FreeChatView({ snap }: { snap: WorkspaceSnapshot }) {
-  const ref =
-    snap.workspaceId && snap.task ? { workspaceId: snap.workspaceId, change: snap.task.change } : null
+function OpenspecDisabledView() {
   return (
-    <Stack gap="md">
-      <Card
-        title="Free chat"
-        description="OpenSpec Pilot is off for this workspace. Use the terminal freely without Superpowers checks or procedure gates."
-      >
-        <Row gap="xs" wrap>
-          <Button size="sm" variant="outline" icon="layers" onPress={() => set(workspaceMode, 'pilot')}>
-            Switch to OpenSpec Pilot
-          </Button>
-        </Row>
-      </Card>
-      {ref ? (
-        <Collapsible
-          title={`Change files (${ref.change})`}
-          description="Read-only markdown viewer"
-          open={read(freeFilesOpen)}
-          onChange={(open) => {
-            set(freeFilesOpen, open)
-            if (open) {
-              void ensureFilesLoaded(ref)
-            }
-          }}
-        >
-          <FilesTab change={ref} />
-        </Collapsible>
-      ) : null}
-    </Stack>
+    <Card
+      title="OpenSpec workflow is off"
+      description="No OpenSpec process has started in this workspace yet. Chat freely with the agent, or turn on OpenSpec to begin a spec-driven task."
+    >
+      <Row gap="xs" wrap>
+        <Button size="sm" variant="outline" icon="layers" onPress={() => set(openspecToggle, 'on')}>
+          Enable OpenSpec workflow
+        </Button>
+      </Row>
+    </Card>
   )
 }
 
 export default function Panel() {
   const snap = read(snapshot)
-  const mode = effectiveMode(snap)
+  const enabled = isOpenspecEnabled(snap)
   const ticket = snap?.task?.ticket ?? snap?.emptyStart?.ticket ?? null
   const heading = snap?.workspaceName ?? read(contextName) ?? 'OpenSpec'
   const shown = read(spendShown)
@@ -1343,24 +1323,30 @@ export default function Panel() {
           ) : null}
         </Row>
         <Row gap="xs" align="center" wrap>
-          <Select
-            label="Workspace mode"
-            labelHidden
-            value={mode}
-            options={[
-              { value: 'pilot', label: 'OpenSpec Pilot' },
-              { value: 'free', label: 'Free chat' }
-            ]}
-            onChange={(value) => set(workspaceMode, value === 'free' ? 'free' : 'pilot')}
-          />
+          {snap?.workspaceId ? (
+            snap.sessionLocked ? (
+              <Badge tone={snap.workspaceSealed ? 'success' : 'accent'}>OpenSpec</Badge>
+            ) : (
+              <Switch
+                label="OpenSpec"
+                checked={enabled}
+                onChange={(checked) => set(openspecToggle, checked ? 'on' : 'off')}
+              />
+            )
+          ) : null}
           {snap?.spendEnabled ? (
             <Button size="sm" variant={shown ? 'solid' : 'outline'} icon="bar-chart-3" onPress={toggleSpend}>
               Spend
             </Button>
           ) : null}
-          <Button size="sm" variant="ghost" icon="refresh" onPress={refresh}>
-            Refresh
-          </Button>
+          <IconButton
+            icon="refresh"
+            size="sm"
+            variant="ghost"
+            label="Refresh"
+            tooltip="Refresh workspace state"
+            onPress={refresh}
+          />
         </Row>
       </Row>
 
@@ -1371,6 +1357,7 @@ export default function Panel() {
         </Callout>
       ))}
       {read(notice) ? <Text muted size="xs">{read(notice)}</Text> : null}
+      <PreparedChatSnippet />
       {snap?.spendEnabled && shown ? <SpendHistoryBlock /> : null}
 
       {!snap ? (
@@ -1383,27 +1370,20 @@ export default function Panel() {
             description="Focus a local Orca workspace to use OpenSpec Pilot."
           />
         )
-      ) : mode === 'free' ? (
-        <FreeChatView snap={snap} />
+      ) : !enabled ? (
+        <OpenspecDisabledView />
       ) : (
         <Stack gap="md">
-          {snap.task && snap.availableChanges.length > 1 ? (
-            <Select
-              label="Active change in this workspace"
-              value={snap.task.change}
-              options={snap.availableChanges.map((name) => ({ value: name, label: name }))}
-              onChange={chooseWorkspaceChange}
-            />
-          ) : null}
           <AgentPicker workspaceName={snap.workspaceName} />
           <PreflightBanners snap={snap} />
-          <StepStepper current={snap.task?.step ?? 'start'} />
+          <StepStepper current={snap.task?.step ?? 'start'} completed={snap.workspaceSealed} />
           {snap.task ? (
             <ActiveTaskCockpit snap={snap} task={snap.task} />
           ) : snap.emptyStart ? (
             <EmptyStartCard
               workspaceId={snap.workspaceId}
               start={snap.emptyStart}
+              sessionLocked={snap.sessionLocked}
               availableChanges={snap.availableChanges}
               blocker={procedureBlocker(snap)}
             />

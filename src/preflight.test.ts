@@ -150,7 +150,7 @@ test('universal .agents/skills/using-superpowers conflict is detected across age
     const report = await checkPreflight({ io: workspaceSkillIo, workspacePath: WS, homeDir: HOME, agent })
     assert.ok(report.superpowers !== null)
     assert.equal(report.superpowers.source, '.agents/skills/using-superpowers')
-    assert.ok(report.superpowers.remediation.includes('Free chat'))
+    assert.ok(report.superpowers.remediation.includes('Remove .agents/skills/using-superpowers'))
   }
 
   const homeSkillIo = makeIo({

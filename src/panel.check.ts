@@ -45,18 +45,6 @@ const ALL_DONE_ARTIFACTS: ArtifactNode[] = [
   { id: 'tasks', status: 'done', requires: ['specs', 'design'] }
 ]
 
-const DEMO_PROPOSAL = `# Offline sync
-
-## Why
-
-Notes written on a train or a plane are lost when the app closes before it reconnects.
-
-## Capabilities
-
-- \`offline-queue\`: Store edits locally while disconnected and replay in order.
-- \`conflict-copy\`: Keep conflicting versions side by side until resolved.
-`
-
 const DEMO_TASK: ActiveTaskView = {
   change: 'note-42-offline-sync',
   archived: false,
@@ -159,14 +147,14 @@ const DEMO_TASK: ActiveTaskView = {
     },
     {
       id: 'parallel',
-      label: 'Run parallel packages',
+      label: 'Dispatch parallel workers',
       primary: false,
       disabledReason: null,
       previewCommand: 'Dispatch independent task groups in openspec/changes/note-42-offline-sync/tasks.md across parallel workers'
     },
     {
       id: 'update',
-      label: 'Reconcile plan',
+      label: 'Check plan coherence',
       primary: false,
       disabledReason: null,
       previewCommand: '/openspec-update-change note-42-offline-sync'
@@ -187,19 +175,38 @@ const BASE_RESULTS = {
   }
 }
 
-function scenarioWith(snapshot: WorkspaceSnapshot, persisted?: { workspace?: Record<string, unknown> }) {
+const NATIVE_CHAT_RESULTS = {
+  'workspace.readContext': {
+    workspaceId: 'w-42',
+    branch: 'feat/note-42-offline-sync',
+    displayName: 'NOTE-42',
+    terminals: []
+  },
+  'agents.list': {
+    agents: [
+      {
+        terminalId: null,
+        title: 'Offline sync planning',
+        agent: 'antigravity',
+        state: 'waiting',
+        stateStartedAt: 0,
+        sessionId: 'chat-42'
+      }
+    ]
+  }
+}
+
+function scenarioWith(
+  snapshot: WorkspaceSnapshot,
+  options?: { persisted?: { workspace?: Record<string, unknown> }; nativeChat?: boolean }
+) {
   return {
-    results: BASE_RESULTS,
+    results: options?.nativeChat ? NATIVE_CHAT_RESULTS : BASE_RESULTS,
     requests: {
       'workspace.get': () => snapshot,
-      'workspace.pullRequests': () => snapshot,
-      'change.files': () => ({
-        files: ['proposal.md', 'design.md', 'tasks.md', 'specs/offline-queue/spec.md'],
-        truncated: false
-      }),
-      'change.read': () => ({ text: DEMO_PROPOSAL })
+      'workspace.pullRequests': () => snapshot
     },
-    ...(persisted ? { persisted } : {})
+    ...(options?.persisted ? { persisted: options.persisted } : {})
   }
 }
 
@@ -207,7 +214,10 @@ const STEP0_SNAPSHOT: WorkspaceSnapshot = {
   workspaceId: 'w-42',
   workspaceName: 'NOTE-42',
   branch: 'feat/note-42-offline-sync',
-  defaultMode: 'pilot',
+  openspecByDefault: true,
+  sessionLocked: false,
+  workspaceSealed: false,
+  sealedNotice: null,
   preflight: CLEAN_PREFLIGHT,
   availableChanges: ['note-31-shared-folders'],
   emptyStart: {
@@ -249,7 +259,10 @@ const REVIEW_PLAN_SNAPSHOT: WorkspaceSnapshot = {
   workspaceId: 'w-42',
   workspaceName: 'NOTE-42',
   branch: 'feat/note-42-offline-sync',
-  defaultMode: 'pilot',
+  openspecByDefault: true,
+  sessionLocked: true,
+  workspaceSealed: false,
+  sealedNotice: null,
   preflight: CLEAN_PREFLIGHT,
   availableChanges: ['note-42-offline-sync'],
   emptyStart: null,
@@ -261,13 +274,13 @@ const REVIEW_PLAN_SNAPSHOT: WorkspaceSnapshot = {
 }
 
 const SUPERPOWERS_SNAPSHOT: WorkspaceSnapshot = {
-  ...REVIEW_PLAN_SNAPSHOT,
+  ...STEP0_SNAPSHOT,
   preflight: SUPERPOWERS_PREFLIGHT,
-  task: {
-    ...DEMO_TASK,
-    procedures: DEMO_TASK.procedures.map((action) => ({
+  emptyStart: {
+    ...STEP0_SNAPSHOT.emptyStart!,
+    procedures: STEP0_SNAPSHOT.emptyStart!.procedures.map((action) => ({
       ...action,
-      disabledReason: 'Disable Superpowers or switch to Free chat before running OpenSpec Pilot procedures'
+      disabledReason: 'Disable Superpowers before running OpenSpec Pilot procedures'
     }))
   }
 }
@@ -296,11 +309,11 @@ const IMPLEMENTING_SNAPSHOT: WorkspaceSnapshot = {
         previewCommand: '/openspec-apply-change note-42-offline-sync'
       },
       {
-        id: 'verify',
-        label: 'Verify change',
+        id: 'update',
+        label: 'Reconcile plan',
         primary: false,
         disabledReason: null,
-        previewCommand: '/openspec-verify-change note-42-offline-sync'
+        previewCommand: '/openspec-update-change note-42-offline-sync'
       }
     ],
     childWorkers: [
@@ -310,8 +323,9 @@ const IMPLEMENTING_SNAPSHOT: WorkspaceSnapshot = {
   }
 }
 
-const ARCHIVED_SNAPSHOT: WorkspaceSnapshot = {
+const SEALED_SNAPSHOT: WorkspaceSnapshot = {
   ...REVIEW_PLAN_SNAPSHOT,
+  workspaceSealed: true,
   task: {
     ...DEMO_TASK,
     archived: true,
@@ -336,9 +350,10 @@ const ARCHIVED_SNAPSHOT: WorkspaceSnapshot = {
 export default defineCheck({
   noFocusedWorkspace: {},
   step0FreshWorkspace: scenarioWith(STEP0_SNAPSHOT),
+  step0OpenspecOff: scenarioWith(STEP0_SNAPSHOT, { persisted: { workspace: { openspecEnabled: 'off' } } }),
   superpowersConflict: scenarioWith(SUPERPOWERS_SNAPSHOT),
   reviewPlanWithSpecs: scenarioWith(REVIEW_PLAN_SNAPSHOT),
   implementingWithWorkers: scenarioWith(IMPLEMENTING_SNAPSHOT),
-  archivedAwaitingMerge: scenarioWith(ARCHIVED_SNAPSHOT),
-  freeChatMode: scenarioWith(REVIEW_PLAN_SNAPSHOT, { workspace: { mode: 'free', agent: 't1' } })
+  sealedCompletedWorkspace: scenarioWith(SEALED_SNAPSHOT),
+  nativeChatAgent: scenarioWith(REVIEW_PLAN_SNAPSHOT, { nativeChat: true })
 })

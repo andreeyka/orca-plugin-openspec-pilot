@@ -20,8 +20,8 @@ capture reviewPlanWithSpecs dark board-dark
 capture reviewPlanWithSpecs light board-light
 capture implementingWithWorkers dark in-review-dark
 capture implementingWithWorkers light in-review-light
-capture archivedAwaitingMerge dark merged-dark
-capture archivedAwaitingMerge light merged-light
+capture sealedCompletedWorkspace dark merged-dark
+capture sealedCompletedWorkspace light merged-light
 
 cp "$SHOTS/board-dark.png" docs/board-dark.png
 cp "$SHOTS/board-light.png" docs/board-light.png
@@ -43,7 +43,7 @@ screenshot() {
   magick -size 1280x800 xc:"$background" \
     -font "$FONT" -fill "$title" -pointsize 40 -annotate +60+120 'OpenSpec Pilot' \
     -fill "$text" -pointsize 24 \
-    -annotate +60+175 'Five-stage guided workflow with' -annotate +60+210 'Superpowers preflight and Free chat.' \
+    -annotate +60+175 'Five-stage guided workflow with' -annotate +60+210 'one-way workspace task lock.' \
     -annotate +60+280 'Calm pre-code Points to review,' -annotate +60+315 'spec cards and task package metadata' \
     -annotate +60+350 'with one-click To chat pointers.' \
     -annotate +60+420 'Parallel Orca worker statuses and' -annotate +60+455 'GitHub / GitLab branch PR & MR links.' \

@@ -99,9 +99,12 @@ const BRANCH_PR_JSON = JSON.stringify([
 interface SetupOptions {
   agent?: string
   agentState?: 'working' | 'blocked' | 'waiting' | 'done'
+  terminalId?: string | null
   branch?: string
   displayName?: string
   tree?: Record<string, string>
+  storage?: Record<string, { lockedAt: number; boundChange: string | null; completedChange: string | null }>
+  settings?: Record<string, boolean>
   commandResponder?: (command: string, args: string[]) => string | null
   extraWorkspaces?: {
     id: string
@@ -151,11 +154,19 @@ function setUp(options: SetupOptions = {}) {
   const displayName = options.displayName ?? 'PROJ-7'
   const agent = options.agent ?? 'claude'
   const agentState = options.agentState ?? 'waiting'
+  const terminalId = options.terminalId === undefined ? 't1' : options.terminalId
   const responder = options.commandResponder ?? defaultResponder
 
   const host = mockHost({
+    storage: options.storage,
+    settings: options.settings,
     results: {
-      'workspace.readContext': { workspaceId: 'w1', branch, displayName, terminals: [{ id: 't1', title: agent }] },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch,
+        displayName,
+        terminals: terminalId ? [{ id: terminalId, title: agent }] : []
+      },
       'workspace.list': {
         workspaces: [
           {
@@ -172,7 +183,16 @@ function setUp(options: SetupOptions = {}) {
         truncated: false
       },
       'agents.list': {
-        agents: [{ terminalId: 't1', title: agent, agent, state: agentState, stateStartedAt: 0 }]
+        agents: [
+          {
+            terminalId,
+            title: agent,
+            agent,
+            state: agentState,
+            stateStartedAt: 0,
+            sessionId: terminalId ? null : 'sess-chat-1'
+          }
+        ]
       },
       'terminal.sendText': { accepted: true },
       'terminal.focus': { focused: true },
@@ -199,7 +219,7 @@ function setUp(options: SetupOptions = {}) {
   return { host, runs, main, watchers }
 }
 
-test('resolves the focused workspace task, parses specs/design/packages, and looks up branch PRs asynchronously', async () => {
+test('resolves the focused workspace task, persists lock, parses specs/design/packages, and looks up branch PRs asynchronously', async () => {
   const { host, runs, main, watchers } = setUp({
     extraWorkspaces: [
       {
@@ -216,6 +236,9 @@ test('resolves the focused workspace task, parses specs/design/packages, and loo
   })
   const worker = await mountWorker(main, { host })
   const first = await worker.request('workspace.get', undefined)
+  assert.equal(first.openspecByDefault, true)
+  assert.equal(first.sessionLocked, true)
+  assert.equal(first.workspaceSealed, false)
   assert.equal(first.task?.change, 'proj-7-dark-mode')
   assert.equal(first.task?.step, 'apply')
   assert.equal(first.task?.resume, 'wire the toggle')
@@ -229,6 +252,10 @@ test('resolves the focused workspace task, parses specs/design/packages, and loo
   ])
   assert.equal(runs.some((cmd) => cmd[0] === 'gh'), false)
   assert.deepEqual(watchers.map((w) => w.path), [`${PATH}/openspec/changes`])
+  assert.equal(
+    (host.data().storage['workspace-lock:w1'] as { boundChange: string }).boundChange,
+    'proj-7-dark-mode'
+  )
 
   const withPrs = await worker.request('workspace.pullRequests', undefined)
   assert.equal(withPrs.pullRequestsPending, false)
@@ -237,16 +264,23 @@ test('resolves the focused workspace task, parses specs/design/packages, and loo
   await worker.deactivate()
 })
 
-test('Step 0 empty workspace recognizes branch slug and translates procedure commands per agent kind', async () => {
-  const emptyTree = { ...BASE_SKILLS, [`${PATH}/openspec/board.json`]: BOARD_JSON, [`${PATH}/openspec/config.yaml`]: 'schema: spec-driven\n' }
+test('Step 0 empty workspace starts unlocked, respects openspecByDefault, and locks irreversibly on first procedure', async () => {
+  const emptyTree = {
+    ...BASE_SKILLS,
+    [`${PATH}/openspec/board.json`]: BOARD_JSON,
+    [`${PATH}/openspec/config.yaml`]: 'schema: spec-driven\n'
+  }
   const { host, main } = setUp({
     agent: 'codex',
     branch: 'feat/proj-42-webhook-retries',
     displayName: 'Webhooks',
-    tree: emptyTree
+    tree: emptyTree,
+    settings: { openspecByDefault: false }
   })
   const worker = await mountWorker(main, { host })
   const snap = await worker.request('workspace.get', { agent: 'codex' })
+  assert.equal(snap.openspecByDefault, false)
+  assert.equal(snap.sessionLocked, false)
   assert.equal(snap.task, null)
   assert.equal(snap.emptyStart?.suggestedSlug, 'proj-42-webhook-retries')
   assert.equal(snap.emptyStart?.ticket?.key, 'PROJ-42')
@@ -261,6 +295,91 @@ test('Step 0 empty workspace recognizes branch slug and translates procedure com
   assert.deepEqual(host.callsOf('terminal.sendText'), [
     { terminalId: 't1', text: '$openspec-new-change proj-42-webhook-retries', enter: true }
   ])
+  assert.equal(worker.posts.some((post) => post.event === 'board.changed'), true)
+
+  const afterLock = await worker.request('workspace.get', { agent: 'codex' })
+  assert.equal(afterLock.sessionLocked, true)
+  assert.equal(
+    (host.data().storage['workspace-lock:w1'] as { boundChange: string }).boundChange,
+    'proj-42-webhook-retries'
+  )
+  await worker.deactivate()
+})
+
+test('native Orca chat-pane agent (terminalId: null) locks session and returns preparedText without terminal.sendText', async () => {
+  const emptyTree = {
+    ...BASE_SKILLS,
+    [`${PATH}/openspec/board.json`]: BOARD_JSON,
+    [`${PATH}/openspec/config.yaml`]: 'schema: spec-driven\n'
+  }
+  const { host, main } = setUp({
+    agent: 'antigravity',
+    terminalId: null,
+    agentState: 'working',
+    branch: 'feat/proj-42-webhook-retries',
+    displayName: 'Webhooks',
+    tree: emptyTree
+  })
+  const worker = await mountWorker(main, { host })
+  const snap = await worker.request('workspace.get', undefined)
+  assert.equal(snap.sessionLocked, false)
+
+  const explored = await worker.request('procedure.run', {
+    workspaceId: 'w1',
+    change: null,
+    procedure: 'explore',
+    terminalId: null,
+    agent: 'antigravity'
+  })
+  assert.equal(explored.sent, false)
+  assert.ok(explored.preparedText?.includes('openspec-explore'))
+  assert.deepEqual(host.callsOf('terminal.sendText'), [])
+
+  const lockedSnap = await worker.request('workspace.get', undefined)
+  assert.equal(lockedSnap.sessionLocked, true)
+  await worker.deactivate()
+})
+
+test('native chat-pane agent prepares task.run and chat.target pointers while rejecting traversal and control chars', async () => {
+  const { host, main } = setUp({ agent: 'claude', terminalId: null })
+  const worker = await mountWorker(main, { host })
+  await worker.request('workspace.get', undefined)
+
+  const taskPrepared = await worker.request('task.run', {
+    workspaceId: 'w1',
+    change: 'proj-7-dark-mode',
+    task: '1.2 Wire persistence and verify reload test passes',
+    terminalId: null,
+    agent: 'claude'
+  })
+  assert.equal(taskPrepared.sent, false)
+  assert.equal(
+    taskPrepared.preparedText,
+    '/openspec-apply-change proj-7-dark-mode only task 1.2 Wire persistence and verify reload test passes'
+  )
+
+  const chatPrepared = await worker.request('chat.target', {
+    workspaceId: 'w1',
+    change: 'proj-7-dark-mode',
+    file: 'specs/dark-theme/spec.md',
+    item: 'Requirement: Persist theme selection',
+    terminalId: null
+  })
+  assert.equal(chatPrepared.sent, false)
+  assert.equal(
+    chatPrepared.preparedText,
+    'Regarding openspec/changes/proj-7-dark-mode/specs/dark-theme/spec.md (Requirement: Persist theme selection): '
+  )
+
+  const hostile = await worker.request('chat.target', {
+    workspaceId: 'w1',
+    change: 'proj-7-dark-mode',
+    file: 'design.md',
+    item: 'Bad\nitem',
+    terminalId: null
+  })
+  assert.equal(hostile.preparedText, undefined)
+  assert.deepEqual(host.callsOf('terminal.sendText'), [])
   await worker.deactivate()
 })
 
@@ -334,7 +453,6 @@ test('validation ERROR holds the review-plan Apply gate; clean validation unlock
   assert.deepEqual(host.callsOf('terminal.sendText'), [])
 
   valid = true
-  // Simulate mtime change by editing or fresh worker mount
   const cleanWorker = await mountWorker(main, { host })
   const unlocked = await cleanWorker.request('workspace.get', undefined)
   assert.equal(unlocked.task?.procedures[0]?.id, 'apply')
@@ -387,21 +505,27 @@ test('chat.target sends an allowlisted pointer with enter: false, focuses the te
   await worker.deactivate()
 })
 
-test('branch-archived change stays visible in verify-finish with allowlisted file reads and GitLab MR support', async () => {
-  const archivedDir = `${PATH}/openspec/changes/archive/2026-12-17-proj-7-dark-mode`
-  const archivedTree = {
+test('full-branch <baseRef>..HEAD archive seals workspace across follow-up commits or deleted archive dir and refuses second task', async () => {
+  // Archive folder was committed earlier in refs/remotes/origin/main..HEAD, then deleted on disk,
+  // and someone even placed a second change folder openspec/changes/proj-8-second on disk!
+  const postArchiveTree = {
     ...BASE_SKILLS,
     [`${PATH}/openspec/board.json`]: BOARD_JSON,
-    [`${archivedDir}/proposal.md`]: PROPOSAL_MD,
-    [`${archivedDir}/tasks.md`]: '- [x] 1.1 Done\n'
+    [`${PATH}/openspec/specs/dark-theme/spec.md`]: SPEC_MD,
+    [`${PATH}/openspec/changes/proj-8-second/proposal.md`]: '# Second attempt'
   }
   const { host, main } = setUp({
-    branch: 'feat/proj-7-dark-mode',
-    tree: archivedTree,
+    branch: 'feat/unrelated-branch-name',
+    displayName: 'Unrelated workspace name',
+    tree: postArchiveTree,
     commandResponder: (cmd, args) => {
       if (cmd === 'openspec' && args[0] === '--version') return '2.4.1\n'
       if (cmd === 'git' && args[0] === 'remote') return 'git@git.example.com:team/app.git\n'
-      if (cmd === 'git' && args[0] === 'show') return 'openspec/changes/archive/2026-12-17-proj-7-dark-mode/proposal.md\n'
+      if (cmd === 'git' && args[0] === 'for-each-ref') return 'refs/remotes/origin/main\nrefs/heads/main\n'
+      if (cmd === 'git' && args[0] === 'log') {
+        assert.ok(args.includes('refs/remotes/origin/main..HEAD'))
+        return 'openspec/changes/archive/2026-12-17-proj-7-dark-mode/proposal.md\nopenspec/changes/proj-8-second/proposal.md\n'
+      }
       if (cmd === 'glab') {
         return JSON.stringify([
           {
@@ -418,18 +542,32 @@ test('branch-archived change stays visible in verify-finish with allowlisted fil
   })
   const worker = await mountWorker(main, { host })
   const snap = await worker.request('workspace.pullRequests', undefined)
+  assert.equal(snap.sessionLocked, true)
+  assert.equal(snap.workspaceSealed, true)
+  assert.ok(snap.sealedNotice?.includes('proj-8-second'))
   assert.equal(snap.task?.change, 'proj-7-dark-mode')
   assert.equal(snap.task?.archived, true)
   assert.equal(snap.task?.step, 'verify-finish')
+  assert.deepEqual(snap.task?.procedures, [])
   assert.equal(snap.task?.pullRequests?.[0]?.number, 55)
-  assert.equal(snap.task?.pullRequests?.[0]?.state, 'open')
+  assert.equal(
+    (host.data().storage['workspace-lock:w1'] as { completedChange: string }).completedChange,
+    'proj-7-dark-mode'
+  )
 
-  const read = await worker.request('change.read', {
+  const refusedStart = await worker.request('procedure.run', {
     workspaceId: 'w1',
-    change: 'proj-7-dark-mode',
-    path: 'proposal.md'
+    change: 'proj-8-second',
+    procedure: 'propose',
+    terminalId: 't1'
   })
-  assert.equal(read.text, PROPOSAL_MD)
+  assert.equal(refusedStart.sent, false)
+  assert.match(refusedStart.message, /already completed/)
+  assert.deepEqual(host.callsOf('terminal.sendText'), [])
+
+  // Legacy change.files and change.read are removed
+  await assert.rejects(() => worker.request('change.read', { path: 'proposal.md' }))
+  await assert.rejects(() => worker.request('change.files', {}))
   await worker.deactivate()
 })
 

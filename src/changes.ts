@@ -44,7 +44,7 @@ const TASK = /^\s*[-*]\s+\[([ xX])\]\s+(.*)$/
 const WORKFLOW_FOLLOW_UP = /^workflow\s+follow-?up$/i
 
 export const SUPERPOWERS_BLOCK_REASON =
-  'Disable Superpowers or switch to Free chat before running OpenSpec Pilot procedures'
+  'Disable Superpowers before running OpenSpec Pilot procedures'
 
 const ORCA_OPENSPEC_INIT_PROMPT =
   'Use the orca-openspec skill to prepare OpenSpec in this local integration worktree and stop before creating a change.'

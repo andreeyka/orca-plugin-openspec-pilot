@@ -296,7 +296,7 @@ export async function checkPreflight(input: {
         const source = `${root.displayPrefix}/${match.name}`
         superpowers = {
           source,
-          remediation: `Remove ${source} or switch the panel to Free chat.`
+          remediation: `Remove ${source} before running OpenSpec Pilot procedures.`
         }
         break
       }

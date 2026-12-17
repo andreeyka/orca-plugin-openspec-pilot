@@ -549,23 +549,20 @@ test('native Orca chat accepts a guided message by Orca ID before locking the se
   await worker.deactivate()
 })
 
-test('native chat receives the single task while pointers remain unsent and reject traversal and control chars', async () => {
+test('native chat receives a guided action while pointers remain unsent and reject traversal and control chars', async () => {
   const { host, main, runs } = setUp({ agent: 'claude', terminalId: null })
   const worker = await mountWorker(main, { host })
   await worker.request('workspace.get', undefined)
 
-  const taskPrepared = await worker.request('message.send', {
+  const applied = await worker.request('message.send', {
     workspaceId: 'w1',
-    intent: { kind: 'task', change: 'proj-7-dark-mode', task: '1.2 Wire persistence and verify reload test passes' },
+    intent: { kind: 'procedure', change: 'proj-7-dark-mode', procedure: 'apply' },
     target: { kind: 'chat', sessionId: 'orca-chat-1', agent: 'claude' },
-    command: '/openspec-apply-change proj-7-dark-mode only task 1.2 Wire persistence and verify reload test passes',
+    command: '/openspec-apply-change proj-7-dark-mode',
     note: ''
   })
-  assert.equal(taskPrepared.kind, 'confirmed')
-  assert.equal(
-    runs.find((row) => row[2] === 'send')?.[5],
-    '--text=/openspec-apply-change proj-7-dark-mode only task 1.2 Wire persistence and verify reload test passes'
-  )
+  assert.equal(applied.kind, 'confirmed')
+  assert.equal(runs.find((row) => row[2] === 'send')?.[5], '--text=/openspec-apply-change proj-7-dark-mode')
 
   const chatPrepared = await worker.request('chat.target', {
     workspaceId: 'w1',
@@ -592,7 +589,7 @@ test('native chat receives the single task while pointers remain unsent and reje
   await worker.deactivate()
 })
 
-test('Superpowers conflict hard-blocks procedures and tasks in the worker without sending text', async () => {
+test('Superpowers conflict hard-blocks procedures in the worker without sending text', async () => {
   const conflictTree = {
     ...TREE,
     [`${HOME}/.claude/settings.json`]: JSON.stringify({
@@ -613,14 +610,6 @@ test('Superpowers conflict hard-blocks procedures and tasks in the worker withou
   })
   assert.deepEqual(procResult, { kind: 'refused', reason: SUPERPOWERS_BLOCK_REASON })
 
-  const taskResult = await worker.request('message.send', {
-    workspaceId: 'w1',
-    intent: { kind: 'task', change: 'proj-7-dark-mode', task: '1.2 Wire persistence and verify reload test passes' },
-    target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
-    command: '',
-    note: ''
-  })
-  assert.deepEqual(taskResult, { kind: 'refused', reason: SUPERPOWERS_BLOCK_REASON })
   assert.deepEqual(host.callsOf('terminal.sendText'), [])
   await worker.deactivate()
 })
@@ -688,15 +677,6 @@ test('validation ERROR holds the review-plan Apply gate; clean validation unlock
     note: ''
   })
   assert.equal(blockedApply.kind, 'refused')
-  const blockedTask = await worker.request('message.send', {
-    workspaceId: 'w1',
-    intent: { kind: 'task', change: 'proj-7-dark-mode', task: '1.2 Wire persistence and verify reload test passes' },
-    target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
-    command: '/openspec-apply-change proj-7-dark-mode only task 1.2 Wire persistence and verify reload test passes',
-    note: ''
-  })
-  assert.equal(blockedTask.kind, 'refused')
-  assert.equal(blockedTask.reason, blockedApply.reason)
   assert.deepEqual(host.callsOf('terminal.sendText'), [])
 
   valid = true
@@ -760,6 +740,42 @@ test('each artifact carries its files from the worker listing, by the pattern Op
     byConvention[2],
     ['tasks', 'plan/tasks.md', []]
   ])
+  await worker.deactivate()
+})
+
+test('a line opens the file at that place through the Orca CLI, and falls back to a plain open', async () => {
+  const ref = { workspaceId: 'w1', change: 'proj-7-dark-mode' }
+  const path = 'openspec/changes/proj-7-dark-mode/tasks.md'
+  let positions = true
+  const { host, runs, main } = setUp({
+    commandResponder: (command, args) => args[0] !== 'file'
+      ? defaultResponder(command, args)
+      : positions ? response({ opened: true }) : JSON.stringify({ ok: false, error: { code: 'renderer_unavailable' } })
+  })
+  const worker = await mountWorker(main, { host })
+  await worker.request('workspace.get', undefined)
+  const fileRuns = () => runs.filter(([, verb]) => verb === 'file').map(([, ...args]) => args)
+
+  assert.equal((await worker.request('change.edit', { ...ref, path: 'tasks.md', line: 4 })).opened, true)
+  assert.deepEqual(fileRuns(), [[
+    'file', 'open', '--path', path, '--line', '4', '--worktree', `path:${PATH}`, '--focus', '--environment', 'local', '--json'
+  ]])
+  assert.equal(host.callsOf('editor.open').length, 0)
+
+  // An Orca that cannot place the cursor still opens the file.
+  positions = false
+  assert.equal((await worker.request('change.edit', { ...ref, path: 'tasks.md', line: 4 })).opened, true)
+  assert.equal(fileRuns().length, 2)
+  assert.deepEqual(host.callsOf('editor.open'), [{ workspaceId: 'w1', path }])
+
+  // Only a whole line number from 1 reaches the command line, and only for a file of the change.
+  positions = true
+  for (const line of [0, -3, 2.5, 1e9]) {
+    assert.equal((await worker.request('change.edit', { ...ref, path: 'tasks.md', line })).opened, true, String(line))
+  }
+  assert.equal((await worker.request('change.edit', { ...ref, path: '../tasks.md', line: 4 })).opened, false)
+  assert.equal(fileRuns().length, 2)
+  assert.equal(host.callsOf('editor.open').length, 5)
   await worker.deactivate()
 })
 
@@ -893,35 +909,20 @@ test('full-branch <baseRef>..HEAD archive seals workspace across follow-up commi
   await worker.deactivate()
 })
 
-test('a single open task is translated for the target agent; completed or foreign tasks are refused', async () => {
+test('a single-task request from an older panel is refused and sends nothing', async () => {
   const { host, main } = setUp({ agent: 'codex' })
   const worker = await mountWorker(main, { host })
   await worker.request('workspace.get', undefined)
-  const ok = await worker.request('message.send', {
+  const retired = { kind: 'task', change: 'proj-7-dark-mode', task: '1.2 Wire persistence and verify reload test passes' }
+  const result = await worker.request('message.send', {
     workspaceId: 'w1',
-    intent: { kind: 'task', change: 'proj-7-dark-mode', task: '1.2 Wire persistence and verify reload test passes' },
+    intent: retired as never,
     target: { kind: 'terminal', terminalId: 't1', agent: 'codex' },
     command: '$openspec-apply-change proj-7-dark-mode only task 1.2 Wire persistence and verify reload test passes',
     note: ''
   })
-  assert.equal(ok.kind, 'confirmed')
-  assert.equal(ok.delivery, 'terminal')
-  assert.deepEqual(host.callsOf('terminal.sendText'), [
-    {
-      terminalId: 't1',
-      text: '$openspec-apply-change proj-7-dark-mode only task 1.2 Wire persistence and verify reload test passes',
-      enter: true
-    }
-  ])
-  const done = await worker.request('message.send', {
-    workspaceId: 'w1',
-    intent: { kind: 'task', change: 'proj-7-dark-mode', task: '1.1 Add token palette and verify unit tests pass' },
-    target: { kind: 'terminal', terminalId: 't1', agent: 'codex' },
-    command: '$openspec-apply-change proj-7-dark-mode only task 1.1 Add token palette and verify unit tests pass',
-    note: ''
-  })
-  assert.equal(done.kind, 'refused')
-  assert.match(done.reason, /not an open task/)
+  assert.equal(result.kind, 'refused')
+  assert.deepEqual(host.callsOf('terminal.sendText'), [])
   await worker.deactivate()
 })
 

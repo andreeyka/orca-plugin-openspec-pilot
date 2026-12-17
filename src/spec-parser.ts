@@ -11,6 +11,8 @@ export interface SpecScenario {
 export interface SpecRequirement {
   capability: string
   file: string
+  // Line of the requirement's heading in its file, counted from 1.
+  line: number
   delta: DeltaKind
   name: string
   summary: string
@@ -21,6 +23,8 @@ export interface SpecRequirement {
 export interface TaskPackageItem {
   id: string | null
   text: string
+  // Line of the checkbox in tasks.md, counted from 1.
+  line: number
   done: boolean
   hasVerification: boolean
 }
@@ -35,11 +39,17 @@ export interface TaskPackage {
   tasks: TaskPackageItem[]
 }
 
+export interface SpecDecision {
+  text: string
+  // Line of the decision in design.md, counted from 1.
+  line: number
+}
+
 export interface ParsedChange {
   why: string | null
   declaredCapabilities: string[]
   requirements: SpecRequirement[]
-  decisions: string[]
+  decisions: SpecDecision[]
   openQuestions: { source: 'proposal.md' | 'design.md'; text: string }[]
   packages: TaskPackage[]
 }
@@ -149,17 +159,27 @@ function mentionsToken(haystack: string, needle: string): boolean {
   return new RegExp(`(^|[^A-Za-z0-9])${escapeRegExp(cleanNeedle)}(?![A-Za-z0-9])`, 'i').test(normalizedHaystack)
 }
 
-function extractSectionLines(markdown: string, targetLevel: number, headingPattern: RegExp): string[] {
+interface SourceLine {
+  text: string
+  // Counted from 1 in the file the section comes from.
+  line: number
+}
+
+const extractSectionLines = (markdown: string, targetLevel: number, headingPattern: RegExp): string[] =>
+  extractSection(markdown, targetLevel, headingPattern).map(({ text }) => text)
+
+// Stripping comments keeps every line in place, so an index is a line of the file.
+function extractSection(markdown: string, targetLevel: number, headingPattern: RegExp): SourceLine[] {
   const lines = stripHtmlCommentsOutsideFences(markdown).split('\n')
-  const collected: string[] = []
+  const collected: SourceLine[] = []
   let inFence = false
   let active = false
 
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     if (FENCE_LINE.test(line)) {
       inFence = !inFence
       if (active) {
-        collected.push(line)
+        collected.push({ text: line, line: index + 1 })
       }
       continue
     }
@@ -178,7 +198,7 @@ function extractSectionLines(markdown: string, targetLevel: number, headingPatte
       }
     }
     if (active) {
-      collected.push(line)
+      collected.push({ text: line, line: index + 1 })
     }
   }
 
@@ -335,7 +355,7 @@ function parseSpecFile(spec: { path: string; text: string }, locale?: Locale): S
     summaryLines = []
   }
 
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     if (FENCE_LINE.test(line)) {
       inFence = !inFence
       continue
@@ -364,6 +384,7 @@ function parseSpecFile(spec: { path: string; text: string }, locale?: Locale): S
           currentReq = {
             capability,
             file: spec.path,
+            line: index + 1,
             delta: currentDelta,
             name: reqMatch[1].trim(),
             summary: '',
@@ -398,6 +419,7 @@ function parseSpecFile(spec: { path: string; text: string }, locale?: Locale): S
           requirements.push({
             capability,
             file: spec.path,
+            line: index + 1,
             delta: 'RENAMED',
             name: toName,
             summary: pendingFrom ? tr('specsTab.renamedFrom', { from: pendingFrom }) : '',
@@ -435,19 +457,18 @@ function parseSpecFile(spec: { path: string; text: string }, locale?: Locale): S
 }
 
 function parseDesign(markdown: string | null): {
-  decisions: string[]
+  decisions: SpecDecision[]
   openQuestions: { source: 'proposal.md' | 'design.md'; text: string }[]
 } {
   if (!markdown) {
     return { decisions: [], openQuestions: [] }
   }
 
-  const lines = extractSectionLines(markdown, 2, /^decisions$/i)
-  const decisions: string[] = []
+  const decisions: SpecDecision[] = []
   let inFence = false
   let sawSubheading = false
 
-  for (const line of lines) {
+  for (const { text: line, line: at } of extractSection(markdown, 2, /^decisions$/i)) {
     if (FENCE_LINE.test(line)) {
       inFence = !inFence
       continue
@@ -461,7 +482,7 @@ function parseDesign(markdown: string | null): {
       sawSubheading = true
       const cleaned = subheading[1].replace(/^\*\*(.+)\*\*$/, '$1').trim()
       if (cleaned) {
-        decisions.push(cleaned)
+        decisions.push({ text: cleaned, line: at })
       }
       continue
     }
@@ -470,7 +491,7 @@ function parseDesign(markdown: string | null): {
     if (numberedBold) {
       const cleaned = numberedBold[1].trim()
       if (cleaned) {
-        decisions.push(cleaned)
+        decisions.push({ text: cleaned, line: at })
       }
       continue
     }
@@ -479,7 +500,7 @@ function parseDesign(markdown: string | null): {
     if (numberedPlain) {
       const cleaned = numberedPlain[1].trim()
       if (cleaned) {
-        decisions.push(cleaned)
+        decisions.push({ text: cleaned, line: at })
       }
       continue
     }
@@ -488,7 +509,7 @@ function parseDesign(markdown: string | null): {
     if (bulletBold) {
       const cleaned = bulletBold[1].trim()
       if (cleaned) {
-        decisions.push(cleaned)
+        decisions.push({ text: cleaned, line: at })
       }
       continue
     }
@@ -497,7 +518,7 @@ function parseDesign(markdown: string | null): {
     if (bulletPlain && !sawSubheading) {
       const cleaned = bulletPlain[1].trim()
       if (cleaned && !DECISION_META_SUBITEM.test(cleaned)) {
-        decisions.push(cleaned)
+        decisions.push({ text: cleaned, line: at })
       }
     }
   }
@@ -544,7 +565,7 @@ function parseTasks(markdown: string | null): TaskPackage[] {
     sawTaskInSection = false
   }
 
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     if (FENCE_LINE.test(line)) {
       inFence = !inFence
       continue
@@ -599,6 +620,7 @@ function parseTasks(markdown: string | null): TaskPackage[] {
       current.tasks.push({
         id: idMatch ? idMatch[1] : null,
         text,
+        line: index + 1,
         done,
         hasVerification: VERIFICATION_PATTERN.test(text)
       })

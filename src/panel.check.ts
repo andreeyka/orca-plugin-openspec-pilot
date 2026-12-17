@@ -134,6 +134,7 @@ const DEMO_TASK: ActiveTaskView = {
       {
         capability: 'offline-queue',
         file: 'specs/offline-queue/spec.md',
+        line: 3,
         name: 'Local Edit Queue',
         delta: 'ADDED',
         summary: 'The client SHALL persist note edits locally while offline and replay them in order upon reconnect.',
@@ -148,6 +149,7 @@ const DEMO_TASK: ActiveTaskView = {
       {
         capability: 'conflict-copy',
         file: 'specs/conflict-copy/spec.md',
+        line: 3,
         name: 'Conflict Copy Preservation',
         delta: 'MODIFIED',
         summary: 'The sync engine SHALL keep both versions when two devices edit the same note offline.',
@@ -155,7 +157,7 @@ const DEMO_TASK: ActiveTaskView = {
         coveringTasks: []
       }
     ],
-    decisions: ['Use IndexedDB append-only log for queued mutations so edits survive tab reloads.'],
+    decisions: [{ text: 'Use IndexedDB append-only log for queued mutations so edits survive tab reloads.', line: 12 }],
     openQuestions: [{ source: 'design.md', text: 'Should large image attachments wait on Wi-Fi by default?' }],
     packages: [
       {
@@ -166,8 +168,8 @@ const DEMO_TASK: ActiveTaskView = {
         dependsOn: [],
         parallel: true,
         tasks: [
-          { id: '1.1', text: '1.1 build the IndexedDB queue store in src/sync/queue.ts', done: false, hasVerification: false },
-          { id: '1.2', text: '1.2 verify offline replay ordering in src/sync/queue.test.ts', done: false, hasVerification: true }
+          { id: '1.1', text: '1.1 build the IndexedDB queue store in src/sync/queue.ts', line: 3, done: false, hasVerification: false },
+          { id: '1.2', text: '1.2 verify offline replay ordering in src/sync/queue.test.ts', line: 4, done: false, hasVerification: true }
         ]
       },
       {
@@ -178,14 +180,13 @@ const DEMO_TASK: ActiveTaskView = {
         dependsOn: ['1'],
         parallel: false,
         tasks: [
-          { id: '2.1', text: '2.1 show queued edit count in the toolbar', done: false, hasVerification: false },
-          { id: '2.2', text: '2.2 add reconnect retry control and verify tests', done: false, hasVerification: true }
+          { id: '2.1', text: '2.1 show queued edit count in the toolbar', line: 8, done: false, hasVerification: false },
+          { id: '2.2', text: '2.2 add reconnect retry control and verify tests', line: 9, done: false, hasVerification: true }
         ]
       }
     ]
   },
   procedures: [],
-  taskTemplate: '/opsx:apply {change} only task {task}',
   childWorkers: []
 }
 

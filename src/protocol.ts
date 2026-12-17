@@ -119,7 +119,6 @@ export interface ActiveTaskView {
   checkpoints: Checkpoint[]
   parsed: ParsedChange
   procedures: ProcedureAction[]
-  taskTemplate: string
   childWorkers: ChildWorkerStatus[]
 }
 
@@ -227,7 +226,6 @@ export function sameTarget(first: MessageTarget, second: MessageTarget): boolean
 
 export type MessageIntent =
   | { kind: 'procedure'; procedure: ProcedureId; change: string | null }
-  | { kind: 'task'; change: string; task: string }
   | { kind: 'free' }
 
 export interface SendMessage {
@@ -294,7 +292,10 @@ declare module 'orca' {
       input: ChangeRef & { file: string; item?: string | null; target: MessageTarget; locale?: Locale }
       output: { sent: boolean; focused: boolean; message: string; preparedText?: string | null }
     }
-    'change.edit': { input: ChangeRef & { path: string; locale?: Locale }; output: { opened: boolean; message: string } }
+    'change.edit': {
+      input: ChangeRef & { path: string; line?: number; locale?: Locale }
+      output: { opened: boolean; message: string }
+    }
     'plugin.version': { input: PluginVersionInput | undefined; output: PluginVersionView }
     'plugin.update': { input: { locale?: Locale } | undefined; output: { started: boolean; message: string } }
   }

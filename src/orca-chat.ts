@@ -33,6 +33,23 @@ async function agentCommand(run: Runner, workspace: LocalWorkspace, args: string
   return { errorCode: error?.code }
 }
 
+// A line the editor can be asked for: a whole number from 1, small enough to be a line of a document.
+const MAX_LINE = 1_000_000
+
+export const editorLine = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_LINE ? value : null
+
+// Shows a workspace file in Orca's editor with the cursor on a line. Orca's `editor.open` has no
+// position, so this goes through the CLI. False when this Orca cannot do it; the caller then opens
+// the file without a position.
+export async function openFileAtLine(run: Runner, workspace: LocalWorkspace, path: string, line: number): Promise<boolean> {
+  const raw = await run(ORCA_CLI, [
+    'file', 'open', '--path', path, '--line', String(line), ...scope(workspace), '--focus', '--environment', 'local', '--json'
+  ], { cwd: workspace.path, timeoutMs: 10_000, allowNonZeroStdout: true }).catch(() => null)
+  const envelope = parseJsonObject(raw)
+  return envelope?.ok === true && isRecord(envelope.result) && envelope.result.opened === true
+}
+
 function isState(value: unknown): value is AgentState {
   return value === 'waiting' || value === 'done' || value === 'working' || value === 'blocked'
 }

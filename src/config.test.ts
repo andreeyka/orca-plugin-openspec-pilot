@@ -29,7 +29,8 @@ test('a full config is read', () => {
   assert.deepEqual(config.requiredArtifacts, ['proposal.md', 'tasks.md'])
   assert.equal(config.finish, '/close {ticket}')
   assert.equal(config.agent, 'codex')
-  assert.equal(config.task, '/work {ticket} only {task}')
+  // A template an earlier version read is accepted and left unused.
+  assert.equal('task' in config, false)
   assert.equal(config.pullRequests?.search, '{ticket}')
   assert.equal(config.apply, '/work {ticket}')
   assert.deepEqual(config.exclude, ['research'])
@@ -117,7 +118,7 @@ test('pullRequests defaults to automatic branch lookup, false turns it off, and 
   assert.deepEqual(gitlabAuto.config.pullRequestsConfig, { mode: 'auto', provider: 'gitlab' })
 })
 
-test('procedures accepts custom pilot command templates and syncs top-level apply, finish and task', () => {
+test('procedures accepts custom pilot command templates and syncs top-level apply and finish', () => {
   const { config, problems } = parseConfig(
     JSON.stringify({
       apply: '/custom-apply {change}',
@@ -134,6 +135,11 @@ test('procedures accepts custom pilot command templates and syncs top-level appl
   const broken = parseConfig(JSON.stringify({ procedures: { explore: '' } }))
   assert.equal(broken.problems.length, 1)
   assert.equal(broken.config.procedures.explore, DEFAULT_CONFIG.procedures.explore)
+  // A board written for the single-task run still loads: its template is ignored without a problem.
+  const retired = parseConfig(JSON.stringify({ procedures: { task: '/opsx:apply {change} only task {task}', verify: '/v {change}' } }))
+  assert.deepEqual(retired.problems, [])
+  assert.equal(retired.config.procedures.verify, '/v {change}')
+  assert.equal('task' in retired.config.procedures, false)
 })
 
 test('parseConfig localizes validation problems in Russian while keeping English procedure defaults', () => {
@@ -144,11 +150,10 @@ test('parseConfig localizes validation problems in Russian while keeping English
   const invalid = parseConfig(
     JSON.stringify({
       complete: 'done',
-      procedures: { unknownProc: '/x', task: '/opsx:apply {change}' }
+      procedures: { unknownProc: '/x' }
     }),
     'ru'
   )
   assert.ok(invalid.problems.some((p) => p.includes('complete')))
   assert.ok(invalid.problems.some((p) => p.includes('неизвестное имя процедуры')))
-  assert.ok(invalid.problems.some((p) => p.includes('{task}')))
 })

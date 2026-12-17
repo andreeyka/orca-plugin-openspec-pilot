@@ -28,7 +28,7 @@ import {
 } from './openspec-cli'
 import { checkPreflight } from './preflight'
 import { instructionFor } from './message'
-import { agentModels, chatContext, ORCA_CLI, sendToChat } from './orca-chat'
+import { agentModels, chatContext, editorLine, openFileAtLine, ORCA_CLI, sendToChat } from './orca-chat'
 import { registerPluginUpdate, type PluginAbout } from './plugin-update'
 import { CONFIRM_MODES, sameTarget } from './protocol'
 import type {
@@ -794,7 +794,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       checkpoints,
       parsed,
       procedures,
-      taskTemplate: located.config.procedures.task,
       childWorkers: childWorkersOf(located, resolved.change, ticket)
     }
 
@@ -958,10 +957,12 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     if (!file) {
       return { opened: false, message: tr('worker.fileNotInChange') }
     }
-    await orca.host.call('editor.open', {
-      workspaceId: file.located.workspace.id,
-      path: `${OPENSPEC}/${file.relativePath}`
-    })
+    const { workspace } = file.located
+    const path = `${OPENSPEC}/${file.relativePath}`
+    const line = editorLine(ref.line)
+    if (line === null || !(await openFileAtLine(io.run, workspace, path, line))) {
+      await orca.host.call('editor.open', { workspaceId: workspace.id, path })
+    }
     return { opened: true, message: tr('worker.openedFile', { path: ref.path }) }
   })
 
@@ -991,7 +992,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       const { snapshot: fresh, state } = await inspect({ agent: target.agent, fresh: true, locale }, null, located)
       seen = state
       if (fresh.workspaceId !== workspaceId) return { kind: 'refused', reason: tr('worker.focusedWorkspaceChanged') }
-      const built = instructionFor(fresh, intent, target.agent, locale)
+      const built = instructionFor(fresh, intent, locale)
       if ('refused' in built) return { kind: 'refused', reason: built.refused }
       command = built.text
       boundChange = fresh.task?.change ?? null

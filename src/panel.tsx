@@ -539,9 +539,11 @@ function recordDispatchResult(result: { message: string; preparedText?: string |
   set(preparedSnippet, result.preparedText ?? null)
 }
 
-async function editFile(ref: ChangeRef, path: string): Promise<void> {
+// With a line, the file opens at that place.
+async function editFile(ref: ChangeRef, path: string, line?: number): Promise<void> {
   try {
-    set(notice, (await plugin.request('change.edit', { ...ref, path, locale: currentLocale() }, REQUEST)).message)
+    const place = line === undefined ? { path } : { path, line }
+    set(notice, (await plugin.request('change.edit', { ...ref, ...place, locale: currentLocale() }, REQUEST)).message)
   } catch (error) {
     set(notice, messageOf(error))
   }
@@ -562,8 +564,8 @@ function acceptSnapshot(next: WorkspaceSnapshot, agent = read(previewAgent)): vo
     // Detach once. A later refresh must not silently reselect a recovered action.
     const locale = currentLocale()
     const tr = createTranslator(locale)
-    const before = instructionFor(previous, action, read(previewAgent), locale)
-    const after = instructionFor(next, action, agent, locale)
+    const before = instructionFor(previous, action, locale)
+    const after = instructionFor(next, action, locale)
     const changed = (previous.task?.step ?? 'start') !== (next.task?.step ?? 'start') ||
       (agent === read(previewAgent) && 'text' in before && 'text' in after && before.text !== after.text)
     if ('refused' in after || changed) {
@@ -606,7 +608,7 @@ function act(action: GuidedIntent, subject: string): void {
   const snap = read(snapshot)
   const agent = chosenAgent()?.target.agent ?? null
   if (!snap || !sendsDirectly(snap, action, tr) || procedureBlocker(snap, tr) ||
-      'refused' in instructionFor(snap, action, agent, locale)) {
+      'refused' in instructionFor(snap, action, locale)) {
     prepare(action)
     return
   }
@@ -623,7 +625,7 @@ async function submit(action: DraftAction, value: string, subject: string | null
   if (action.kind === 'free') {
     if (isOpenspecEnabled(snap)) return
   } else if ((!direct && read(intent) !== action) || procedureBlocker(snap, tr)) return
-  const built = instructionFor(snap, action, target.agent, locale)
+  const built = instructionFor(snap, action, locale)
   if ('refused' in built) return
   const composed = composeMessage(built.text, value, target.kind === 'terminal', locale)
   if ('refused' in composed) return
@@ -1256,12 +1258,8 @@ function DeliveryFeedback({ tr }: { tr: Translate }) {
   return <Text tone={outcome.tone} size="xs">{last.subject ? `${last.subject} · ${outcome.text}` : outcome.text}</Text>
 }
 
-function sameIntent(first: DraftAction, second: GuidedIntent): boolean {
-  if (first.kind === 'procedure') {
-    return second.kind === 'procedure' && first.procedure === second.procedure && first.change === second.change
-  }
-  return first.kind === 'task' && second.kind === 'task' && first.task === second.task && first.change === second.change
-}
+const sameIntent = (first: DraftAction, second: GuidedIntent): boolean =>
+  first.kind === 'procedure' && first.procedure === second.procedure && first.change === second.change
 
 // The outcome of an action sent on the first press, shown beside a control far from the actions card.
 function DirectStatus({ action, tr }: { action: GuidedIntent; tr: Translate }) {
@@ -1279,7 +1277,7 @@ function Composer({ snap, action, locale, tr }: { snap: WorkspaceSnapshot; actio
   const pending = isSending()
   const built = action.kind === 'stale'
     ? { refused: tr('composer.staleNote', { reason: action.reason }) }
-    : instructionFor(snap, action, target?.agent ?? null, locale)
+    : instructionFor(snap, action, locale)
   const preview = 'refused' in built ? built : composeMessage(built.text, read(note), target?.kind === 'terminal', locale)
   const problem = destinationBlocker(tr) ?? (free ? null : procedureBlocker(snap, tr))
   const disabled = problem !== null || 'refused' in preview
@@ -1290,7 +1288,6 @@ function Composer({ snap, action, locale, tr }: { snap: WorkspaceSnapshot; actio
     : undefined
   return (
     <Stack gap="xs">
-      {action.kind === 'task' ? <Text size="sm" weight="semibold">{action.task}</Text> : null}
       <Textarea
         label={tr(free ? 'composer.freeMessageLabel' : 'composer.guidedNoteLabel')}
         labelHidden
@@ -1499,15 +1496,10 @@ function Tile({ value, label, level = 2, children }: { value: string; label: str
 }
 
 const MD_LINK = /\[([^\]]+)\]\([^)]*\)/g
-const MD_STRONG = /\*\*([^*]+)\*\*/g
-const MD_CODE = /`([^`]+)`/
+const MD_MARK = /\*\*|`/g
 
-// Proposal and spec prose is Markdown. A line of it shows inline code as code, and a link or
-// bold run as its text.
-export function prose(text: string): OrcaNode[] {
-  return text.replace(MD_LINK, '$1').replace(MD_STRONG, '$1').split(MD_CODE).flatMap((part, index) =>
-    part === '' ? [] : [index % 2 === 1 ? <Code key={index}>{part}</Code> : part])
-}
+// A line of Markdown as the words alone: a link reads as its text, and bold and code marks go.
+export const plain = (text: string): string => text.replace(MD_LINK, '$1').replace(MD_MARK, '')
 
 const REVIEW_SHOWN = 5
 const wholeGroups = atom<string[]>([])
@@ -1582,55 +1574,38 @@ function PointsToReview(props: {
   )
 }
 
-const SHORT_NAME = 80
-const visibleRequirement = atom<string | null>(null)
-// Sections of the Specs tab the person opened or closed, against how each starts.
-const toggledSections = atom<string[]>([])
+// Sections of Specs and Tasks the person opened or closed themselves.
+const chosenSections = atom<Record<string, boolean>>({})
 
-function RequirementRow(props: { ref: ChangeRef; req: SpecRequirement; chatBlocker: string | null; tr: Translate }) {
-  const { req, tr } = props
-  const key = `${props.ref.workspaceId}:${props.ref.change}:${req.file}:${req.name}`
-  const expanded = read(visibleRequirement) === key
-  const name = req.name.slice(0, SHORT_NAME)
+// A section is a row that opens on a press. Until the person opens or closes it, it follows how
+// it starts, so the section in work opens as the work moves on.
+function section(ref: ChangeRef, id: string, startsOpen: boolean): { open: boolean; onChange: (open: boolean) => void } {
+  const key = `${ref.workspaceId}:${ref.change}:${id}`
+  return {
+    open: read(chosenSections)[key] ?? startsOpen,
+    onChange: (open) => set(chosenSections, { ...read(chosenSections), [key]: open })
+  }
+}
+
+// One line that names a place in a document. A press shows that place in Orca's editor.
+function Place(props: { ref: ChangeRef; file: string; line: number; text: string }) {
   return (
-    <Stack gap="xs">
-      <Row gap="xs" align="start" justify="between">
-        <Box width={14} shrink={false} align="center">
-          <Text tone={DELTA_TONE[req.delta]} size="sm" weight="semibold">{DELTA_MARK[req.delta]}</Text>
-        </Box>
-        <Box grow minWidth={0}>
-          <Text size="sm">{req.name}</Text>
-        </Box>
-        <Box direction="row" gap="xs" shrink={false}>
-          <IconButton icon={expanded ? 'collapse' : 'info'} variant="ghost" size="xs"
-            label={tr('specsTab.detailsLabel', { name })} tooltip={tr('specsTab.detailsTooltip')}
-            onPress={() => set(visibleRequirement, expanded ? null : key)} />
-          <IconButton icon="terminal" size="xs" variant="ghost" label={tr('specsTab.targetRequirementLabel', { name })}
-            tooltip={props.chatBlocker ?? tr('specsTab.toChatRequirementTooltip')}
-            disabled={props.chatBlocker !== null}
-            onPress={() => targetChat(props.ref, req.file, `Requirement: ${req.name}`)} />
-        </Box>
-      </Row>
-      {expanded ? (
-        <Box direction="row" gap="xs">
-          <Box width={14} shrink={false} />
-          <Box grow minWidth={0} gap="xs">
-            <Row gap="xs" wrap>
-              <Badge tone={DELTA_TONE[req.delta]}>{req.delta}</Badge>
-            </Row>
-            {req.summary ? <Text size="xs">{prose(req.summary)}</Text> : null}
-            {req.scenarios.map((scenario) => (
-              <Stack key={scenario.name} gap="none">
-                <Text size="xs" weight="medium">{scenario.name}</Text>
-                {scenario.steps.map((step, index) => (
-                  <Text key={index} size="xs" muted>{prose(step)}</Text>
-                ))}
-              </Stack>
-            ))}
-          </Box>
-        </Box>
-      ) : null}
-    </Stack>
+    <Box grow minWidth={0}>
+      <Text size="sm" truncate>
+        <Link onPress={() => editFile(props.ref, props.file, props.line)}>{props.text}</Link>
+      </Text>
+    </Box>
+  )
+}
+
+function RequirementRow({ ref, req }: { ref: ChangeRef; req: SpecRequirement }) {
+  return (
+    <Row gap="xs" align="center">
+      <Box width={14} shrink={false} align="center">
+        <Text tone={DELTA_TONE[req.delta]} size="sm" weight="semibold">{DELTA_MARK[req.delta]}</Text>
+      </Box>
+      <Place ref={ref} file={req.file} line={req.line} text={req.name} />
+    </Row>
   )
 }
 
@@ -1658,7 +1633,7 @@ function SpecCounters({ parsed, tr }: { parsed: ActiveTaskView['parsed']; tr: Tr
   )
 }
 
-function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: string | null; tr: Translate }) {
+function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; tr: Translate }) {
   const { parsed } = props.task
   const { tr } = props
   const capabilities = [...new Set([...parsed.declaredCapabilities, ...parsed.requirements.map((req) => req.capability)])]
@@ -1679,69 +1654,28 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: st
     )
   }
 
-  const prefix = `${props.ref.workspaceId}:${props.ref.change}:`
-  // A section is closed until asked for; the only capability of a change starts open.
-  const section = (id: string, startsOpen = false) => {
-    const key = `${prefix}${id}`
-    return {
-      open: read(toggledSections).includes(key) !== startsOpen,
-      onChange: () => set(toggledSections, toggled(read(toggledSections), key))
-    }
-  }
-  const proposal = section('proposal')
-  const decisions = section('decisions')
+  const decisions = section(props.ref, 'decisions', false)
   return (
     <Stack gap="sm">
       <Verdict key="verdict" points={props.task.checkpoints.filter((point) => SPEC_KINDS.includes(point.kind))} tr={tr} />
       <Separator />
       <SpecCounters parsed={parsed} tr={tr} />
       <Separator />
-      <Stack gap="xs">
-        {parsed.why ? (
-          <Collapsible title={tr('specsTab.proposalTitle')} {...proposal}>
-            {proposal.open ? <Stack gap="xs">
-              <Text size="xs">{prose(parsed.why)}</Text>
-              <Row gap="xs" wrap>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  icon="terminal"
-                  disabled={props.chatBlocker !== null}
-                  tooltip={props.chatBlocker ?? tr('specsTab.toChatProposalTooltip')}
-                  onPress={() => targetChat(props.ref, 'proposal.md', 'Proposal')}
-                >
-                  {tr('review.toChat')}
-                </Button>
-                <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, 'proposal.md')}>
-                  {tr('review.openInEditor')}
-                </Button>
-              </Row>
-            </Stack> : null}
-          </Collapsible>
-        ) : null}
-
+      <Stack gap="none">
         {capabilities.map((capability) => {
           const requirements = parsed.requirements.filter((req) => req.capability === capability)
-          const files = [...new Set(requirements.map((req) => req.file))]
-          const shown = section(`capability:${capability}`, capabilities.length === 1)
+          // The only capability of a change starts open.
+          const shown = section(props.ref, `capability:${capability}`, capabilities.length === 1)
           return (
             <Collapsible
               key={capability}
-              title={capability}
-              description={`${requirements.length} ${tr('specsTab.requirements', { count: requirements.length })}`}
+              title={`${capability} · ${requirements.length}`}
               disabled={requirements.length === 0}
               {...shown}
             >
               {shown.open ? <Stack gap="xs">
                 {requirements.map((req) => (
-                  <RequirementRow key={`${req.file}:${req.name}`} ref={props.ref} req={req} chatBlocker={props.chatBlocker} tr={tr} />
-                ))}
-                {files.map((file) => (
-                  <Row key={file} gap="xs">
-                    <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, file)}>
-                      {tr('review.openInEditor')}
-                    </Button>
-                  </Row>
+                  <RequirementRow key={`${req.file}:${req.name}`} ref={props.ref} req={req} />
                 ))}
               </Stack> : null}
             </Collapsible>
@@ -1750,30 +1684,15 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: st
 
         {parsed.decisions.length > 0 ? (
           <Collapsible
-            title={tr('specsTab.decisionsTitle')}
-            description={`${parsed.decisions.length} ${tr('specsTab.decisions', { count: parsed.decisions.length })}`}
+            title={`${tr('specsTab.decisionsTitle')} · ${parsed.decisions.length}`}
             {...decisions}
           >
             {decisions.open ? <Stack gap="xs">
               {parsed.decisions.map((decision, index) => (
-                <Row key={index} gap="xs" align="start" justify="between">
-                  <Box grow minWidth={0}>
-                    <Text size="xs">{prose(decision)}</Text>
-                  </Box>
-                  <Box shrink={false}>
-                    <IconButton icon="terminal" size="xs" variant="ghost"
-                      label={tr('specsTab.targetDecisionLabel', { index: index + 1 })}
-                      tooltip={props.chatBlocker ?? tr('specsTab.toChatDecisionTooltip')}
-                      disabled={props.chatBlocker !== null}
-                      onPress={() => targetChat(props.ref, 'design.md', decision)} />
-                  </Box>
+                <Row key={index} gap="xs" align="center">
+                  <Place ref={props.ref} file="design.md" line={decision.line} text={plain(decision.text)} />
                 </Row>
               ))}
-              <Row gap="xs">
-                <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, 'design.md')}>
-                  {tr('review.openInEditor')}
-                </Button>
-              </Row>
             </Stack> : null}
           </Collapsible>
         ) : null}
@@ -1781,10 +1700,6 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: st
     </Stack>
   )
 }
-
-const TASK_NUMBER = /^\d+(\.\d+)*/
-
-export const taskName = (text: string): string => TASK_NUMBER.exec(text)?.[0] ?? text.slice(0, SHORT_NAME)
 
 function ChildWorkers({ workers, tr }: { workers: ChildWorkerStatus[]; tr: Translate }) {
   if (workers.length === 0) {
@@ -1807,61 +1722,14 @@ function ChildWorkers({ workers, tr }: { workers: ChildWorkerStatus[]; tr: Trans
   )
 }
 
-const visibleTaskDetails = atom<string | null>(null)
-
-function TaskRow(props: {
-  ref: ChangeRef
-  position: string
-  pkg: TaskPackage
-  item: TaskPackageItem
-  runnable: boolean
-  procBlocker: string | null
-  chatBlocker: string | null
-  tr: Translate
-}) {
-  const { item, pkg, position, tr } = props
-  const shortId = item.id ?? taskName(item.text)
-  const metadata = pkg.covers.length + pkg.files.length + pkg.dependsOn.length > 0
-  const expanded = read(visibleTaskDetails) === position
-  const snap = read(snapshot)
-  const run: GuidedIntent = { kind: 'task', change: props.ref.change, task: item.text }
-  const direct = !!snap && sendsDirectly(snap, run, tr)
+function TaskRow({ ref, item }: { ref: ChangeRef; item: TaskPackageItem }) {
   return (
-    <Stack gap="xs">
-      <Row gap="xs" align="start" justify="between">
-        <Box width={16} shrink={false} align="center">
-          <Text key="task-state" tone="success" size="md" weight="semibold">{item.done ? '✓' : '☐'}</Text>
-        </Box>
-        <Box grow minWidth={0}>
-          <Text size="sm">{item.text}</Text>
-        </Box>
-        <Box direction="row" gap="xs" shrink={false}>
-          {metadata ? (
-            <IconButton icon={expanded ? 'collapse' : 'info'} variant="ghost" size="xs"
-              label={tr('tasksTab.detailsLabel', { id: shortId })} tooltip={tr('tasksTab.detailsTooltip')}
-              onPress={() => set(visibleTaskDetails, expanded ? null : position)} />
-          ) : null}
-          {props.runnable && !item.done ? (
-            <IconButton icon="play" size="xs" variant="ghost" label={tr('tasksTab.runTaskLabel', { id: shortId })}
-              tooltip={props.procBlocker ?? tr(direct ? 'tasksTab.runTaskNowTooltip' : 'tasksTab.runTaskTooltip')}
-              disabled={props.procBlocker !== null}
-              onPress={() => act(run, tr('composer.taskSubject', { id: shortId }))} />
-          ) : null}
-          <IconButton icon="terminal" size="xs" variant="ghost" label={tr('tasksTab.targetTaskLabel', { id: shortId })}
-            tooltip={props.chatBlocker ?? tr('tasksTab.targetTaskTooltip')}
-            disabled={props.chatBlocker !== null}
-            onPress={() => targetChat(props.ref, 'tasks.md', item.id ? `task ${item.id}` : shortId)} />
-        </Box>
-      </Row>
-      <DirectStatus action={run} tr={tr} />
-      {metadata && expanded ? (
-        <Stack gap="xs">
-          {pkg.covers.length ? <Text size="xs" muted>{tr('tasksTab.covers', { items: pkg.covers.join(', ') })}</Text> : null}
-          {pkg.files.length ? <Text size="xs" muted>{tr('tasksTab.files', { items: pkg.files.join(', ') })}</Text> : null}
-          {pkg.dependsOn.length ? <Text size="xs" muted>{tr('tasksTab.dependsOn', { items: pkg.dependsOn.join(', ') })}</Text> : null}
-        </Stack>
-      ) : null}
-    </Stack>
+    <Row gap="xs" align="center">
+      <Box width={16} shrink={false} align="center">
+        <Text key="task-state" tone="success" size="md" weight="semibold">{item.done ? '✓' : '☐'}</Text>
+      </Box>
+      <Place ref={ref} file="tasks.md" line={item.line} text={plain(item.text)} />
+    </Row>
   )
 }
 
@@ -1884,22 +1752,20 @@ function TimeTiles({ time, locale, tr }: { time: WorkTime; locale: Locale; tr: T
   )
 }
 
-function TasksTab(props: {
-  ref: ChangeRef
-  task: ActiveTaskView
-  procBlocker: string | null
-  chatBlocker: string | null
-  locale: Locale
-  tr: Translate
-}) {
+function TasksTab(props: { ref: ChangeRef; task: ActiveTaskView; locale: Locale; tr: Translate }) {
   const { tr } = props
-  const rows = props.task.parsed.packages.flatMap((pkg, section) =>
-    pkg.tasks.map((item, index) => ({
-      pkg, item, position: `${props.ref.workspaceId}:${props.ref.change}:${section}:${index}`
-    }))
-  )
+  const packages = props.task.parsed.packages.filter((pkg) => pkg.tasks.length > 0)
   const points = props.task.checkpoints.filter((point) => !SPEC_KINDS.includes(point.kind))
-  const summarized = rows.length > 0 || points.length > 0
+  const summarized = packages.length > 0 || points.length > 0
+  // The section the work stands in starts open: the first one with an open task.
+  const current = packages.findIndex((pkg) => pkg.tasks.some((item) => !item.done))
+  const rowsOf = (pkg: TaskPackage, position: number) => (
+    <Stack gap="xs">
+      {pkg.tasks.map((item, index) => (
+        <TaskRow key={`${props.ref.workspaceId}:${props.ref.change}:${position}:${index}`} ref={props.ref} item={item} />
+      ))}
+    </Stack>
+  )
   return (
     <Stack gap="sm">
       {summarized ? <Verdict key="verdict" points={points} tr={tr} /> : null}
@@ -1907,7 +1773,7 @@ function TasksTab(props: {
       {summarized ? <Separator /> : null}
       <ChildWorkers workers={props.task.childWorkers} tr={tr} />
       <ReviewLink action="apply" points={props.task.checkpoints} tr={tr} />
-      {rows.length === 0 ? (
+      {packages.length === 0 ? (
         props.task.archived ? (
           <EmptyState
             icon="check"
@@ -1918,31 +1784,24 @@ function TasksTab(props: {
           <EmptyState icon="info" title={tr('tasksTab.emptyTitle')} description={tr('tasksTab.emptyDescription')} />
         )
       ) : (
-        <Stack gap="sm">
-          <Row justify="end">
-            <Button
-              size="xs"
-              variant="outline"
-              icon="edit"
-              tooltip={tr('review.openInEditorTooltip')}
-              onPress={() => editFile(props.ref, 'tasks.md')}
-            >
-              {tr('review.openInEditor')}
-            </Button>
-          </Row>
-          {rows.map(({ pkg, item, position }) => (
-            <TaskRow
-              key={position}
-              item={item}
-              position={position}
-              ref={props.ref}
-              pkg={pkg}
-              runnable={!props.task.archived}
-              procBlocker={props.procBlocker}
-              chatBlocker={props.chatBlocker}
-              tr={tr}
-            />
-          ))}
+        <Stack gap="none">
+          {packages.map((pkg, position) => {
+            // Tasks written above the first heading have no section to sit in.
+            if (pkg.title === '') {
+              return <Box key={position} paddingY="xs">{rowsOf(pkg, position)}</Box>
+            }
+            const shown = section(props.ref, `tasks:${position}`, position === current || packages.length === 1)
+            const done = pkg.tasks.filter((item) => item.done).length
+            return (
+              <Collapsible
+                key={position}
+                title={`${plain(pkg.title)} · ${done}/${pkg.tasks.length}`}
+                {...shown}
+              >
+                {shown.open ? rowsOf(pkg, position) : null}
+              </Collapsible>
+            )
+          })}
         </Stack>
       )}
     </Stack>
@@ -2055,10 +1914,8 @@ function ActiveTaskCockpit({
 }) {
   const workspaceId = snap.workspaceId!
   const ref: ChangeRef = { workspaceId, change: task.change }
-  function inspectorBlocker(procedure: 'apply' | 'update'): string | null {
-    const instruction = procedureInstruction(snap, procedure, locale)
-    return 'refused' in instruction ? instruction.refused : procedureBlocker(snap, tr)
-  }
+  const reconcile = procedureInstruction(snap, 'update', locale)
+  const reconcileBlocker = 'refused' in reconcile ? reconcile.refused : procedureBlocker(snap, tr)
   const chatBlocker = destinationBlocker(tr)
   const progress = task.tasks.total > 0 ? Math.round((task.tasks.done / task.tasks.total) * 100) : 0
   const readyForVerification = task.step === 'verify-finish' && !task.archived &&
@@ -2113,16 +1970,15 @@ function ActiveTaskCockpit({
         </Box>
         <Tabs label={tr('taskCard.inspectorLabel')} value={showing} onChange={switchTab}>
           <InspectorTab value="specs" label={tr('taskCard.specsTab')}>
-            <SpecsTab ref={ref} task={task} chatBlocker={chatBlocker} tr={tr} />
+            <SpecsTab ref={ref} task={task} tr={tr} />
           </InspectorTab>
           <InspectorTab value="tasks" label={tr('taskCard.tasksTab')}>
-            <TasksTab ref={ref} task={task} procBlocker={inspectorBlocker('apply')} chatBlocker={chatBlocker}
-              locale={locale} tr={tr} />
+            <TasksTab ref={ref} task={task} locale={locale} tr={tr} />
           </InspectorTab>
           {hasReview ? (
             <InspectorTab value="review" label={tr('taskCard.reviewTab', { count: task.checkpoints.length })}>
               <PointsToReview ref={ref} checkpoints={task.checkpoints} chatBlocker={chatBlocker} tr={tr}
-                procBlocker={inspectorBlocker('update')} />
+                procBlocker={reconcileBlocker} />
             </InspectorTab>
           ) : null}
         </Tabs>

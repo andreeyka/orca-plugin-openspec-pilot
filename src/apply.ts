@@ -57,7 +57,6 @@ export function translateOpsx(text: string, agent: string | null): string {
 export interface TemplateVars {
   change?: string
   ticket?: Ticket | null
-  task?: string | null
   artifact?: string | null
   branch?: string | null
 }
@@ -76,7 +75,6 @@ export function buildCommand(
   const values: Record<string, string> = {
     change,
     ticket: vars.ticket?.key ?? '',
-    task: vars.task ?? '',
     artifact: vars.artifact ?? '',
     branch: vars.branch ?? ''
   }
@@ -85,7 +83,7 @@ export function buildCommand(
       return { refused: tr('applyRefusals.varControlChar', { name }) }
     }
   }
-  const filled = template.replace(/\{(change|ticket|task|artifact|branch)\}/g, (_, name: string) => values[name])
+  const filled = template.replace(/\{(change|ticket|artifact|branch)\}/g, (_, name: string) => values[name])
   const text = agent === null ? filled : translateOpsx(filled, agent)
   if (CONTROL.test(text)) {
     return { refused: tr('applyRefusals.commandControlChar') }
@@ -123,10 +121,9 @@ export function applyText(
   template: string,
   change: string,
   ticket: Ticket | null,
-  task: string | null = null,
   locale?: Locale
 ): { text: string } | { refused: string } {
-  return buildCommand(template, { change, ticket, task }, null, locale)
+  return buildCommand(template, { change, ticket }, null, locale)
 }
 
 export const MAX_NOTE_LENGTH = 8000

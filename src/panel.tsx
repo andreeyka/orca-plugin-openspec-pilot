@@ -1,6 +1,7 @@
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
   Card,
@@ -9,7 +10,6 @@ import {
   CodeView,
   Collapsible,
   EmptyState,
-  Grid,
   Heading,
   IconButton,
   Link,
@@ -64,12 +64,13 @@ import { formatMinutes, formatMoney, formatTokens, MODELS_ON_CARD, modelLabel, s
 
 const REQUEST = { timeoutMs: 60_000 }
 
-export const PILOT_STEPS: { step: PilotStep; index: number; label: string }[] = [
-  { step: 'start', index: 1, label: 'Start' },
-  { step: 'build-plan', index: 2, label: 'Build plan' },
-  { step: 'review-plan', index: 3, label: 'Review plan' },
-  { step: 'apply', index: 4, label: 'Implement' },
-  { step: 'verify-finish', index: 5, label: 'Verify & MR' }
+// Size each column for its label at a 320px panel width, then share extra space equally.
+export const PILOT_STEPS: { step: PilotStep; index: number; label: string; width: number }[] = [
+  { step: 'start', index: 1, label: 'Start', width: 52 },
+  { step: 'build-plan', index: 2, label: 'Build plan', width: 44 },
+  { step: 'review-plan', index: 3, label: 'Review plan', width: 56 },
+  { step: 'apply', index: 4, label: 'Implement', width: 80 },
+  { step: 'verify-finish', index: 5, label: 'Verify & MR', width: 48 }
 ]
 
 const PROCEDURE_ICON: Record<ProcedureId, IconName> = {
@@ -668,21 +669,37 @@ function PreflightBanners({ snap }: { snap: WorkspaceSnapshot }) {
 function StepStepper({ current, completed }: { current: PilotStep; completed: boolean }) {
   const activeIndex = PILOT_STEPS.find((entry) => entry.step === current)?.index ?? 1
   return (
-    <Grid columns={5} gap="xs">
+    <Box direction="row" align="start" gap="xs">
       {PILOT_STEPS.map((entry) => {
         const done = completed || entry.index < activeIndex
         const here = !completed && entry.index === activeIndex
-        const tone: Tone = done ? 'success' : here ? 'accent' : 'neutral'
         return (
-          <Stack key={entry.step} gap="xs">
-            <Progress label={`${entry.label} reached`} labelHidden value={done || here ? 100 : 0} />
-            <Text tone={tone} size="xs" muted={!done && !here} weight={here ? 'semibold' : 'regular'}>
-              {`${entry.index}. ${entry.label}${done ? ' ✓' : ''}`}
+          <Box key={entry.step} width={entry.width} grow gap="xs">
+            <Box
+              height={20}
+              justify="center"
+              align={here ? 'center' : 'stretch'}
+              background={here ? 'success' : 'none'}
+              radius="full"
+            >
+              {here ? (
+                <Text tone="success" size="xs" weight="semibold">Now</Text>
+              ) : (
+                <Progress label={`${entry.label} completion`} labelHidden value={done ? 100 : 0} />
+              )}
+            </Box>
+            <Text
+              tone={here ? 'success' : 'neutral'}
+              size="xs"
+              muted={!done && !here}
+              weight={here ? 'semibold' : 'regular'}
+            >
+              {`${entry.index}. ${entry.label}${done ? '\u00a0✓' : ''}`}
             </Text>
-          </Stack>
+          </Box>
         )
       })}
-    </Grid>
+    </Box>
   )
 }
 

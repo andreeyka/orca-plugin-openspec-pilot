@@ -157,29 +157,30 @@ on the same machine. Avoid entering secrets. Draft text is held in panel memory.
 
 A button in the second header row, beside **Spend** when it is shown, displays the
 installed version, such as `v1.5.0`. When the plugin's Git repository has a newer
-`vX.Y.Z` tag, the button reads `v1.5.0 → v1.6.0`. Press it to open the version card. The card shows the installed
-version, the newest version on Git and the time of the last check, with
-**Check now** and, when Orca can update this copy, **Update to v1.6.0**.
+`vX.Y.Z` tag, the button reads `v1.5.0 → v1.6.0`. Press it to open the version card.
+The card shows the installed version, the newest version on Git and the time of the
+last check, with **Check now** and, when Orca can update this copy, **Update to
+v1.6.0**.
 
 - **Check.** While **Check for plugin updates** (`checkForUpdates`) is on, which is
   the default, the worker reads the version tags at most once a day. It runs
-  `git ls-remote` against the `repository` address in `orca-plugin.json`. That
-  request reaches the repository host, GitHub, from your computer. Prompts and
-  credential helpers are off, so a host that asks you to sign in counts as
-  unavailable. If your Git configuration rewrites the address to SSH, the query
-  uses SSH in batch mode with the keys your SSH agent already holds. After a failure the next automatic check waits an hour. Turn the
-  setting off in the plugin's settings in Orca to stop automatic checks.
-  **Check now** still checks when you press it.
+  `git ls-remote` against the `repository` address in `orca-plugin.json`. That request
+  reaches the repository host, GitHub, from your computer. Prompts and credential
+  helpers are off, so a host that asks you to sign in counts as unavailable. If your
+  Git configuration rewrites the address to SSH, the query uses SSH in batch mode
+  with the keys your SSH agent already holds. After a failure the next automatic
+  check waits an hour. Turn the setting off in the plugin's settings in Orca to stop
+  automatic checks. **Check now** still checks when you press it.
 - **Update.** **Update** runs `orca plugin update <plugin-key>` through the local
   Orca CLI. Orca installs the newest tag and reloads the panel, and the card reports
   the result once. The panel offers **Update** only when Orca lists exactly one
   installed copy of the plugin, not a development folder. It waits while a message
   is being sent, and messages wait while an update runs. If the worker restarts
-  during an update, the card waits ten minutes for Orca before it offers
-  **Update** again.
+  during an update, the card waits ten minutes for Orca before it offers **Update**
+  again.
 - **New access.** If the new version asks for more access, Orca keeps the running
-  version. The plugin never approves access itself. The card shows the command to run
-  in a terminal, where Orca lists the access and how to approve it.
+  version. The plugin never approves access itself. The card shows the command to
+  run in a terminal, where Orca lists the access and how to approve it.
 - **Versions before 1.5.0** have no **Update** button. Update them once with
   `orca plugin update <plugin-key>`. `orca plugin list` shows the key.
 
@@ -298,12 +299,11 @@ The script temporarily hides the Orca window. See [AGENTS.md](AGENTS.md) for rep
 ### Releasing
 
 Orca installs and updates this plugin from its newest `vX.Y.Z` Git tag, so every
-release needs a tag. Raise `version` in `orca-plugin.json` with the change. After the
-merge, once **CI** passes on `main`, the **Release tag** workflow runs
+release needs a tag. Raise `version` in `orca-plugin.json` with the change. After
+the merge, once **CI** passes on `main`, the **Release tag** workflow runs
 `scripts/release-tag.sh` on that commit. The script tags it `v<version>` and pushes
-the tag. It does nothing when the tag
-exists and fails when the version is lower than the newest tag. Run
-`scripts/release-tag.sh --dry-run` to see what it would do.
+the tag. It does nothing when the tag exists and fails when the version is lower
+than the newest tag. Run `scripts/release-tag.sh --dry-run` to see what it would do.
 
 ## Licence
 

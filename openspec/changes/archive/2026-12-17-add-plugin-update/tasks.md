@@ -44,6 +44,7 @@ Depends on: 1, 2, 3, 4
 
 - [x] 5.1 Run TypeScript against `.orca/types/tsconfig.json`, `orca plugin types .`, `orca plugin validate .`, `orca plugin test .`, `orca plugin check .`, `scripts/check-no-private-refs.sh` and `openspec validate add-plugin-update --type change --strict`. Verify every check exits with status 0.
 - [ ] 5.2 On desktop Orca, install an older tag as a test, then confirm that the card shows both versions, **Update** installs the newer tag, the panel reports the update once after reload and an access increase stops at approval. Record the actual JSON from `plugin list` and `plugin update` and resolve the open questions in `design.md`, or record why they remain open.
+  Not done at archive time. The change was archived on the owner's decision with this check open; it stays on the pull request's checklist as a check before merging.
 - [x] 5.3 As coordinator, review `README.md`, `AGENTS.md`, the manifest description and setting, the panel check scenarios and the spec delta against the integrated diff. Check local links, CLI examples and the documented network request. Record any updates, or why none were needed.
 
 ## Workflow follow-up

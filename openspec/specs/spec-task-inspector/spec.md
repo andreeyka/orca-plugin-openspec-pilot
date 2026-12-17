@@ -7,7 +7,7 @@ Displays specifications, design decisions, task packages, review checkpoints, ag
 ## Requirements
 
 ### Requirement: Structured specification and design card display
-The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md` into a `Specs` tab alongside `Tasks` and a conditional `Review` tab, with no in-panel file-picker tab (`Files`). The `Specs` tab SHALL lead with a verdict and one summary of the plan and list each capability as a row that opens to one line for each of its requirements. The text of a document SHALL be read in Orca's editor, not in the panel.
+The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md` into a `Specs` tab alongside `Tasks` and the conditional `Workers` and `Review` tabs, with no in-panel file-picker tab (`Files`). The `Specs` tab SHALL lead with a verdict and one summary of the plan and list each capability as a row that opens to one line for each of its requirements. The text of a document SHALL be read in Orca's editor, not in the panel.
 
 #### Scenario: Viewing delta requirements during plan review
 - **WHEN** a change in `build-plan` or `review-plan` contains `specs/webhooks/spec.md` with an `ADDED` requirement and scenarios
@@ -33,7 +33,8 @@ The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md
 - **WHEN** the panel displays a change with planning artifacts and task progress
 - **THEN** the overall task count appears in one row with the task progress bar below the change name, and a change without tasks shows neither
 - **AND** the inspector tabs immediately follow the summary with no list of findings between them
-- **AND** one shared surface contains the summary, tabs, divider and selected content, including on a narrow panel with all three tabs
+- **AND** one shared surface contains the summary, tabs, divider and selected content, including on a narrow panel with every tab
+- **AND** when the tab names are wider than the panel, the tabs scroll sideways instead of leaving the surface
 - **AND** the count is not repeated on the Tasks tab when space is tight
 
 #### Scenario: Ready for verification
@@ -43,7 +44,7 @@ The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md
 
 #### Scenario: Review appears without taking focus
 - **WHEN** a change with no findings acquires eight findings during refresh
-- **THEN** Review (8) appears after Specs and Tasks without changing the active tab or the workflow stage
+- **THEN** Review (8) appears after the other tabs without changing the active tab or the workflow stage
 
 #### Scenario: The last finding clears
 - **WHEN** a refresh leaves zero findings, including on the Review plan stage
@@ -69,7 +70,7 @@ The system SHALL parse `tasks.md` sections with optional `Covers:`, `Files:`, an
 - **AND** an open section lists each of its tasks exactly once on one line, with its original number when present and its checkbox state
 - **AND** open and completed tasks have distinct read-only shapes with visible contrast in light and dark themes
 - **AND** a section the user opened or closed stays that way over a refresh
-- **AND** a task row carries no controls of its own, and the tab shows live child worker status
+- **AND** a task row carries no controls of its own, and the tab lists no child workers
 
 #### Scenario: The section in work
 - **WHEN** a change that is not archived has a section with an open task
@@ -232,11 +233,33 @@ The stage action composer SHALL remain separate from pointers. A finding with a 
 - **AND** returning to `done` does not insert the reference until the user requests it again
 
 ### Requirement: Child Orca worker status display
-While a change is in implementation, the `Tasks` view SHALL list any local child Orca workspaces associated with the current task or branch alongside their live agent execution status from Orca.
+While local child Orca workspaces are associated with the current change or branch, the inspector SHALL show a `Workers` tab named with their count that lists each of them with its live agent execution status from Orca. Without such workspaces the inspector SHALL show no `Workers` tab.
 
 #### Scenario: Parallel child worktrees are running tasks
 - **WHEN** `workspace.list` with status reports child workspaces matching the current task's branch or key
-- **THEN** the `Tasks` tab displays each child workspace's name and current status (`working`, `permission`, `done`, `active`, or `inactive`)
+- **THEN** a `Workers (N)` tab («Воркеры (N)» in Russian) stands after `Tasks` and before `Review`
+- **AND** each child workspace is one line with a mark of its current status (`working`, `permission`, `done`, `active`, or `inactive`), its name and, at the right edge, its status in words, with no heading, branch or badge
+- **AND** the mark of a working workspace is a spinner, and the name of a finished or inactive one is dimmed
+- **AND** the `Tasks` tab lists no child workspaces, and the summary above the tabs carries no badge counting them
+
+#### Scenario: A worker waits for the person
+- **WHEN** a child workspace of the change is in `permission`
+- **THEN** the `Workers` tab leads with a card on a yellow tint with a yellow border, like the section in work on `Tasks`
+- **AND** the card carries a label that says they wait for the person ("Waiting for you", «Ждёт вас» or «Ждут вас»), how many of all the workers wait ("1 of 3" in English) and each waiting workspace on a surface of its own in stronger type
+- **AND** the other workspaces are lines below the card
+
+#### Scenario: Workers are working and nobody waits
+- **WHEN** no child workspace of the change is in `permission` and at least one is in `working`
+- **THEN** the card is on a green tint with a green border, says that they work now ("Working now", «Сейчас работает» or «Сейчас работают») and holds the working workspaces
+- **AND** with no workspace in `permission` or `working` there is no card
+
+#### Scenario: Workers appear without taking focus
+- **WHEN** a refresh finds the first child workspace of the change
+- **THEN** the `Workers` tab appears without changing the active tab or the workflow stage
+
+#### Scenario: The last worker goes
+- **WHEN** a refresh finds no child workspace of the change
+- **THEN** the `Workers` tab disappears and, if it was selected, the panel selects the tab of the current stage
 
 ### Requirement: Agent work time from the run log
 When `runs` is set in `openspec/board.json`, the worker SHALL read run durations from the change's run log, and the `Tasks` tab SHALL show how long the agent has worked on the change and an estimate of how long the open tasks will take. The estimate SHALL be the number of open tasks at the mean time of a finished task, given with a range. Without `runs` the worker SHALL read no run log and the panel SHALL show no time.

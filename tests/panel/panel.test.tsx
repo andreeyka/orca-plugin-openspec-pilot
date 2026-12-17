@@ -3,7 +3,7 @@ import { createTranslator, SUPPORTED_LOCALES } from '../../src/shared/i18n/index
 import { agentBlocker } from '../../src/shared/message'
 import * as panel from '../../src/panel/index'
 import type {
-  ActiveTaskView, AgentModel, AgentState, ChatContext, ChatTarget, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
+  ActiveTaskView, AgentModel, AgentState, ChatContext, ChatTarget, ChildWorkerStatus, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
   WorkspaceQueryInput, WorkspaceSnapshot, WorkTime
 } from '../../src/shared/protocol'
 
@@ -162,12 +162,12 @@ function makeSnapshot(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnap
 }
 
 // Every drawn box with the words in it, in file order. `findAll` leaves out a box that holds another box.
-type DrawnBox = { props: Record<string, unknown>; text: string }
+type DrawnBox = { key?: string; props: Record<string, unknown>; text: string }
 function boxes(view: TestPanel): DrawnBox[] {
   const found: DrawnBox[] = []
   const walk = (node: TreeSnapshot | string): string => {
     if (typeof node === 'string') return node
-    const box: DrawnBox = { props: node.props ?? {}, text: '' }
+    const box: DrawnBox = { key: node.key, props: node.props ?? {}, text: '' }
     if (node.type === 'Box') found.push(box)
     box.text = (node.children ?? []).map(walk).join(' ')
     return box.text
@@ -182,7 +182,9 @@ function boxes(view: TestPanel): DrawnBox[] {
 const greenBordered = (view: TestPanel) => boxes(view)
   .filter((box) => box.props.background === 'success' && box.props.border === 'success')
 const stageBars = (view: TestPanel) => greenBordered(view).filter((box) => box.props.height === 8)
-const workCards = (view: TestPanel) => greenBordered(view).filter((box) => box.props.radius === 'lg')
+// The tree holds every tab, so the card of the workers who work now is left out by its key.
+const workCards = (view: TestPanel) => greenBordered(view)
+  .filter((box) => box.props.radius === 'lg' && box.key !== 'workers-card')
 
 function assertZeroTextInputsAndNoFilesTab(view: TestPanel): void {
   assert.equal(view.findAll({ type: 'Input' }).length, 0)
@@ -913,7 +915,7 @@ test('Verify and Finish keep their own icons and the composer names just the sel
   }
 })
 
-test('Implement stage opens Tasks tab with child workers and one-line tasks that only open their place', async () => {
+test('Implement stage opens Tasks tab with one-line tasks that only open their place and no workers', async () => {
   const dispatched: unknown[] = []
   const applySnap = makeSnapshot({
     task: makeTask(
@@ -929,8 +931,13 @@ test('Implement stage opens Tasks tab with child workers and one-line tasks that
   const view = await mount(panel, { host: hostWith({ dispatched, snapshot: applySnap }) })
   assertZeroTextInputsAndNoFilesTab(view)
 
-  assert.ok(view.find({ text: 'Workers: 1' }))
-  assert.ok(view.find({ text: 'proj-7-pkg1' }))
+  // Workers are counted in the name of their tab, and the summary carries no badge for them.
+  assert.equal(view.find({ type: 'Badge', text: /Workers/ }), null)
+  assert.ok(view.find({ type: 'Tab', label: 'Workers (1)' }))
+  assert.equal(view.find({ label: 'Inspector' })?.props.value, 'tasks')
+  // Workers stand on a tab of their own.
+  assert.equal(view.find({ text: 'proj-7-pkg1' }), null)
+  assert.equal(view.find({ text: /Parallel Orca workers/ }), null)
   // The section the work stands in is open on a card of its own, and names how far it has come.
   assert.equal(view.find({ type: 'Collapsible', label: '1. Theme State & Toggle' })?.props.open, true)
   const [card, ...otherCards] = workCards(view)
@@ -942,7 +949,9 @@ test('Implement stage opens Tasks tab with child workers and one-line tasks that
   assert.equal(view.find({ type: 'Progress', label: 'Tasks done in 1. Theme State & Toggle' })?.props.value, 50)
   // In it the finished task recedes, and the task the work comes to next stands on a card of its own.
   assert.equal(view.find({ type: 'Text', text: '1.1 store the flag' })?.props.muted, true)
-  const next = boxes(view).filter((box) => box.props.background === 'card' && box.props.radius === 'md')
+  // The tree holds the Workers tab too, where the worker on the card has a surface of the same kind.
+  const next = boxes(view).filter((box) => box.props.background === 'card' && box.props.radius === 'md' &&
+    !box.text.includes('proj-7-pkg1'))
   assert.deepEqual(next.map((box) => [box.props.border, /^☐ 2\.5 merged/.test(box.text)]), [[true, true]])
   // A task is one line however long it is, and its section's metadata is read in the file.
   assert.equal(view.find({ text: /^Covers:|^Files:/ }), null)
@@ -963,6 +972,104 @@ test('Implement stage opens Tasks tab with child workers and one-line tasks that
   assert.deepEqual(dispatched, [])
 
   await view.unmount()
+})
+
+test('workers stand on a tab of their own that is there only while they are', async () => {
+  const worker = (id: string, state: ChildWorkerStatus['state']): ChildWorkerStatus =>
+    ({ id, name: `proj-7-${id}`, branch: `feat/proj-7-dark-mode-${id}`, state })
+  let workers: ChildWorkerStatus[] = []
+  const view = await mount(panel, { host: hostWith({
+    snapshot: () => makeSnapshot({ task: makeTask({ step: 'apply', childWorkers: workers }) })
+  }) })
+  const tabs = { label: 'Inspector' }
+  const selected = () => view.find(tabs)?.props.value
+  const labels = () => view.findAll({ type: 'Tab' }).map(tab => tab.label)
+  assert.deepEqual(labels(), ['Specs', 'Tasks', 'Review (2)'])
+
+  // Workers appear between Tasks and Review without taking the selection.
+  workers = [worker('pkg1', 'working'), worker('pkg2', 'done'), worker('pkg3', 'inactive')]
+  await view.press({ label: 'Refresh' })
+  assert.deepEqual(labels(), ['Specs', 'Tasks', 'Workers (3)', 'Review (2)'])
+  assert.equal(selected(), 'tasks')
+  assert.equal(view.find({ text: 'proj-7-pkg1' }), null)
+  await view.select(tabs, 'workers')
+  assert.equal(selected(), 'workers')
+
+  // The tab carries no heading of its own, no branch and no badge: a worker is one line.
+  assert.equal(view.find({ text: /Parallel Orca workers/ }), null)
+  assert.equal(view.find({ type: 'Code' }), null)
+  assert.equal(view.find({ type: 'Badge', text: /^(working|done|inactive)$/ }), null)
+  const card = () => view.find({ type: 'Box', testId: 'workers-card' })
+  const names = (from: { path: string } | null, inside: boolean) => view.findAll({ type: 'Text', text: /^proj-7-pkg/ })
+    .filter(name => from !== null && name.path.startsWith(from.path) === inside)
+  const marks = () => view.findAll({ testId: 'worker-state' }).map(mark => [mark.type, mark.text || mark.props.label])
+
+  // While nobody waits, whoever works stands on a green card like the section in work.
+  assert.equal(card()?.props.background, 'success')
+  assert.equal(card()?.props.border, 'success')
+  assert.ok(view.find({ type: 'Heading', text: 'Working now' }))
+  assert.ok(card()?.text.includes('1 of 3'))
+  assert.deepEqual(names(card(), true).map(name => [name.text, name.props.weight]), [['proj-7-pkg1', 'medium']])
+  // The others are lines below with their state at the right edge; finished and inactive ones recede.
+  const inspector = view.find({ type: 'Box', testId: 'change-inspector' })
+  assert.deepEqual(names(inspector, true).filter(name => !name.path.startsWith(card()!.path))
+    .map(name => [name.text, name.props.muted]), [['proj-7-pkg2', true], ['proj-7-pkg3', true]])
+  assert.deepEqual(marks(), [['Spinner', 'working'], ['Text', '✓'], ['Text', '◌']])
+  assert.deepEqual(view.findAll({ type: 'Text', text: /^(working|✓ done|inactive)$/ })
+    .map(word => [word.text, word.props.tone, word.props.muted]),
+  [['working', undefined, false], ['✓ done', 'success', false], ['inactive', undefined, true]])
+
+  // A worker that waits for the person takes the card, now yellow, and the one that works joins the lines.
+  workers = [worker('pkg1', 'working'), worker('pkg2', 'permission'), worker('pkg3', 'active')]
+  await view.press({ label: 'Refresh' })
+  assert.equal(selected(), 'workers')
+  assert.equal(card()?.props.background, 'warning')
+  assert.equal(card()?.props.border, 'warning')
+  assert.ok(view.find({ type: 'Heading', text: 'Waiting for you' }))
+  assert.ok(card()?.text.includes('1 of 3'))
+  assert.deepEqual(names(card(), true).map(name => name.text), ['proj-7-pkg2'])
+  assert.deepEqual(marks(), [['Text', '●'], ['Spinner', 'working'], ['Text', '○']])
+  assert.equal(view.find({ type: 'Text', text: 'permission' })?.props.tone, 'warning')
+
+  // With nobody working or waiting there is no card, only lines.
+  workers = [worker('pkg1', 'done'), worker('pkg2', 'inactive')]
+  await view.press({ label: 'Refresh' })
+  assert.equal(card(), null)
+  assert.equal(view.find({ type: 'Heading', text: /Working now|Waiting for you/ }), null)
+  assert.deepEqual(marks(), [['Text', '✓'], ['Text', '◌']])
+
+  // Four tab names are wider than a narrow panel, so the strip scrolls sideways.
+  const strip = boxes(view).filter((box) => box.props.paddingX === 'xs' && box.text.includes('proj-7-pkg1'))
+  assert.deepEqual(strip.map((box) => box.props.scroll), ['x'])
+
+  // When the last worker goes, so does the tab, and the stage default comes back.
+  workers = []
+  await view.press({ label: 'Refresh' })
+  assert.deepEqual(labels(), ['Specs', 'Tasks', 'Review (2)'])
+  assert.equal(selected(), 'tasks')
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+
+  // In Russian the card agrees with the number of workers on it.
+  for (const [states, heading, count] of [
+    [['permission', 'inactive'], 'Ждёт вас', '1 из 2'],
+    [['permission', 'permission', 'done'], 'Ждут вас', '2 из 3'],
+    [['working', 'inactive'], 'Сейчас работает', '1 из 2'],
+    [['working', 'working', 'working'], 'Сейчас работают', '3 из 3']
+  ] as const) {
+    const list: readonly ChildWorkerStatus['state'][] = states
+    const ru = await mount(panel, { locale: 'ru-RU', host: hostWith({
+      snapshot: makeSnapshot({ task: makeTask({ step: 'apply', childWorkers: list.map((state, i) => worker(`pkg${i}`, state)) }) })
+    }) })
+    assert.deepEqual(ru.findAll({ type: 'Tab' }).map(tab => tab.label),
+      ['Спеки', 'Задачи', `Воркеры (${list.length})`, 'Замечания (2)'])
+    await ru.select({ label: 'Инспектор' }, 'workers')
+    assert.ok(ru.find({ type: 'Heading', text: heading }), heading)
+    assert.ok(ru.find({ type: 'Box', testId: 'workers-card' })?.text.includes(count), count)
+    if (list.includes('inactive')) assert.ok(ru.find({ type: 'Text', text: 'неактивен' }))
+    if (list.includes('permission')) assert.ok(ru.find({ type: 'Text', text: 'нужно разрешение' }))
+    await ru.unmount()
+  }
 })
 
 test('open and completed tasks use distinct read-only marks that follow the file in both themes', async () => {

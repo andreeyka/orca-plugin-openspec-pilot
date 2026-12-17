@@ -502,6 +502,27 @@ export default defineCheck({
   planWithEveryDelta: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, task: THREE_SECTION_TASK }),
   sectionInWork: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, task: SECTION_IN_WORK_TASK }),
   implementingWithWorkers: scenarioWith(IMPLEMENTING_SNAPSHOT),
+  // Four tabs: wider than a narrow panel, so the strip scrolls sideways there.
+  workersAndFindings: scenarioWith({
+    ...IMPLEMENTING_SNAPSHOT,
+    task: { ...IMPLEMENTING_SNAPSHOT.task!, checkpoints: [{
+      id: 'stale-0', kind: 'stale', tone: 'warning',
+      title: 'tasks.md is older than the specs', detail: 'Check the tasks against the latest requirements.',
+      targetFile: 'tasks.md', targetItem: null, fixAction: 'update'
+    }] }
+  }),
+  // A worker waits for the person, so the Workers tab leads with a yellow card.
+  workerWaiting: scenarioWith({
+    ...IMPLEMENTING_SNAPSHOT,
+    task: {
+      ...IMPLEMENTING_SNAPSHOT.task!,
+      childWorkers: [
+        ...IMPLEMENTING_SNAPSHOT.task!.childWorkers,
+        { id: 'w-pkg3', name: 'note-42-pkg3', branch: 'note-42-pkg3', state: 'permission' },
+        { id: 'w-pkg4', name: 'note-42-pkg4', branch: 'note-42-pkg4', state: 'inactive' }
+      ]
+    }
+  }),
   busyChat: scenarioWith(IMPLEMENTING_SNAPSHOT, {
     chat: { kind: 'current', sessions: [{ ...CURRENT_CHAT.sessions[0], state: 'working' }] }
   }),

@@ -914,17 +914,39 @@ test('spend detail and monthly history work across active, archived, and configu
 
 const FRESH_TREE = { ...BASE_SKILLS, [`${PATH}/openspec/board.json`]: BOARD_JSON }
 
-function newChatSetup(launch: string | null, delivery: string | null) {
+const LAUNCHED = response({
+  worktreeId: `p1::${PATH}`,
+  outcome: {
+    kind: 'structured', sessionId: 'created',
+    handle: 'structured-agent-session-created', tabId: 'structured-agent-session-created'
+  },
+  receipt: { mode: 'structured', preferred: 'structured', reason: 'requested', detail: 'Chat opened.' }
+})
+
+interface NewChatSetup {
+  agent?: { id: string; name: string }
+  models?: string | null
+  launch?: string | null
+  delivery?: string | null
+}
+
+function newChatSetup({
+  agent = { id: 'pi', name: 'Pi' }, models = null, launch = LAUNCHED, delivery = accepted('created')
+}: NewChatSetup = {}) {
+  let sent = false
   return setUp({
     noAgent: true,
     tree: FRESH_TREE,
     commandResponder: (cmd, args) => {
       if (args[0] !== 'agent') return defaultResponder(cmd, args)
       switch (args[1]) {
-        case 'list': return response({ agents: [], truncated: false })
-        case 'installed': return response({ agents: [{ id: 'pi', name: 'Pi', default: true }] })
+        case 'list': return response({ agents: sent ? [chat(agent.id, 'created')] : [], truncated: false })
+        case 'installed': return response({ agents: [{ ...agent, default: true }] })
+        case 'models': return models
         case 'launch': return launch
-        case 'send': return delivery
+        case 'send':
+          sent = true
+          return delivery
         default: return null
       }
     }
@@ -939,10 +961,52 @@ const NEW_PROMPT = {
   note: 'Add keyboard support.\nKeep the existing theme.'
 } as const
 
-const LAUNCHED = response({ outcome: { kind: 'structured', sessionId: 'provider', handle: 'orca_session_id:created' } })
+test('Start chat with Codex sends the reviewed action to the session behind the new chat tab', async () => {
+  const { host, main, runs } = newChatSetup({
+    agent: { id: 'codex', name: 'Codex' },
+    models: response({ models: [
+      { id: 'gpt-deep', label: 'GPT Deep', efforts: [{ value: 'xhigh', label: 'Extra high' }] }
+    ] })
+  })
+  const worker = await mountWorker(main, { host })
+  const view = await mount(panel, { locale: 'ru-RU', host: mockHost({ requests: {
+    'chat.context': input => worker.request('chat.context', input),
+    'chat.models': input => worker.request('chat.models', input),
+    'workspace.get': input => worker.request('workspace.get', input),
+    'workspace.pullRequests': input => worker.request('workspace.pullRequests', input),
+    'message.send': input => worker.request('message.send', input)
+  } }) })
+  try {
+    await view.select({ label: 'Модель' }, 'gpt-deep')
+    await view.select({ label: 'Уровень рассуждений' }, 'xhigh')
+    await view.press({ text: 'Обсудить задачу' })
+    const field = { label: 'Дополнительные указания' }
+    await view.type(field, 'Проверь тему')
+    await view.press({ text: 'Начать чат с Codex' })
+    const commands = runs.filter(row => row[2] === 'launch' || row[2] === 'send')
+    assert.deepEqual(commands.map(row => row[2]), ['launch', 'send'])
+    assert.deepEqual(commands[0].slice(1), [
+      'agent', 'launch', '--worktree', 'path:/work/app', '--agent', 'codex',
+      '--surface', 'chat', '--focus', '--model=gpt-deep', '--effort=xhigh', '--environment', 'local', '--json'
+    ])
+    assert.equal(commands[1][4], 'orca_session_id:created')
+    assert.match(commands[1][5], /^--text=\$openspec-explore .*\n\nПроверь тему$/)
+    assert.ok(view.find({ text: 'Чат запущен. Сообщение поставлено в очередь чата.' }))
+    assert.equal(view.find(field), null)
+    assert.equal(view.find({ label: 'Модель' }), null)
+    assert.ok(lockOf(host)?.lockedAt)
+    assert.deepEqual(host.callsOf('terminal.sendText'), [])
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+    await worker.deactivate()
+  }
+})
 
-test('new chat launches once and sends exactly the preview as one argument to its structured handle', async () => {
-  const { host, main, runs } = newChatSetup(LAUNCHED, accepted('created'))
+test('a launch with a session address sends exactly the preview as one argument to that address', async () => {
+  const { host, main, runs } = newChatSetup({
+    launch: response({ outcome: { kind: 'structured', sessionId: 'created', handle: 'orca_session_id:created' } })
+  })
   const worker = await mountWorker(main, { host })
   assert.deepEqual(await worker.request('chat.context', undefined), {
     workspaceId: 'w1',
@@ -973,26 +1037,8 @@ const MODEL_LISTING = response({ agent: 'pi', origin: 'provider', models: [
   { id: 'pi/bare' }
 ] })
 
-function modelSetup(listing: string | null, launch: string | null = LAUNCHED) {
-  return setUp({
-    noAgent: true,
-    tree: FRESH_TREE,
-    commandResponder: (cmd, args) => {
-      if (args[0] !== 'agent') return defaultResponder(cmd, args)
-      switch (args[1]) {
-        case 'list': return response({ agents: [], truncated: false })
-        case 'installed': return response({ agents: [{ id: 'pi', name: 'Pi', default: true }] })
-        case 'models': return listing
-        case 'launch': return launch
-        case 'send': return accepted('created')
-        default: return null
-      }
-    }
-  })
-}
-
 test('the models of an installed agent are listed once, cleaned, and offered only before a chat exists', async () => {
-  const { host, main, runs } = modelSetup(MODEL_LISTING)
+  const { host, main, runs } = newChatSetup({ models: MODEL_LISTING })
   const worker = await mountWorker(main, { host })
   const expected = [
     { id: 'pi/fast', label: 'Pi Fast', preferred: true, efforts: [] },
@@ -1019,7 +1065,7 @@ test('the models of an installed agent are listed once, cleaned, and offered onl
     response({ models: 'none' }),
     JSON.stringify({ ok: false, error: { code: 'capability_unsupported' } })
   ]) {
-    const empty = modelSetup(listing)
+    const empty = newChatSetup({ models: listing })
     const other = await mountWorker(empty.main, { host: empty.host })
     assert.deepEqual(await other.request('chat.models', { workspaceId: 'w1', agent: 'pi' }), { models: null })
     await other.deactivate()
@@ -1034,7 +1080,7 @@ test('the models of an installed agent are listed once, cleaned, and offered onl
 })
 
 test('a new chat launches with a listed model and effort, and anything unlisted starts nothing', async () => {
-  const { host, main, runs } = modelSetup(MODEL_LISTING)
+  const { host, main, runs } = newChatSetup({ models: MODEL_LISTING })
   const worker = await mountWorker(main, { host })
   const launches = () => runs.filter((row) => row[2] === 'launch').map((row) => row.slice(7))
   for (const target of [
@@ -1062,14 +1108,14 @@ test('a new chat launches with a listed model and effort, and anything unlisted 
   await worker.deactivate()
 
   // A model alone is enough, and without a listing only the agent's own default can start.
-  const alone = modelSetup(MODEL_LISTING)
+  const alone = newChatSetup({ models: MODEL_LISTING })
   const second = await mountWorker(alone.main, { host: alone.host })
   await second.request('message.send', { ...NEW_PROMPT, target: { kind: 'new', agent: 'pi', model: 'pi/fast' } })
   assert.deepEqual(alone.runs.find((row) => row[2] === 'launch')?.slice(7),
     ['--surface', 'chat', '--focus', '--model=pi/fast', '--environment', 'local', '--json'])
   await second.deactivate()
 
-  const unlisted = modelSetup(null)
+  const unlisted = newChatSetup()
   const third = await mountWorker(unlisted.main, { host: unlisted.host })
   assert.equal((await third.request('message.send', {
     ...NEW_PROMPT, target: { kind: 'new', agent: 'pi', model: 'pi/fast' }
@@ -1108,6 +1154,7 @@ test('native CLI envelopes retain the destination and distinguish refusal from a
     { reply: immediate, expected: 'confirmed' },
     { reply: accepted('created'), expected: 'confirmed' },
     { reply: response({ status: 'refused' }), expected: 'refused' },
+    { reply: response({ status: 'rejected' }), expected: 'refused' },
     { reply: JSON.stringify({ ok: false, error: { code: 'invalid_argument' } }), expected: 'refused' },
     { reply: response({ status: 'accepted' }), expected: 'uncertain' },
     { reply: accepted('other'), expected: 'uncertain' },
@@ -1115,7 +1162,7 @@ test('native CLI envelopes retain the destination and distinguish refusal from a
     { reply: 'incomplete JSON', expected: 'uncertain' },
     { reply: null, expected: 'uncertain' }
   ]) {
-    const { host, main, runs } = newChatSetup(LAUNCHED, reply)
+    const { host, main, runs } = newChatSetup({ delivery: reply })
     const worker = await mountWorker(main, { host })
     const result = await worker.request('message.send', NEW_PROMPT)
     assert.equal(result.kind, expected)
@@ -1125,15 +1172,18 @@ test('native CLI envelopes retain the destination and distinguish refusal from a
       assert.equal(result.lock, 'saved')
     } else {
       assert.equal(result.opened?.sessionId, 'created')
+      assert.equal(host.data().storage['workspace-lock:w1'], undefined)
     }
+    assert.equal(runs.filter(row => row[2] === 'launch').length, 1)
     assert.equal(runs.filter(row => row[2] === 'send').length, 1)
+    assert.deepEqual(host.callsOf('terminal.sendText'), [])
     assert.equal((await worker.request('workspace.get', undefined)).sessionLocked, expected === 'confirmed')
     await worker.deactivate()
   }
 })
 
 test('concurrent submissions for one workspace can only launch and send once', async () => {
-  const { host, main, runs } = newChatSetup(LAUNCHED, accepted('created'))
+  const { host, main, runs } = newChatSetup()
   const worker = await mountWorker(main, { host })
   const results = await Promise.all([
     worker.request('message.send', NEW_PROMPT),
@@ -1146,20 +1196,24 @@ test('concurrent submissions for one workspace can only launch and send once', a
   await worker.deactivate()
 })
 
-test('terminal fallback, launch failures, missing or wrong receipts never lock or retry automatically', async () => {
-  for (const { launch, delivery, sends } of [
-    { launch: response({ outcome: { kind: 'terminal', handle: 't1' } }), delivery: null, sends: 0 },
-    { launch: null, delivery: null, sends: 0 },
-    { launch: LAUNCHED, delivery: null, sends: 1 },
-    { launch: LAUNCHED, delivery: response({ status: 'rejected' }), sends: 1 },
-    { launch: LAUNCHED, delivery: accepted('different'), sends: 1 }
+test('a terminal, missing launch or inconsistent chat identity never sends, locks or retries', async () => {
+  for (const outcome of [
+    null,
+    { kind: 'terminal', handle: 't1' },
+    { kind: 'structured', sessionId: 'created', handle: 'structured-agent-session-other' },
+    { kind: 'structured', sessionId: 'other', handle: 'orca_session_id:created' },
+    { kind: 'structured', sessionId: 'created', handle: 'term_123' },
+    { kind: 'structured', handle: 'structured-agent-session-created' },
+    { kind: 'structured', sessionId: 'created' },
+    { kind: 'structured', sessionId: '', handle: 'structured-agent-session-' },
+    { kind: 'structured', sessionId: 'a\nb', handle: 'structured-agent-session-a\nb' }
   ]) {
-    const { host, main, runs } = newChatSetup(launch, delivery)
+    const { host, main, runs } = newChatSetup({ launch: outcome && response({ outcome }) })
     const worker = await mountWorker(main, { host })
     const result = await worker.request('message.send', NEW_PROMPT)
-    assert.ok(result.kind !== 'confirmed')
-    assert.equal(result.opened?.sessionId, sends ? 'created' : undefined)
-    assert.equal(runs.filter((row) => row[2] === 'send').length, sends)
+    assert.equal(result.kind, 'refused')
+    assert.equal(result.opened, undefined)
+    assert.equal(runs.some((row) => row[2] === 'send'), false)
     assert.equal(runs.filter((row) => row[2] === 'launch').length, 1)
     assert.deepEqual(host.callsOf('terminal.sendText'), [])
     assert.equal(host.data().storage['workspace-lock:w1'], undefined)
@@ -1168,7 +1222,7 @@ test('terminal fallback, launch failures, missing or wrong receipts never lock o
 })
 
 test('a different workspace, stale preview, unavailable agent and changed stage cannot start a chat', async () => {
-  const { host, main, runs } = newChatSetup(LAUNCHED, accepted('created'))
+  const { host, main, runs } = newChatSetup()
   const worker = await mountWorker(main, { host })
   for (const input of [
     { ...NEW_PROMPT, workspaceId: 'other' },
@@ -1274,6 +1328,7 @@ test('incomplete, duplicate and foreign native sessions never become message des
     { agents: [mine], truncated: true },
     { agents: [mine, mine] },
     { agents: [{ ...mine, orcaSessionId: '' }] },
+    { agents: [{ ...mine, orcaSessionId: 'orca_session_id:mine' }] },
     { agents: [{ ...mine, worktreeId: 'other' }] },
     { agents: [{ ...mine, worktreeId: `p2::${PATH}` }] },
     { agents: [{ ...mine, worktreeId: 'p1::/work/other' }] },
@@ -1514,7 +1569,7 @@ test('after a reset a new change may reuse the name of an archived one without s
 })
 
 test('a binding cannot be reset or changed while a message is being sent', async () => {
-  const { host, main } = newChatSetup(LAUNCHED, accepted('created'))
+  const { host, main } = newChatSetup()
   const worker = await mountWorker(main, { host })
   const [sent, reset, bound] = await Promise.all([
     worker.request('message.send', NEW_PROMPT),

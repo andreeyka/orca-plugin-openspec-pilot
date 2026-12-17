@@ -58,9 +58,9 @@ control to expand the workspace name, branch and lock explanation. The ✕ besid
 the lock resets the binding after a confirmation. Refresh remains available separately. A locked workspace can still be on **Start**.
 
 1. With no agent open, choose an installed agent. Every action opens the composer,
-   and **Start chat** launches the chat with it. Orca must return a native chat handle
-   before the panel sends any text. If the agent opens in a terminal instead, the
-   draft stays in the panel.
+   and **Start chat** launches the chat with it. Before sending any text, the panel
+   checks that the chat handle and session ID returned by Orca identify the same chat.
+   If they disagree or the agent opens in a terminal, the draft stays in the panel.
 2. **Model** and **Reasoning effort** appear above the actions when Orca lists models
    for that agent. They apply to the chat you are about to start and are remembered
    for the next one. **Default** leaves the choice to the agent. The worker passes

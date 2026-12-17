@@ -5,7 +5,6 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentModel, AgentState, ChatContext, ChatTarget, NewChatTarget, OpenSession, SendResult } from './protocol'
 import type { Runner } from './pull-requests'
 
-const SESSION_PREFIX = 'orca_session_id:'
 // Orca waits for the provider on the first listing; the panel keeps working meanwhile.
 const MODELS_TIMEOUT_MS = 60_000
 // A panel Select refuses more than 500 options.
@@ -38,6 +37,19 @@ function isState(value: unknown): value is AgentState {
   return value === 'waiting' || value === 'done' || value === 'working' || value === 'blocked'
 }
 
+function isSessionId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value)
+}
+
+const sessionAddress = (id: string): string => `orca_session_id:${id}`
+
+function launchedSessionId(outcome: unknown): string | null {
+  if (!isRecord(outcome) || outcome.kind !== 'structured' || !isSessionId(outcome.sessionId)) return null
+  // Launch can return the chat tab handle. Both it and a session address must name the reported session.
+  const { sessionId, handle } = outcome
+  return handle === `structured-agent-session-${sessionId}` || handle === sessionAddress(sessionId) ? sessionId : null
+}
+
 export async function chatContext(
   orca: OrcaWorkerApi,
   run: Runner,
@@ -59,7 +71,7 @@ export async function chatContext(
       if (row.kind !== 'chat') continue
       if (row.hostId !== 'local' || typeof row.agent !== 'string' || !row.agent ||
           (workspace.kind === 'worktree' && (!worktreeId || row.worktreeId !== worktreeId)) ||
-          typeof row.orcaSessionId !== 'string' || !row.orcaSessionId || seen.has(row.orcaSessionId) || !isState(row.state)) {
+          !isSessionId(row.orcaSessionId) || seen.has(row.orcaSessionId) || !isState(row.state)) {
         return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
       }
       seen.add(row.orcaSessionId)
@@ -141,17 +153,16 @@ export async function sendToChat(
     const { result: launch } = await agentCommand(run, workspace, [
       'launch', ...scope(workspace), '--agent', target.agent, '--surface', 'chat', '--focus', ...options
     ], 20_000)
-    const outcome = launch?.outcome
-    if (!isRecord(outcome) || outcome.kind !== 'structured' || typeof outcome.handle !== 'string' ||
-        !outcome.handle.startsWith(SESSION_PREFIX) || outcome.handle.length === SESSION_PREFIX.length) {
+    const sessionId = launchedSessionId(launch?.outcome)
+    if (!sessionId) {
       return { kind: 'refused', reason: tr('orcaChat.launchNotConfirmed') }
     }
-    chat = { kind: 'chat', agent: target.agent, sessionId: outcome.handle.slice(SESSION_PREFIX.length) }
+    chat = { kind: 'chat', agent: target.agent, sessionId }
   } else {
     chat = target
   }
   const { result, errorCode } = await agentCommand(run, workspace, [
-    'send', '--id', SESSION_PREFIX + chat.sessionId, `--text=${text}`
+    'send', '--id', sessionAddress(chat.sessionId), `--text=${text}`
   ], 15_000)
   const opened = target.kind === 'new' ? chat : undefined
   // The CLI can return a structured error on non-zero exit. Only positive

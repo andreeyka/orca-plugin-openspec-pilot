@@ -299,7 +299,11 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     const tr = createTranslator(locale)
     const context = await orca.host.call('workspace.readContext')
     if (!context) {
-      return tr('worker.noWorkspaceFocused')
+      // Orca reports no focus for workspaces on a remote Orca server, so name that case when one exists.
+      const remote = await orca.host
+        .call('workspace.list')
+        .then(({ workspaces }) => workspaces.some((w) => !isLocal(w)), () => false)
+      return tr(remote ? 'worker.noLocalWorkspaceFocused' : 'worker.noWorkspaceFocused')
     }
     const [{ workspaces }, openspecByDefault] = await Promise.all([
       orca.host.call('workspace.list', { includeStatus: true }),

@@ -258,9 +258,10 @@
   "workspaceTask.sealedSecondChange": "This workspace already completed \"{completed}\". Create a new Orca workspace for \"{intruding}\" instead of reusing this one.",
 
   "worker.noWorkspaceFocused": "No workspace is focused",
+  "worker.noLocalWorkspaceFocused": "No local workspace is focused. OpenSpec Pilot runs on this computer and cannot read workspaces on a remote Orca server or SSH host.",
   "worker.workspaceNotListed": "Orca did not list the focused workspace",
   "worker.multipleWorkspacesMatch": "Several workspaces match the focused one, so the panel cannot tell which folder to read",
-  "worker.remoteWorkspaceUnsupported": "Workspaces on another host are not supported yet",
+  "worker.remoteWorkspaceUnsupported": "This workspace is on a remote Orca server or SSH host. OpenSpec Pilot runs on this computer and reads only local workspaces.",
   "worker.lockSaveWarning": "Orca could not save the OpenSpec lock. It applies until the worker restarts. Refresh to retry.",
   "worker.targetClosedOrUnavailable": "The chat closed or the agent is unavailable. Review the destination.",
   "worker.targetChanged": "The chat changed. Review the destination.",

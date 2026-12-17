@@ -3,6 +3,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { SUPERPOWERS_BLOCK_REASON } from './changes'
 import { fakeFiles } from './fake-files'
 import { register } from './handlers'
+import { t } from './i18n/index'
 
 const PATH = '/work/app'
 const HOME = '/home/dev'
@@ -98,6 +99,8 @@ const BRANCH_PR_JSON = JSON.stringify([
 
 interface SetupOptions {
   workspaceId?: string
+  unfocused?: boolean
+  hostId?: string
   focusedId?: () => string
   agent?: string
   noAgent?: boolean
@@ -175,7 +178,7 @@ function setUp(options: SetupOptions = {}) {
     settings: options.settings,
     results: {
       ...(options.rejectStorage ? { 'storage.set': () => { throw new Error('Storage unavailable') } } : {}),
-      'workspace.readContext': () => ({
+      'workspace.readContext': () => options.unfocused ? null : ({
         workspaceId: options.focusedId?.() ?? options.workspaceId ?? 'w1',
         branch,
         displayName,
@@ -190,7 +193,7 @@ function setUp(options: SetupOptions = {}) {
             projectId: 'p1',
             path: PATH,
             branch,
-            hostId: 'local'
+            hostId: options.hostId ?? 'local'
           },
           ...(options.extraWorkspaces ?? [])
         ],
@@ -1029,5 +1032,61 @@ test('worker localizes snapshot, checkpoints, send, target, edit, and chat error
   assert.equal(missingFile.opened, false)
   assert.match(missingFile.message, /не относится к изменению/)
 
+  await worker.deactivate()
+})
+
+const REMOTE_WORKSPACE = {
+  id: 'w-remote',
+  kind: 'worktree' as const,
+  name: 'add-dark-mode',
+  projectId: 'p1',
+  path: '/srv/app',
+  branch: 'feat/add-dark-mode',
+  hostId: 'runtime:example-server'
+}
+
+test('without a focused workspace the panel says why when Orca lists remote workspaces', async () => {
+  const local = setUp({ unfocused: true })
+  const localWorker = await mountWorker(local.main, { host: local.host })
+  assert.deepEqual((await localWorker.request('workspace.get', undefined)).problems, [
+    t('en', 'worker.noWorkspaceFocused')
+  ])
+  await localWorker.deactivate()
+
+  const remote = setUp({ unfocused: true, extraWorkspaces: [REMOTE_WORKSPACE] })
+  const remoteWorker = await mountWorker(remote.main, { host: remote.host })
+  const snap = await remoteWorker.request('workspace.get', undefined)
+  assert.equal(snap.workspaceId, null)
+  assert.deepEqual(snap.problems, [t('en', 'worker.noLocalWorkspaceFocused')])
+  assert.deepEqual((await remoteWorker.request('workspace.get', { locale: 'ru' })).problems, [
+    t('ru', 'worker.noLocalWorkspaceFocused')
+  ])
+  assert.deepEqual(remote.runs, [])
+  await remoteWorker.deactivate()
+})
+
+test('a failing workspace list still reports that no workspace is focused', async () => {
+  const { main } = setUp({ unfocused: true })
+  const failing = mockHost({
+    results: {
+      'workspace.readContext': () => null,
+      'workspace.list': () => { throw new Error('Orca is busy') }
+    }
+  })
+  const worker = await mountWorker(main, { host: failing })
+  assert.deepEqual((await worker.request('workspace.get', undefined)).problems, [
+    t('en', 'worker.noWorkspaceFocused')
+  ])
+  await worker.deactivate()
+})
+
+test('a focused workspace on another host is named as remote and never read locally', async () => {
+  const { host, main, runs, watchers } = setUp({ hostId: 'ssh:dev-box' })
+  const worker = await mountWorker(main, { host })
+  const snap = await worker.request('workspace.get', { locale: 'ru' })
+  assert.equal(snap.workspaceId, null)
+  assert.deepEqual(snap.problems, [t('ru', 'worker.remoteWorkspaceUnsupported')])
+  assert.deepEqual(runs, [])
+  assert.deepEqual(watchers, [])
   await worker.deactivate()
 })

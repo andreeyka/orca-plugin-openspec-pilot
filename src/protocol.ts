@@ -127,6 +127,7 @@ export interface ActiveTaskView {
   checkpoints: Checkpoint[]
   parsed: ParsedChange
   procedures: ProcedureAction[]
+  taskTemplate: string
   childWorkers: ChildWorkerStatus[]
 }
 
@@ -159,26 +160,77 @@ export interface WorkspaceQueryInput {
   fresh?: boolean
 }
 
+export type AgentState = 'working' | 'blocked' | 'waiting' | 'done'
+
+export interface ChatTarget {
+  kind: 'chat'
+  agent: string
+  sessionId: string
+}
+
+export interface NewChatTarget {
+  kind: 'new'
+  agent: string
+}
+
+export type MessageTarget =
+  | ChatTarget
+  | NewChatTarget
+  | { kind: 'terminal'; terminalId: string; agent: string | null }
+
+export interface OpenSession {
+  target: Exclude<MessageTarget, NewChatTarget>
+  title: string
+  state: AgentState
+}
+
+export type ChatContext =
+  | { kind: 'current'; sessions: OpenSession[] }
+  | { kind: 'start'; agents: { id: string; name: string; preferred: boolean }[] }
+  | { kind: 'unavailable'; problem: string }
+
+export interface ChatSnapshot {
+  workspaceId: string | null
+  context: ChatContext
+}
+
+export function sameTarget(first: MessageTarget, second: MessageTarget): boolean {
+  if (first.agent !== second.agent) return false
+  switch (first.kind) {
+    case 'new': return second.kind === 'new'
+    case 'chat': return second.kind === 'chat' && first.sessionId === second.sessionId
+    case 'terminal': return second.kind === 'terminal' && first.terminalId === second.terminalId
+  }
+}
+
+export type MessageIntent =
+  | { kind: 'procedure'; procedure: ProcedureId; change: string | null }
+  | { kind: 'task'; change: string; task: string }
+  | { kind: 'free' }
+
+export interface SendMessage {
+  workspaceId: string
+  target: MessageTarget
+  intent: MessageIntent
+  command: string
+  note: string
+}
+
+export interface SendResult {
+  sent: boolean
+  message: string
+  opened?: ChatTarget
+  locked?: boolean
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'workspace.get': { input: WorkspaceQueryInput | undefined; output: WorkspaceSnapshot }
     'workspace.pullRequests': { input: WorkspaceQueryInput | undefined; output: WorkspaceSnapshot }
-    'procedure.run': {
-      input: {
-        workspaceId: string
-        change: string | null
-        procedure: ProcedureId
-        terminalId: string | null
-        agent?: string | null
-      }
-      output: { sent: boolean; message: string; preparedText?: string | null }
-    }
-    'task.run': {
-      input: ChangeRef & { task: string; terminalId: string | null; agent?: string | null }
-      output: { sent: boolean; message: string; preparedText?: string | null }
-    }
+    'chat.context': { input: undefined; output: ChatSnapshot }
+    'message.send': { input: SendMessage; output: SendResult }
     'chat.target': {
-      input: ChangeRef & { file: string; item?: string | null; terminalId: string | null }
+      input: ChangeRef & { file: string; item?: string | null; target: MessageTarget }
       output: { sent: boolean; focused: boolean; message: string; preparedText?: string | null }
     }
     'change.edit': { input: ChangeRef & { path: string }; output: { opened: boolean; message: string } }

@@ -1,5 +1,28 @@
 import { assert, test } from 'orca/testing'
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { diskIo } from './disk-io'
+import { checkPreflight } from './preflight'
+
+test('preflight sees linked shared skills while normal file discovery ignores symlinks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pilot-skills-'))
+  try {
+    const skills = join(root, '.agents', 'skills')
+    await mkdir(skills, { recursive: true })
+    await mkdir(join(root, 'shared'))
+    await symlink(join(root, 'shared'), join(skills, 'using-superpowers'), 'dir')
+    await symlink(join(root, 'missing'), join(skills, 'orca-openspec'), 'dir')
+    assert.deepEqual(await diskIo.list(skills), [])
+    const report = await checkPreflight({
+      io: { ...diskIo, run: async () => '2.4.1' }, workspacePath: root, homeDir: '', agent: 'pi'
+    })
+    assert.equal(report.superpowers?.source, '.agents/skills/using-superpowers')
+    assert.equal(report.hasOrcaOpenspec, false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test('a command that outlives its own timeout answers null, a quick one answers its output', async () => {
   assert.equal(await diskIo.run('sleep', ['5'], 50), null)

@@ -139,15 +139,16 @@ export function resolveWorkspaceTask(input: {
   hasOpenspecRoot: boolean
   activeChanges: string[]
   archivedDirs: string[]
-  branchTouchedPaths: string[]
+  git: { committedPaths: string[]; dirtyPaths: string[] }
   config: BoardConfig
 }): ResolvedTask {
   const allActive = [...input.activeChanges].sort()
   const onDiskArchiveSet = new Set(input.archivedDirs)
-  const normalizedPaths = input.branchTouchedPaths.map(normalizePath)
+  const committed = input.git.committedPaths.map(normalizePath)
+  const normalizedPaths = [...committed, ...input.git.dirtyPaths.map(normalizePath)]
   const historyArchivedDirs = extractHistoryArchivedDirs(normalizedPaths)
   const allCandidateArchivedDirs = [...new Set([...input.archivedDirs, ...historyArchivedDirs])].sort()
-  const deliveredSpecs = hasBranchDeliveredSpecs(normalizedPaths)
+  const deliveredSpecs = hasBranchDeliveredSpecs(committed)
 
   const workspace = { name: input.workspaceName, branch: input.branch }
   const isBase = isDefaultBaseBranch(input.branch)

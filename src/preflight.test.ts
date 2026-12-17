@@ -230,3 +230,49 @@ test('OpenSpec CLI, core vs extended workflow profile, and orca-openspec skill d
   assert.equal(geminiSkills.hasOrcaOpenspec, true)
   assert.equal(geminiSkills.profileHint, null)
 })
+
+test('a shared Superpowers installation blocks every Orca profile, including provider aliases', async () => {
+  const io = makeIo({ [`${WS}/.agents/skills/using-superpowers/SKILL.md`]: '# Conflict' })
+  const agents = [
+    'claude', 'claude-agent-teams', 'codebuddy', 'openclaude', 'codex', 'devin', 'ante',
+    'trae', 'muse', 'dsh', 'reasonix', 'zcode', 'autohand', 'opencode',
+    'opencode2', 'mimo-code', 'minimax-code', 'pi', 'omp', 'prime-agent', 'qoder',
+    'qoder-cn', 'gemini', 'antigravity', 'aider', 'goose', 'amp', 'kilo',
+    'kiro', 'crush', 'aug', 'cline', 'codebuff', 'freebuff', 'command-code',
+    'continue', 'cursor', 'droid', 'kimi', 'mistral-vibe', 'qwen-code', 'rovo',
+    'hermes', 'openclaw', 'copilot', 'grok', 'jcode'
+  ]
+  for (const agent of agents) {
+    const report = await checkPreflight({ io, workspacePath: WS, homeDir: HOME, agent })
+    assert.equal(report.superpowers?.source, '.agents/skills/using-superpowers', agent)
+  }
+})
+
+test('agent-specific Superpowers settings are isolated to the selected provider and its aliases', async () => {
+  for (const example of [
+    { agents: ['claude-agent-teams', 'openclaude'], file: '.claude/settings.json',
+      content: '{"enabledPlugins":{"superpowers@example":true}}' },
+    { agents: ['codex'], file: '.codex/config.toml', content: '[plugins."superpowers@example"]\nenabled = true' },
+    { agents: ['pi'], file: '.pi/agent/settings.json', content: '{"packages":["git:github.com/example-org/superpowers"]}' },
+    { agents: ['opencode', 'opencode2'], file: '.config/opencode/opencode.json',
+      content: '{"plugin":["superpowers@git+https://github.com/example-org/superpowers.git"]}' },
+    { agents: ['kimi'], file: '.kimi/skills/using-superpowers/SKILL.md', content: '# Conflict' },
+    { agents: ['rovo'], file: '.rovodev/skills/superpowers/SKILL.md', content: '# Conflict' }
+  ]) {
+    const io = makeIo({ [`${HOME}/${example.file}`]: example.content })
+    for (const agent of example.agents) {
+      const report = await checkPreflight({ io, workspacePath: WS, homeDir: HOME, agent })
+      assert.equal(report.superpowers?.source, `~/${example.file.replace('/SKILL.md', '')}`, agent)
+    }
+    assert.equal((await checkPreflight({ io, workspacePath: WS, homeDir: HOME, agent: 'dsh' })).superpowers, null)
+  }
+})
+
+test('disabled local Codex plugin overrides the same plugin globally and independent sections are ignored', async () => {
+  const io = makeIo({
+    [`${HOME}/.codex/config.toml`]: '[plugins."superpowers@example"]\nenabled = true\n',
+    [`${WS}/.codex/config.toml`]: '[plugins."superpowers@example"]\nenabled = false # disable\n[plugins."other"]\nenabled = true'
+  })
+  const report = await checkPreflight({ io, workspacePath: WS, homeDir: HOME, agent: 'codex' })
+  assert.equal(report.superpowers, null)
+})

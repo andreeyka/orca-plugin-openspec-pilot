@@ -1,3 +1,4 @@
+import { agentProfile } from './agent-profile'
 import type { Ticket } from './protocol'
 
 const LINE_SEPARATORS = String.fromCharCode(0x2028, 0x2029)
@@ -28,20 +29,13 @@ export const COMMAND_TO_SKILL: Record<OpsxCommand, string> = {
   archive: 'openspec-archive-change'
 }
 
-const NATURAL_LANGUAGE_AGENTS = new Set(['antigravity', 'gemini', 'gsd', 'rovodev', 'codeassistant'])
-
-const SKILL_PREFIX_BY_AGENT: Record<string, string> = {
-  codex: '$',
-  kimi: '/skill:'
-}
-
 function isOpsxCommand(name: string): name is OpsxCommand {
   return Object.prototype.hasOwnProperty.call(COMMAND_TO_SKILL, name)
 }
 
 export function translateOpsx(text: string, agent: string | null): string {
-  const normalizedAgent = (agent ?? '').trim().toLowerCase()
-  if (NATURAL_LANGUAGE_AGENTS.has(normalizedAgent)) {
+  const { invocation } = agentProfile(agent)
+  if (invocation === 'prose') {
     const leading = /^\s*\/opsx:([a-z-]+)(?:\s+(.*))?$/.exec(text)
     if (leading && isOpsxCommand(leading[1])) {
       const skill = COMMAND_TO_SKILL[leading[1]]
@@ -52,9 +46,8 @@ export function translateOpsx(text: string, agent: string | null): string {
       isOpsxCommand(name) ? `the ${COMMAND_TO_SKILL[name]} skill` : match
     )
   }
-  const prefix = SKILL_PREFIX_BY_AGENT[normalizedAgent] ?? '/'
   return text.replace(/\/opsx:([a-z-]+)/g, (match, name: string) =>
-    isOpsxCommand(name) ? `${prefix}${COMMAND_TO_SKILL[name]}` : match
+    isOpsxCommand(name) ? `${invocation}${COMMAND_TO_SKILL[name]}` : match
   )
 }
 
@@ -126,4 +119,19 @@ export function applyText(
   task: string | null = null
 ): { text: string } | { refused: string } {
   return buildCommand(template, { change, ticket, task }, null)
+}
+
+export const MAX_NOTE_LENGTH = 8000
+
+export function composeMessage(command: string, note: string, terminal: boolean): { text: string } | { refused: string } {
+  if (typeof note !== 'string' || note.length > MAX_NOTE_LENGTH) {
+    return { refused: `Enter up to ${MAX_NOTE_LENGTH} characters.` }
+  }
+  if (CONTROL.test(command) || CONTROL.test(terminal ? note : note.replace(/\n/g, ''))) {
+    return { refused: terminal
+      ? 'Use a single line without control characters for a terminal.'
+      : 'Remove control characters from the message.' }
+  }
+  const text = [command, note.trim()].filter(Boolean).join(terminal ? ' ' : '\n\n')
+  return text ? { text } : { refused: 'Enter a message.' }
 }

@@ -9,8 +9,8 @@ import {
   CodeView,
   Collapsible,
   EmptyState,
+  Grid,
   Heading,
-  host,
   IconButton,
   Link,
   on,
@@ -27,11 +27,14 @@ import {
   Table,
   Tabs,
   Text,
+  Textarea,
   type IconName,
   type PanelContext,
   type TableRow,
   type Tone
 } from 'orca'
+import { composeMessage, MAX_NOTE_LENGTH } from './apply'
+import { instructionFor, procedureInstruction } from './message'
 import { SUPERPOWERS_BLOCK_REASON } from './changes'
 import type {
   ActiveTaskView,
@@ -41,7 +44,12 @@ import type {
   Checkpoint,
   ChildWorkerStatus,
   DeltaKind,
-  EmptyStartView,
+  AgentState,
+  ChatSnapshot,
+  ChatTarget,
+  OpenSession,
+  MessageIntent,
+  MessageTarget,
   PilotStep,
   ProcedureAction,
   ProcedureId,
@@ -106,8 +114,6 @@ const WORKER_STATE_TONE: Record<ChildWorkerStatus['state'], Tone> = {
   inactive: 'neutral'
 }
 
-type AgentState = 'working' | 'blocked' | 'waiting' | 'done'
-
 export const AGENT_STATE_LABEL: Record<AgentState, string> = {
   working: 'busy',
   blocked: 'needs your approval',
@@ -119,10 +125,10 @@ const READY_AGENT_STATES = new Set<AgentState>(['waiting', 'done'])
 
 interface AgentOption {
   value: string
-  terminalId: string | null
   label: string
-  state: AgentState
-  kind: string | null
+  target: MessageTarget
+  chatTitle: string | null
+  state: AgentState | null
 }
 
 const TABS = ['specs', 'tasks', 'runs'] as const
@@ -133,8 +139,15 @@ const failure = atom<string | null>(null)
 const notice = atom<string | null>(null)
 const preparedSnippet = atom<string | null>(null)
 const agents = atom<AgentOption[]>([])
-const contextName = atom<string | null>(null)
-const agentChoice = atom('agent', '', { persist: 'workspace' })
+const destinationProblem = atom<string | null>(null)
+const destinationsWorkspace = atom<string | null>(null)
+const agentChoice = atom('destination', '', { persist: 'workspace' })
+const previewAgent = atom<string | null>(null)
+const intent = atom<MessageIntent | null>(null)
+const note = atom('')
+const sending = atom(false)
+const expandedChat = atom<string | null>(null)
+let revision = 0
 const openspecToggle = atom('openspecEnabled', '', { persist: 'workspace' })
 const selectedChange = atom('selectedChange', '', { persist: 'workspace' })
 const activeTab = atom<TabId>('specs')
@@ -168,7 +181,7 @@ const chosenAgent = (): AgentOption | undefined => read(agents).find((agent) => 
 
 function queryInput(fresh = false) {
   return {
-    agent: chosenAgent()?.kind ?? null,
+    agent: chosenAgent()?.target.agent ?? null,
     selectedChange: read(selectedChange) || null,
     fresh
   }
@@ -246,13 +259,15 @@ export function singleFlight(task: (fresh: boolean) => Promise<void>): (fresh?: 
 }
 
 const loadPullRequests = singleFlight(async (fresh) => {
+  const request = revision
   try {
     const next = await plugin.request('workspace.pullRequests', queryInput(fresh), REQUEST)
+    if (request !== revision || next.workspaceId !== read(snapshot)?.workspaceId) return
     set(snapshot, next)
     syncTaskTabAndResources(next)
   } catch {
     const current = read(snapshot)
-    if (current?.pullRequestsPending) {
+    if (request === revision && current?.pullRequestsPending) {
       set(snapshot, { ...current, pullRequestsPending: false })
     }
   }
@@ -260,8 +275,13 @@ const loadPullRequests = singleFlight(async (fresh) => {
 
 const loadWorkspace = singleFlight(async (fresh) => {
   let next: WorkspaceSnapshot
+  const request = ++revision
+  const query = queryInput(fresh)
   try {
-    next = await plugin.request('workspace.get', queryInput(fresh), REQUEST)
+    next = await plugin.request('workspace.get', query, REQUEST)
+    if (request !== revision) return
+    if (read(snapshot)?.workspaceId && next.workspaceId !== read(snapshot)?.workspaceId) clearDraft()
+    set(previewAgent, query.agent)
     set(snapshot, next)
     set(failure, null)
   } catch (error) {
@@ -285,7 +305,7 @@ function toggleSpend(): void {
 }
 
 function refresh(): void {
-  void load(true)
+  void bootstrap(true)
   if (read(spendShown)) {
     void loadSpendHistory()
   }
@@ -300,51 +320,76 @@ export const cleanTitle = (title: string | null | undefined): string =>
 const agentKindLabel = (agent: string | null): string =>
   agent ? agent.charAt(0).toUpperCase() + agent.slice(1) : 'Agent'
 
-async function loadAgents(): Promise<void> {
-  try {
-    const [{ agents: listed }, context] = await Promise.all([
-      host.call('agents.list'),
-      host.call('workspace.readContext')
-    ])
-    set(contextName, context?.displayName ?? null)
-    const terminalTitles = new Map((context?.terminals ?? []).map((terminal) => [terminal.id, terminal.title]))
-    const options = listed.map((agent, index): AgentOption => {
-      if (agent.terminalId) {
-        const title = cleanTitle(terminalTitles.get(agent.terminalId) ?? agent.title)
-        const named = title ? ` — "${title}"` : ''
-        return {
-          value: agent.terminalId,
-          terminalId: agent.terminalId,
-          label: `${agentKindLabel(agent.agent)}, ${AGENT_STATE_LABEL[agent.state]}${named}`,
-          state: agent.state,
-          kind: agent.agent
-        }
-      }
-      const title = cleanTitle(agent.title ?? agent.task?.title ?? null)
-      const named = title ? ` — "${title}"` : ''
+function destinationKey(target: MessageTarget): string {
+  switch (target.kind) {
+    case 'new': return `new:${target.agent}`
+    case 'chat': return `chat:${target.sessionId}`
+    case 'terminal': return `terminal:${target.terminalId}`
+  }
+}
+
+const tabTitle = (title: string) => title.trim() || 'Untitled chat'
+
+function chatLabel(target: ChatTarget, title: string, sessions: OpenSession[]): string {
+  const others = sessions.flatMap((entry) => {
+    const other = entry.target
+    return other.kind === 'chat' && other.agent === target.agent && other.sessionId !== target.sessionId &&
+      tabTitle(entry.title) === title ? [other.sessionId] : []
+  })
+  const provider = agentKindLabel(target.agent)
+  if (!others.length) return `${provider} · ${title}`
+  let length = 6
+  while (length < target.sessionId.length && others.some((id) => id.endsWith(target.sessionId.slice(-length)))) {
+    length++
+  }
+  return `${provider} · ${target.sessionId.slice(-length)} · ${title}`
+}
+
+function updateDestinations({ workspaceId, context }: ChatSnapshot): void {
+  set(destinationsWorkspace, workspaceId)
+  set(destinationProblem, context.kind === 'unavailable' ? context.problem : null)
+  let options: AgentOption[] = []
+  if (context.kind === 'current') {
+    options = context.sessions.map(({ target, title, state }) => {
       return {
-        value: `chat:${agent.sessionId ?? index}`,
-        terminalId: null,
-        label: `${agentKindLabel(agent.agent)} (chat), ${AGENT_STATE_LABEL[agent.state]}${named}`,
-        state: agent.state,
-        kind: agent.agent
+        value: destinationKey(target), target, state,
+        chatTitle: target.kind === 'chat' ? tabTitle(title) : null,
+        label: target.kind === 'chat' ? chatLabel(target, tabTitle(title), context.sessions)
+          : `${agentKindLabel(target.agent)} · ${cleanTitle(title) || 'Terminal'} · ${AGENT_STATE_LABEL[state]}`
       }
     })
-    set(agents, options)
-    if (!options.some((option) => option.value === read(agentChoice))) {
-      set(agentChoice, options.length === 1 ? options[0].value : '')
-    }
-  } catch {
-    set(agents, [])
+  } else if (context.kind === 'start') {
+    options = context.agents.map(({ id, name }) => {
+      const target: MessageTarget = { kind: 'new', agent: id }
+      return { value: destinationKey(target), target, label: `New chat · ${name}`, state: null, chatTitle: null }
+    })
+  }
+  set(agents, options)
+  if (context.kind === 'unavailable' || chosenAgent()) return
+  const lostDraftTarget = read(agentChoice) && (read(intent) || read(note))
+  const preferred = context.kind === 'start' ? context.agents.find((agent) => agent.preferred) : null
+  const initial = preferred ? `new:${preferred.id}` : options.length === 1 ? options[0].value : ''
+  if (lostDraftTarget) {
+    set(destinationProblem, 'The previous destination closed. Choose where to send your draft.')
+  } else {
+    set(agentChoice, initial)
   }
 }
 
 function selectAgent(choice: string): void {
+  if (read(sending)) return
   set(agentChoice, choice)
+  set(expandedChat, null)
+  set(destinationProblem, null)
+  set(preparedSnippet, null)
+  set(notice, null)
+  revision++
   void load()
 }
 
 function chooseWorkspaceChange(change: string): void {
+  clearDraft()
+  revision++
   set(selectedChange, change)
   set(manualTabChange, null)
   void load()
@@ -375,144 +420,175 @@ async function editFile(ref: ChangeRef, path: string): Promise<void> {
   }
 }
 
-async function runProcedure(workspaceId: string, change: string | null, procedure: ProcedureId): Promise<void> {
-  const agent = chosenAgent()
-  try {
-    const result = await plugin.request(
-      'procedure.run',
-      {
-        workspaceId,
-        change,
-        procedure,
-        terminalId: agent?.terminalId ?? null,
-        agent: agent?.kind ?? null
-      },
-      REQUEST
-    )
-    recordDispatchResult(result)
-    await load(true)
-  } catch (error) {
-    set(notice, messageOf(error))
-  }
+function clearDraft(): void {
+  set(intent, null)
+  set(note, '')
 }
 
-async function runSingleTask(ref: ChangeRef, task: string): Promise<void> {
-  const agent = chosenAgent()
+function toggleWorkflow(enabled: boolean): void {
+  if (read(sending) || read(snapshot)?.sessionLocked) return
+  clearDraft()
+  set(notice, null)
+  set(openspecToggle, enabled ? 'on' : 'off')
+}
+
+function prepare(action: MessageIntent): void {
+  if (read(sending)) return
+  set(intent, action)
+  set(notice, null)
+  set(preparedSnippet, null)
+}
+
+async function submit(action: MessageIntent, value: string): Promise<void> {
+  const snap = read(snapshot)
+  const target = chosenAgent()?.target
+  if (!snap?.workspaceId || !target || read(sending) || destinationBlocker()) return
+  if (action.kind !== 'free' && read(previewAgent) !== target.agent) return
+  const built = instructionFor(snap, action, target.agent)
+  if ('refused' in built) return
+  const composed = composeMessage(built.text, value, target.kind === 'terminal')
+  if ('refused' in composed) return
+  set(note, value)
+  set(sending, true)
+  set(notice, null)
   try {
-    const result = await plugin.request(
-      'task.run',
-      {
-        ...ref,
-        task,
-        terminalId: agent?.terminalId ?? null,
-        agent: agent?.kind ?? null
-      },
-      REQUEST
-    )
+    const result = await plugin.request('message.send', {
+      workspaceId: snap.workspaceId, target, intent: action, command: built.text, note: value
+    }, { timeoutMs: 120_000 })
+    if (read(snapshot)?.workspaceId !== snap.workspaceId) return
+    if (result.opened) set(agentChoice, destinationKey(result.opened))
+    if (result.sent) {
+      clearDraft()
+      if (result.locked) {
+        revision++
+        set(snapshot, { ...(read(snapshot) ?? snap), sessionLocked: true })
+      }
+    }
     recordDispatchResult(result)
-  } catch (error) {
-    set(notice, messageOf(error))
+  } catch {
+    set(notice, 'Delivery was not confirmed. Check the chat before sending again.')
+  } finally {
+    set(sending, false)
+    void bootstrap(true)
   }
 }
 
 async function targetChat(ref: ChangeRef, file: string, item?: string | null): Promise<void> {
-  const agent = chosenAgent()
+  const target = chosenAgent()?.target
+  if (!target || destinationBlocker()) return
   try {
     const result = await plugin.request(
       'chat.target',
-      { ...ref, file, item: item ?? null, terminalId: agent?.terminalId ?? null },
+      { ...ref, file, item: item ?? null, target },
       REQUEST
     )
+    if (read(snapshot)?.workspaceId !== ref.workspaceId || chosenAgent()?.value !== destinationKey(target)) return
     recordDispatchResult(result)
   } catch (error) {
     set(notice, messageOf(error))
   }
 }
 
-const SETTLED_AGENT_STATES = new Set(['waiting', 'done'])
-
 export const RECHECK_MS = 30_000
 
-async function bootstrap(): Promise<void> {
-  await loadAgents()
-  await load()
-}
+const bootstrap = singleFlight(async (fresh) => {
+  try {
+    updateDestinations(await plugin.request('chat.context', undefined, REQUEST))
+  } catch (error) {
+    set(agents, [])
+    set(destinationProblem, messageOf(error))
+  }
+  await load(fresh)
+})
 
 export function setup(ctx: PanelContext): void {
   void bootstrap()
   const recheck = setInterval(() => {
-    if (read(ctx.visible)) {
-      void load()
-    }
+    if (read(ctx.visible)) void bootstrap()
   }, RECHECK_MS)
   ctx.subscriptions.push(
     { dispose: () => clearInterval(recheck) },
     plugin.on('board.changed', () => {
       void load(true)
-      if (read(spendShown)) {
-        void loadSpendHistory()
-      }
+      if (read(spendShown)) void loadSpendHistory()
     }),
-    on('workspace.changed', () => {
-      set(manualTabChange, null)
-      set(spendChangeKey, null)
-      set(spendDetail, null)
-      set(notice, null)
-      set(preparedSnippet, null)
+    on('workspace.changed', ({ context }) => {
+      if (!context || context.workspaceId !== read(snapshot)?.workspaceId) {
+        revision++
+        clearDraft()
+        set(snapshot, null)
+        set(agents, [])
+        set(manualTabChange, null)
+        set(spendChangeKey, null)
+        set(spendDetail, null)
+        set(notice, null)
+        set(preparedSnippet, null)
+      }
       void bootstrap()
     }),
-    on('agent.status.changed', ({ state }) => {
-      void loadAgents().then(() => {
-        if (SETTLED_AGENT_STATES.has(state)) {
-          void load()
-        }
-      })
-    })
+    on('agent.status.changed', () => { void bootstrap() })
   )
 }
 
-function terminalBlocker(): string | null {
+function destinationBlocker(): string | null {
+  if (read(sending)) return 'Sending…'
+  if (read(destinationsWorkspace) !== read(snapshot)?.workspaceId) return read(destinationProblem) ?? 'Checking this workspace…'
   const agent = chosenAgent()
-  if (!agent) {
-    return 'Pick an agent first'
-  }
-  if (agent.terminalId === null) {
-    return null
-  }
-  return READY_AGENT_STATES.has(agent.state)
-    ? null
-    : `The agent is ${AGENT_STATE_LABEL[agent.state]}; wait until it stops`
+  if (!agent) return read(destinationProblem) ?? 'Choose a destination first.'
+  if (agent.target.kind !== 'terminal' || !agent.state || READY_AGENT_STATES.has(agent.state)) return null
+  return `The agent is ${AGENT_STATE_LABEL[agent.state]}. Please wait until it stops.`
 }
 
 function procedureBlocker(snap: WorkspaceSnapshot): string | null {
-  if (snap.workspaceSealed) {
-    return 'This workspace task is completed; open a new Orca workspace for new work'
-  }
-  if (snap.preflight?.superpowers) {
-    return SUPERPOWERS_BLOCK_REASON
-  }
-  return terminalBlocker()
+  if (snap.workspaceSealed) return 'This workspace task is completed. Open a new Orca workspace for new work.'
+  if (snap.preflight?.superpowers) return SUPERPOWERS_BLOCK_REASON
+  if (read(sending)) return 'Sending…'
+  const destination = chosenAgent()
+  if (!destination) return null
+  if (read(previewAgent) !== destination.target.agent) return 'Checking this agent…'
+  return destinationBlocker()
 }
 
-function AgentPicker({ workspaceName }: { workspaceName: string | null }) {
+function DestinationPicker({ header }: { header: boolean }) {
   const options = read(agents)
-  const name = workspaceName ?? read(contextName)
-  const here = name ? `"${name}"` : 'this workspace'
-  if (options.length === 0) {
-    return <Text muted size="xs">{`No agent runs in ${here}; start one in Orca to dispatch procedures or chat pointers.`}</Text>
+  const choice = chosenAgent()
+  const multiple = options.length > 1 && options[0].target.kind !== 'new'
+  if (!header && choice?.target.kind === 'chat' && choice.state) {
+    return <Text muted size="xs">{`${agentKindLabel(choice.target.agent)} · ${AGENT_STATE_LABEL[choice.state]}`}</Text>
   }
-  const blocker = read(agentChoice) ? terminalBlocker() : null
+  if (header !== multiple || options.length === 0) return null
+  if (choice && options.length === 1) return <Text muted size="xs" truncate>{choice.label}</Text>
+  const label = options[0].target.kind === 'new' ? 'Agent for new chat'
+    : options[0].target.kind === 'terminal' ? 'Workspace terminal' : 'Workspace chat'
   return (
-    <Stack gap="xs">
-      <Select
-        label={`Target agent in ${here}`}
-        value={read(agentChoice)}
-        placeholder="Pick an agent of this workspace"
-        options={options.map(({ value, label }) => ({ value, label }))}
-        onChange={selectAgent}
+    <Select
+      label={label}
+      labelHidden
+      value={choice?.value ?? ''}
+      placeholder={options[0].target.kind === 'new' ? 'Choose an agent' : `Choose a ${label.toLowerCase()}`}
+      options={options.map(({ value, label }) => ({ value, label }))}
+      disabled={read(sending)}
+      onChange={selectAgent}
+    />
+  )
+}
+
+function ChatTitle() {
+  const choice = chosenAgent()
+  if (read(agents).length !== 1 || !choice?.chatTitle) return null
+  const expanded = read(expandedChat) === choice.value
+  return (
+    <Row align="center" gap="xs">
+      <IconButton
+        icon={expanded ? 'collapse' : 'info'}
+        variant="ghost"
+        size="xs"
+        label={expanded ? 'Collapse chat title' : 'Show full chat title'}
+        tooltip={choice.chatTitle}
+        onPress={() => set(expandedChat, expanded ? null : choice.value)}
       />
-      {blocker ? <Text muted size="xs">{blocker}</Text> : null}
-    </Stack>
+      <Text muted size="xs" truncate={!expanded}>{choice.chatTitle}</Text>
+    </Row>
   )
 }
 
@@ -553,7 +629,7 @@ function PreflightBanners({ snap }: { snap: WorkspaceSnapshot }) {
           <CodeView code={preflight.superpowers.remediation} language="sh" wrap />
           <Row gap="xs" wrap>
             {canTurnOff ? (
-              <Button size="sm" variant="outline" onPress={() => set(openspecToggle, 'off')}>
+              <Button size="sm" variant="outline" disabled={read(sending)} onPress={() => toggleWorkflow(false)}>
                 Turn off OpenSpec
               </Button>
             ) : null}
@@ -592,24 +668,25 @@ function PreflightBanners({ snap }: { snap: WorkspaceSnapshot }) {
 function StepStepper({ current, completed }: { current: PilotStep; completed: boolean }) {
   const activeIndex = PILOT_STEPS.find((entry) => entry.step === current)?.index ?? 1
   return (
-    <Row gap="xs" wrap>
+    <Grid columns={5} gap="xs">
       {PILOT_STEPS.map((entry) => {
         const done = completed || entry.index < activeIndex
         const here = !completed && entry.index === activeIndex
         const tone: Tone = done ? 'success' : here ? 'accent' : 'neutral'
-        const suffix = done ? ' ✓' : ''
         return (
-          <Badge key={entry.step} tone={tone}>
-            {`${entry.index}. ${entry.label}${suffix}`}
-          </Badge>
+          <Stack key={entry.step} gap="xs">
+            <Progress label={`${entry.label} reached`} labelHidden value={done || here ? 100 : 0} />
+            <Text tone={tone} size="xs" muted={!done && !here} weight={here ? 'semibold' : 'regular'}>
+              {`${entry.index}. ${entry.label}${done ? ' ✓' : ''}`}
+            </Text>
+          </Stack>
         )
       })}
-    </Row>
+    </Grid>
   )
 }
 
 function ProcedureDeck(props: {
-  workspaceId: string
   change: string | null
   procedures: ProcedureAction[]
   blocker: string | null
@@ -617,6 +694,7 @@ function ProcedureDeck(props: {
   if (props.procedures.length === 0) {
     return null
   }
+  const selected = read(intent)
   const heldReason = props.procedures.find((action) => action.primary && action.disabledReason)?.disabledReason ?? null
   return (
     <Stack gap="xs">
@@ -628,10 +706,10 @@ function ProcedureDeck(props: {
               key={action.id}
               size="sm"
               icon={PROCEDURE_ICON[action.id]}
-              variant={action.primary ? 'solid' : 'outline'}
+              variant={(selected ? selected.kind === 'procedure' && selected.procedure === action.id : action.primary) ? 'solid' : 'outline'}
               disabled={reason !== null}
-              tooltip={reason ?? `Sends ${action.previewCommand}`}
-              onPress={() => runProcedure(props.workspaceId, props.change, action.id)}
+              tooltip={reason ?? `Preview ${action.previewCommand}`}
+              onPress={() => prepare({ kind: 'procedure', change: props.change, procedure: action.id })}
             >
               {action.label}
             </Button>
@@ -682,39 +760,106 @@ function PullRequestsBlock({ task, pending }: { task: ActiveTaskView; pending: b
   )
 }
 
-function EmptyStartCard(props: {
-  workspaceId: string
-  start: EmptyStartView
-  sessionLocked: boolean
-  availableChanges: string[]
-  blocker: string | null
-}) {
-  const description = !props.start.hasOpenspecRoot
-    ? 'OpenSpec is not initialized in this repository yet.'
-    : props.sessionLocked
-      ? 'This workspace session is locked to OpenSpec. Finish discovery or create the workspace change below.'
-      : 'Starting any OpenSpec procedure below locks this workspace session to one OpenSpec change.'
+function Composer({ snap, action }: { snap: WorkspaceSnapshot; action: MessageIntent }) {
+  const destination = chosenAgent()
+  const target = destination?.target
+  const free = action.kind === 'free'
+  const pending = read(sending)
+  const built = instructionFor(snap, action, target?.agent ?? null)
+  const preview = 'refused' in built ? built : composeMessage(built.text, read(note), target?.kind === 'terminal')
+  const problem = destinationBlocker() ?? (free ? null : procedureBlocker(snap))
+  const label = target?.kind === 'new' ? `Start chat with ${agentKindLabel(target.agent)}`
+    : target?.kind === 'terminal' ? 'Send to terminal' : 'Send to chat'
+  const hint = target?.kind === 'new' ? 'This will be the first message in a new chat.'
+    : destination?.state === 'working' && target?.kind === 'chat' ? 'Orca will queue this message.'
+    : undefined
   return (
-    <Card title="Start workspace task" description={description}>
+    <Stack gap="xs">
+      {action.kind === 'task' ? <Text size="sm" weight="semibold">{action.task}</Text> : null}
+      <Textarea
+        label={free ? 'Message' : 'Additional instructions'}
+        labelHidden
+        placeholder={free ? 'Write or dictate a message…' : 'Add details by typing or dictating (optional)…'}
+        value={read(note)}
+        onChange={(value) => set(note, value)}
+        onSubmit={(value) => submit(action, value)}
+        rows={3}
+        maxLength={MAX_NOTE_LENGTH}
+        disabled={pending}
+      />
+      {'refused' in preview ? (
+        free && !read(note).trim() ? null : <Text tone="warning" size="xs">{preview.refused}</Text>
+      ) : !free && !problem ? (
+        <Collapsible title="What the agent will receive">
+          <CodeView code={preview.text} wrap />
+        </Collapsible>
+      ) : null}
+      <Row justify="between" gap="xs" align="center" wrap>
+        <Button size="sm" variant="ghost" disabled={pending} onPress={clearDraft}>
+          {free ? 'Clear' : 'Cancel action'}
+        </Button>
+        <Button
+          size="sm"
+          variant="solid"
+          disabled={problem !== null || 'refused' in preview}
+          tooltip={problem ?? destination?.label ?? hint}
+          onPress={() => submit(action, read(note))}
+        >
+          {pending ? 'Sending…' : label}
+        </Button>
+      </Row>
+      {hint && !problem ? (
+        <Text size="xs" muted truncate>{hint}</Text>
+      ) : null}
+      {!free && !snap.sessionLocked ? (
+        <Text size="xs" muted>Sending this action locks the workspace to OpenSpec.</Text>
+      ) : null}
+    </Stack>
+  )
+}
+
+function ActionCard({ snap, free = false }: { snap: WorkspaceSnapshot; free?: boolean }) {
+  const start = snap.emptyStart
+  const task = snap.task
+  const procedures = task?.procedures ?? start?.procedures ?? []
+  const action = free ? { kind: 'free' } as const : read(intent)
+  const stage = PILOT_STEPS.find((entry) => entry.step === task?.step)?.label ?? 'Start'
+  const problem = destinationBlocker()
+  return (
+    <Card>
       <Stack gap="sm">
-        <Row gap="xs" align="center" wrap>
-          <Text muted size="xs">Suggested change:</Text>
-          <Code>{props.start.suggestedSlug}</Code>
+        <Row align="center" justify="between" gap="xs" wrap>
+          <Heading level={3}>{free ? 'Free chat' : `${stage} actions`}</Heading>
+          <DestinationPicker header={false} />
         </Row>
-        <ProcedureDeck
-          workspaceId={props.workspaceId}
-          change={null}
-          procedures={props.start.procedures}
-          blocker={props.blocker}
-        />
-        {!props.sessionLocked && props.availableChanges.length > 0 ? (
-          <Select
-            label="Bind an existing active change"
-            placeholder="Pick an unclaimed active change from openspec/changes…"
-            value={read(selectedChange)}
-            options={props.availableChanges.map((name) => ({ value: name, label: name }))}
-            onChange={chooseWorkspaceChange}
-          />
+        <ChatTitle />
+        {problem && !read(sending) ? <Text tone="warning" size="xs">{problem}</Text> : null}
+        {!free ? (
+          <ProcedureDeck change={task?.change ?? null} procedures={procedures} blocker={procedureBlocker(snap)} />
+        ) : null}
+        {action ? <Composer snap={snap} action={action} /> : null}
+        {free ? (
+          <Button size="sm" variant="outline" icon="layers" disabled={read(sending)} onPress={() => toggleWorkflow(true)}>
+            Enable OpenSpec workflow
+          </Button>
+        ) : start ? (
+          <Stack gap="xs">
+            {!start.hasOpenspecRoot ? <Text muted size="xs">OpenSpec is not initialized yet.</Text> : null}
+            <Row gap="xs" align="center" wrap>
+              <Text muted size="xs">Suggested change</Text>
+              <Code>{start.suggestedSlug}</Code>
+            </Row>
+            {!snap.sessionLocked && snap.availableChanges.length > 0 ? (
+              <Select
+                label="Bind an existing active change"
+                placeholder="Pick an unclaimed active change from openspec/changes…"
+                value={read(selectedChange)}
+                options={snap.availableChanges.map((name) => ({ value: name, label: name }))}
+                disabled={read(sending)}
+                onChange={chooseWorkspaceChange}
+              />
+            ) : null}
+          </Stack>
         ) : null}
       </Stack>
     </Card>
@@ -773,7 +918,7 @@ function PointsToReview(props: {
                       icon="refresh"
                       disabled={props.procBlocker !== null}
                       tooltip={props.procBlocker ?? 'Reconcile artifacts via OpenSpec update'}
-                      onPress={() => runProcedure(props.ref.workspaceId, props.ref.change, 'update')}
+                      onPress={() => prepare({ kind: 'procedure', change: props.ref.change, procedure: 'update' })}
                     >
                       Reconcile
                     </Button>
@@ -1036,9 +1181,9 @@ function PackageBlock(props: {
                     size="sm"
                     variant="ghost"
                     label={`Run task ${shortId}`}
-                    tooltip={props.procBlocker ?? 'Send this task alone to the agent'}
+                    tooltip={props.procBlocker ?? 'Prepare this task in the actions panel'}
                     disabled={props.procBlocker !== null}
-                    onPress={() => runSingleTask(props.ref, item.text)}
+                    onPress={() => prepare({ kind: 'task', change: props.ref.change, task: item.text })}
                   />
                 ) : null}
                 <IconButton
@@ -1209,8 +1354,11 @@ function SpendHistoryBlock() {
 function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: ActiveTaskView }) {
   const workspaceId = snap.workspaceId!
   const ref: ChangeRef = { workspaceId, change: task.change }
-  const procBlocker = procedureBlocker(snap)
-  const chatBlocker = terminalBlocker()
+  function inspectorBlocker(procedure: 'apply' | 'update'): string | null {
+    const instruction = procedureInstruction(snap, procedure)
+    return 'refused' in instruction ? instruction.refused : procedureBlocker(snap)
+  }
+  const chatBlocker = destinationBlocker()
   const progress = task.tasks.total > 0 ? Math.round((task.tasks.done / task.tasks.total) * 100) : 0
   const showing = read(activeTab)
   const tasksTabLabel = task.tasks.total > 0 ? `Tasks (${task.tasks.done}/${task.tasks.total})` : 'Tasks'
@@ -1257,12 +1405,6 @@ function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: Acti
           {task.resume ? <Text size="sm">{`Next: ${task.resume}`}</Text> : null}
           <PullRequestsBlock task={task} pending={snap.pullRequestsPending} />
           {task.spend ? <Text muted size="xs">{spendLine(task.spend)}</Text> : null}
-          <ProcedureDeck
-            workspaceId={workspaceId}
-            change={task.change}
-            procedures={task.procedures}
-            blocker={procBlocker}
-          />
         </Stack>
       </Card>
 
@@ -1270,7 +1412,7 @@ function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: Acti
         ref={ref}
         checkpoints={task.checkpoints}
         chatBlocker={chatBlocker}
-        procBlocker={procBlocker}
+        procBlocker={inspectorBlocker('update')}
       />
 
       <Tabs label="Inspector" value={showing} onChange={switchTab}>
@@ -1278,7 +1420,7 @@ function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: Acti
           <SpecsTab ref={ref} task={task} chatBlocker={chatBlocker} />
         </Tab>
         <Tab value="tasks" label={tasksTabLabel} icon="check">
-          <TasksTab ref={ref} task={task} procBlocker={procBlocker} chatBlocker={chatBlocker} />
+          <TasksTab ref={ref} task={task} procBlocker={inspectorBlocker('apply')} chatBlocker={chatBlocker} />
         </Tab>
         {task.spend !== null ? (
           <Tab value="runs" label="Agent runs" icon="bar-chart-3">
@@ -1290,38 +1432,26 @@ function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: Acti
   )
 }
 
-function OpenspecDisabledView() {
-  return (
-    <Card
-      title="OpenSpec workflow is off"
-      description="No OpenSpec process has started in this workspace yet. Chat freely with the agent, or turn on OpenSpec to begin a spec-driven task."
-    >
-      <Row gap="xs" wrap>
-        <Button size="sm" variant="outline" icon="layers" onPress={() => set(openspecToggle, 'on')}>
-          Enable OpenSpec workflow
-        </Button>
-      </Row>
-    </Card>
-  )
-}
-
 export default function Panel() {
   const snap = read(snapshot)
   const enabled = isOpenspecEnabled(snap)
   const ticket = snap?.task?.ticket ?? snap?.emptyStart?.ticket ?? null
-  const heading = snap?.workspaceName ?? read(contextName) ?? 'OpenSpec'
+  const heading = snap?.workspaceName ?? 'OpenSpec'
   const shown = read(spendShown)
 
   return (
     <Stack gap="md">
+      {snap?.workspaceId ? <DestinationPicker header /> : null}
       <Row justify="between" align="center" gap="xs" wrap>
-        <Row gap="xs" align="center" wrap>
-          <Heading>{heading}</Heading>
-          {snap?.branch ? <Badge tone="neutral">{snap.branch}</Badge> : null}
-          {ticket ? (
-            ticket.url ? <Link href={ticket.url}>{ticket.key}</Link> : <Badge tone="accent">{ticket.key}</Badge>
-          ) : null}
-        </Row>
+        <Stack gap="none">
+          <Heading level={1}>{heading}</Heading>
+          <Row gap="xs" align="center" wrap>
+            {snap?.branch ? <Text muted size="xs" truncate>{snap.branch}</Text> : null}
+            {ticket && ticket.key !== heading ? (
+              ticket.url ? <Link href={ticket.url}>{ticket.key}</Link> : <Badge tone="accent">{ticket.key}</Badge>
+            ) : null}
+          </Row>
+        </Stack>
         <Row gap="xs" align="center" wrap>
           {snap?.workspaceId ? (
             snap.sessionLocked ? (
@@ -1330,7 +1460,8 @@ export default function Panel() {
               <Switch
                 label="OpenSpec"
                 checked={enabled}
-                onChange={(checked) => set(openspecToggle, checked ? 'on' : 'off')}
+                disabled={read(sending)}
+                onChange={toggleWorkflow}
               />
             )
           ) : null}
@@ -1371,23 +1502,14 @@ export default function Panel() {
           />
         )
       ) : !enabled ? (
-        <OpenspecDisabledView />
+        <ActionCard snap={snap} free />
       ) : (
-        <Stack gap="md">
-          <AgentPicker workspaceName={snap.workspaceName} />
-          <PreflightBanners snap={snap} />
+        <Stack gap="sm">
           <StepStepper current={snap.task?.step ?? 'start'} completed={snap.workspaceSealed} />
-          {snap.task ? (
-            <ActiveTaskCockpit snap={snap} task={snap.task} />
-          ) : snap.emptyStart ? (
-            <EmptyStartCard
-              workspaceId={snap.workspaceId}
-              start={snap.emptyStart}
-              sessionLocked={snap.sessionLocked}
-              availableChanges={snap.availableChanges}
-              blocker={procedureBlocker(snap)}
-            />
-          ) : null}
+          {snap.preflight?.superpowers ? <PreflightBanners snap={snap} /> : null}
+          {!snap.workspaceSealed ? <ActionCard snap={snap} /> : null}
+          {!snap.preflight?.superpowers ? <PreflightBanners snap={snap} /> : null}
+          {snap.task ? <ActiveTaskCockpit snap={snap} task={snap.task} /> : null}
         </Stack>
       )}
     </Stack>

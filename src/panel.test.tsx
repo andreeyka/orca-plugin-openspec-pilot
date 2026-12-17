@@ -1,6 +1,9 @@
 import { assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
-import type { ActiveTaskView, PreflightReport, Spend, WorkspaceSnapshot } from './protocol'
+import type {
+  ActiveTaskView, ChatContext, ChatTarget, SendMessage, SendResult, PreflightReport, Spend,
+  WorkspaceQueryInput, WorkspaceSnapshot
+} from './protocol'
 
 const CLEAN_PREFLIGHT: PreflightReport = {
   superpowers: null,
@@ -124,6 +127,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
         previewCommand: '/openspec-update-change proj-7-dark-mode'
       }
     ],
+    taskTemplate: '/opsx:apply {change} only task {task}',
     childWorkers: [],
     ...overrides
   }
@@ -194,13 +198,10 @@ interface HostSetup {
   agentState?: 'working' | 'blocked' | 'waiting' | 'done'
   terminalId?: string | null
   agentKind?: string
-  snapshot?: WorkspaceSnapshot | ((input: unknown) => WorkspaceSnapshot)
-  pullRequests?: (input: unknown) => WorkspaceSnapshot
-  onProcedure?: (input: { procedure: string; terminalId: string | null }) => {
-    sent: boolean
-    message: string
-    preparedText?: string | null
-  }
+  snapshot?: WorkspaceSnapshot | ((input?: WorkspaceQueryInput) => WorkspaceSnapshot)
+  pullRequests?: (input?: WorkspaceQueryInput) => WorkspaceSnapshot
+  context?: () => ChatContext
+  onSend?: (input: SendMessage) => SendResult
 }
 
 function hostWith(options: HostSetup = {}) {
@@ -213,27 +214,19 @@ function hostWith(options: HostSetup = {}) {
   const getPrs = options.pullRequests ?? getSnap
 
   return mockHost({
-    results: {
-      'agents.list': {
-        agents: [
-          {
-            terminalId,
-            title: 'app: working',
-            agent: agentKind,
-            state,
-            stateStartedAt: 0,
-            sessionId: terminalId ? null : 'sess-42'
-          }
-        ]
-      },
-      'workspace.readContext': {
-        workspaceId: 'w1',
-        branch: 'feat/proj-7-dark-mode',
-        displayName: 'PROJ-7',
-        terminals: terminalId ? [{ id: terminalId, title: '⚪ app: working' }] : []
-      }
-    },
     requests: {
+      'chat.context': () => ({
+        workspaceId: 'w1',
+        context: options.context?.() ?? {
+          kind: 'current',
+          sessions: [{
+            target: terminalId
+              ? { kind: 'terminal', terminalId, agent: agentKind }
+              : { kind: 'chat', sessionId: 'sess-42', agent: agentKind },
+            state, title: '⚪ app: working'
+          }]
+        }
+      }),
       'workspace.get': (input) => getSnap(input),
       'workspace.pullRequests': (input) => getPrs(input),
       'change.edit': (input) => {
@@ -242,22 +235,13 @@ function hostWith(options: HostSetup = {}) {
       },
       'change.spend': () => ({ spend: DETAIL }),
       'spend.history': () => ({ history: HISTORY }),
-      'procedure.run': (input) => {
-        dispatched.push({ kind: 'procedure', input })
-        if (options.onProcedure) {
-          return options.onProcedure(input)
-        }
-        return input.terminalId === null
-          ? { sent: false, preparedText: `Use openspec-${input.procedure}`, message: 'Command ready below' }
-          : { sent: true, message: `Sent ${input.procedure}` }
-      },
-      'task.run': (input) => {
-        dispatched.push({ kind: 'task', input })
-        return { sent: true, message: `Sent single task ${input.task}` }
+      'message.send': (input) => {
+        dispatched.push({ kind: input.intent.kind, input })
+        return options.onSend?.(input) ?? { sent: true, message: 'Sent' }
       },
       'chat.target': (input) => {
         dispatched.push({ kind: 'target', input })
-        return input.terminalId === null
+        return input.target.kind !== 'terminal'
           ? { sent: false, focused: false, preparedText: `Regarding ${input.file}: `, message: 'Pointer ready below' }
           : { sent: true, focused: true, message: `Prepared ${input.file} in chat` }
       }
@@ -306,14 +290,20 @@ test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Po
   assert.ok(view.find({ text: '1. Start ✓' }))
   assert.ok(view.find({ text: '2. Build plan ✓' }))
   assert.ok(view.find({ text: '3. Review plan' }))
+  assert.equal(view.find({ type: 'Grid' })?.props.columns, 5)
+  for (const stage of panel.PILOT_STEPS) {
+    const segment = view.find({ type: 'Progress', label: `${stage.label} reached` })
+    assert.equal(segment?.props.value, stage.index <= 3 ? 100 : 0)
+  }
   assert.ok(view.find({ text: '4. Implement' }))
   assert.ok(view.find({ text: '5. Verify & MR' }))
   assert.ok(view.find({ text: 'Next: wire the toggle' }))
   assert.ok(view.find({ text: 'PROJ-7' }))
   assert.ok(view.find({ text: 'app#14' }))
 
-  const picker = view.find({ label: 'Target agent in "PROJ-7"' })
-  assert.deepEqual(picker?.props.options, [{ value: 't1', label: 'Claude, waiting for you — "app"' }])
+  assert.ok(view.find({ text: 'Claude · app · waiting for you' }))
+  assert.equal(view.find({ label: 'Workspace chat' }), null)
+  assert.ok(view.find({ type: 'Text', text: 'feat/proj-7-dark-mode' }))
 
   assert.ok(view.find({ text: /Open question to settle/ }))
   assert.ok(view.find({ text: 'Covered by 1.1, 1.2' }))
@@ -321,9 +311,15 @@ test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Po
   assert.ok(view.find({ text: 'Store theme token set in CSS custom properties' }))
 
   await view.press({ text: 'Reconcile' })
+  assert.deepEqual(dispatched, [])
+  await view.press({ text: 'Send to terminal' })
   assert.deepEqual(dispatched[0], {
     kind: 'procedure',
-    input: { workspaceId: 'w1', change: 'proj-7-dark-mode', procedure: 'update', terminalId: 't1', agent: 'claude' }
+    input: {
+      workspaceId: 'w1', intent: { kind: 'procedure', change: 'proj-7-dark-mode', procedure: 'update' },
+      target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
+      command: '/openspec-update-change proj-7-dark-mode', note: ''
+    }
   })
 
   const toChatButtons = view.findAll({ text: 'To chat ↗' })
@@ -336,7 +332,7 @@ test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Po
       change: 'proj-7-dark-mode',
       file: 'design.md',
       item: 'Should dark mode follow prefers-color-scheme on first launch?',
-      terminalId: 't1'
+      target: { kind: 'terminal', terminalId: 't1', agent: 'claude' }
     }
   })
   assert.ok(view.find({ text: 'Prepared design.md in chat' }))
@@ -379,9 +375,9 @@ test('Pre-start Step 0 allows toggling OpenSpec off/on, and locks irreversibly h
     host: hostWith({
       dispatched,
       snapshot: () => makeStep0(),
-      onProcedure: (input) => {
+      onSend: () => {
         locked = true
-        return { sent: true, message: `Sent ${input.procedure}` }
+        return { sent: true, locked: true, message: 'Sent' }
       }
     })
   })
@@ -393,10 +389,10 @@ test('Pre-start Step 0 allows toggling OpenSpec off/on, and locks irreversibly h
   assert.equal(view.valueOf({ type: 'Switch', label: 'OpenSpec' }), true)
   assert.ok(view.find({ label: 'Bind an existing active change' }))
 
-  // Toggle OFF -> shows quiet disabled card without legacy file viewer
+  // Free chat stays available before the first guided send.
   await view.toggle({ type: 'Switch', label: 'OpenSpec' })
   assert.equal(view.persisted.workspace.openspecEnabled, 'off')
-  assert.ok(view.find({ label: 'OpenSpec workflow is off' }))
+  assert.ok(view.find({ text: 'Free chat' }))
   assert.equal(view.find({ text: 'Explore decisions' }), null)
 
   // Re-enable via button
@@ -404,10 +400,21 @@ test('Pre-start Step 0 allows toggling OpenSpec off/on, and locks irreversibly h
   assert.equal(view.persisted.workspace.openspecEnabled, 'on')
   assert.ok(view.find({ text: 'Explore decisions' }))
 
-  // Press Explore -> one-way lock engages, Switch and Bind picker disappear permanently!
   await view.press({ text: 'Explore decisions' })
+  await view.type({ label: 'Additional instructions' }, 'Limit the scope')
+  assert.deepEqual(dispatched, [])
+  assert.ok(view.find({ type: 'Switch', label: 'OpenSpec' }))
+  await view.press({ text: 'Cancel action' })
+  assertZeroTextInputsAndNoFilesTab(view)
+  assert.deepEqual(dispatched, [])
+  await view.press({ text: 'Explore decisions' })
+  await view.press({ text: 'Send to terminal' })
   assert.deepEqual(dispatched, [
-    { kind: 'procedure', input: { workspaceId: 'w1', change: null, procedure: 'explore', terminalId: 't1', agent: 'claude' } }
+    { kind: 'procedure', input: {
+      workspaceId: 'w1', intent: { kind: 'procedure', change: null, procedure: 'explore' },
+      target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
+      command: '/openspec-explore proj-7-dark-mode', note: ''
+    } }
   ])
   assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
   assert.ok(view.find({ type: 'Badge', text: 'OpenSpec' }))
@@ -416,7 +423,7 @@ test('Pre-start Step 0 allows toggling OpenSpec off/on, and locks irreversibly h
   await view.unmount()
 })
 
-test('native Orca chat-pane agent (terminalId: null) is auto-selected and renders copy-ready CodeView snippets', async () => {
+test('native chat is selected by Orca ID, accepts a note and leaves To chat as a copy-ready pointer', async () => {
   const dispatched: unknown[] = []
   const view = await mount(panel, {
     host: hostWith({
@@ -428,17 +435,23 @@ test('native Orca chat-pane agent (terminalId: null) is auto-selected and render
   })
   assertZeroTextInputsAndNoFilesTab(view)
 
-  const picker = view.find({ label: 'Target agent in "PROJ-7"' })
-  assert.deepEqual(picker?.props.options, [
-    { value: 'chat:sess-42', label: 'Antigravity (chat), busy — "app"' }
-  ])
-
-  // Native chat-pane agent does not block on working state and displays CodeView snippet
+  assert.ok(view.find({ text: 'Antigravity · busy' }))
+  assert.equal(view.find({ label: 'Show full chat title' })?.props.tooltip, '⚪ app: working')
   await view.press({ text: 'Start implementation' })
-  assert.equal((dispatched[0] as { input: { terminalId: string | null } }).input.terminalId, null)
+  await view.type({ label: 'Additional instructions' }, 'Keep the tests')
+  assert.deepEqual(dispatched, [])
+  await view.toggle({ label: 'What the agent will receive' })
+  assert.equal(view.find({ type: 'CodeView' })?.props.code, '/openspec-apply-change proj-7-dark-mode\n\nKeep the tests')
+  await view.press({ text: 'Send to chat' })
+  assert.deepEqual(dispatched[0], {
+    kind: 'procedure', input: {
+      workspaceId: 'w1', target: { kind: 'chat', agent: 'antigravity', sessionId: 'sess-42' },
+      intent: { kind: 'procedure', procedure: 'apply', change: 'proj-7-dark-mode' },
+      command: '/openspec-apply-change proj-7-dark-mode', note: 'Keep the tests'
+    }
+  })
+  await view.press(view.findAll({ text: 'To chat ↗' })[0])
   assert.ok(view.find({ text: /Ready for Orca chat/ }))
-  assert.equal(view.find({ type: 'CodeView' })?.props.code, 'Use openspec-apply')
-
   await view.press({ text: 'Dismiss' })
   assert.equal(view.find({ text: /Ready for Orca chat/ }), null)
 
@@ -478,7 +491,7 @@ test('Superpowers conflict offers Turn off OpenSpec before lock, and hides escap
   assert.ok(unlockedView.find({ text: /Superpowers is active for this agent/ }))
   assert.equal(unlockedView.find({ text: 'Explore decisions' })?.disabled, true)
   await unlockedView.press({ text: 'Turn off OpenSpec' })
-  assert.ok(unlockedView.find({ label: 'OpenSpec workflow is off' }))
+  assert.ok(unlockedView.find({ text: 'Free chat' }))
   await unlockedView.unmount()
 
   // Locked active task: Turn off OpenSpec is NOT available; developer must disable Superpowers
@@ -536,9 +549,15 @@ test('Implement stage opens Tasks tab with package metadata, child workers, sing
 
   assert.equal(view.find({ label: 'Run task 1.1' }), null)
   await view.press({ label: 'Run task 1.2' })
+  assert.deepEqual(dispatched, [])
+  await view.press({ text: 'Send to terminal' })
   assert.deepEqual(dispatched[0], {
     kind: 'task',
-    input: { workspaceId: 'w1', change: 'proj-7-dark-mode', task: LONG_TASK, terminalId: 't1', agent: 'claude' }
+    input: {
+      workspaceId: 'w1', intent: { kind: 'task', change: 'proj-7-dark-mode', task: LONG_TASK },
+      target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
+      command: `/openspec-apply-change proj-7-dark-mode only task ${LONG_TASK}`, note: ''
+    }
   })
 
   await view.press({ label: 'Target task 1.2 in chat' })
@@ -549,7 +568,7 @@ test('Implement stage opens Tasks tab with package metadata, child workers, sing
       change: 'proj-7-dark-mode',
       file: 'tasks.md',
       item: 'task 1.2',
-      terminalId: 't1'
+      target: { kind: 'terminal', terminalId: 't1', agent: 'claude' }
     }
   })
 
@@ -667,5 +686,229 @@ test('Agent runs tab and Spend history render tables when enabled and stay hidde
   await view.press({ text: 'Spend' })
   assert.equal(view.find({ type: 'Table', label: 'Spend by month' }), null)
 
+  await view.unmount()
+})
+
+const FIRST_STEP = makeSnapshot({
+  task: null, sessionLocked: false, availableChanges: [],
+  emptyStart: {
+    suggestedSlug: 'add-dark-mode', ticket: null, hasOpenspecRoot: true,
+    procedures: [{
+      id: 'propose', primary: true, label: 'Draft full plan', disabledReason: null,
+      previewCommand: '$openspec-propose add-dark-mode'
+    }]
+  }
+})
+
+const FIRST_CHAT = { kind: 'chat', agent: 'codex', sessionId: 'chat-first' } as const
+const SECOND_CHAT = { ...FIRST_CHAT, sessionId: 'chat-second' }
+
+function chats(...targets: ChatTarget[]): ChatContext {
+  return {
+    kind: 'current',
+    sessions: targets.map((target) => ({ target, state: 'working', title: 'Theme' }))
+  }
+}
+
+test('before the first chat, the composer starts with the default agent and targets the opened chat thereafter', async () => {
+  const dispatched: unknown[] = []
+  let context: ChatContext = { kind: 'start', agents: [
+    { id: 'claude', name: 'Claude', preferred: false },
+    { id: 'codex', name: 'Codex', preferred: true }
+  ] }
+  let locked = false
+  const view = await mount(panel, { host: hostWith({
+    dispatched,
+    snapshot: () => ({ ...FIRST_STEP, sessionLocked: locked }),
+    context: () => context,
+    onSend: () => {
+      context = chats(FIRST_CHAT)
+      locked = true
+      return { sent: true, message: 'Chat started.', opened: FIRST_CHAT, locked }
+    }
+  }) })
+  assert.equal(view.valueOf({ label: 'Agent for new chat' }), 'new:codex')
+  assert.equal(view.find({ text: 'Draft full plan' })?.disabled, false)
+  await view.press({ text: 'Draft full plan' })
+  assert.ok(view.find({ text: 'Start chat with Codex' }))
+  assert.deepEqual(dispatched, [])
+  await view.submit({ label: 'Additional instructions' })
+  assert.deepEqual(dispatched, [{
+    kind: 'procedure', input: {
+      workspaceId: 'w1', target: { kind: 'new', agent: 'codex' },
+      intent: { kind: 'procedure', change: null, procedure: 'propose' },
+      command: '$openspec-propose add-dark-mode', note: ''
+    }
+  }])
+  assert.equal(view.find({ label: 'OpenSpec', type: 'Switch' }), null)
+  assert.equal(view.find({ label: 'Agent for new chat' }), null)
+  await view.press({ text: 'Draft full plan' })
+  assert.ok(view.find({ text: 'Send to chat' }))
+  assert.equal(view.persisted.workspace.destination, 'chat:chat-first')
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('identical tab titles remain distinguishable even if session IDs have the same suffix', async () => {
+  const view = await mount(panel, { host: hostWith({
+    snapshot: FIRST_STEP, context: () => chats(
+      { ...FIRST_CHAT, sessionId: 'chat-a123456' }, { ...FIRST_CHAT, sessionId: 'chat-b123456' }
+    )
+  }) })
+  assert.deepEqual(view.find({ label: 'Workspace chat' })?.props.options, [
+    { value: 'chat:chat-a123456', label: 'Codex · a123456 · Theme' },
+    { value: 'chat:chat-b123456', label: 'Codex · b123456 · Theme' }
+  ])
+  await view.unmount()
+})
+
+test('matching chat names require a choice and a closed chat never silently redirects a pending draft', async () => {
+  const dispatched: unknown[] = []
+  let context = chats(FIRST_CHAT, SECOND_CHAT)
+  const view = await mount(panel, { host: hostWith({
+    dispatched, snapshot: FIRST_STEP, context: () => context,
+    onSend: () => ({ sent: false, message: 'Delivery not confirmed.' })
+  }) })
+  const picker = { label: 'Workspace chat' }
+  assert.equal(view.valueOf(picker), '')
+  assert.equal(view.find({ label: 'Agent for new chat' }), null)
+  await view.select(picker, 'chat:chat-first')
+  await view.press({ text: 'Draft full plan' })
+  await view.type({ label: 'Additional instructions' }, 'No new settings')
+  await view.select(picker, 'chat:chat-second')
+  context = chats(SECOND_CHAT, FIRST_CHAT)
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.valueOf(picker), 'chat:chat-second')
+  await view.press({ text: 'Send to chat' })
+  assert.deepEqual(dispatched, [{
+    kind: 'procedure', input: {
+      workspaceId: 'w1', target: SECOND_CHAT, intent: { kind: 'procedure', change: null, procedure: 'propose' },
+      command: '$openspec-propose add-dark-mode', note: 'No new settings'
+    }
+  }])
+  assert.ok(view.find({ type: 'Switch', label: 'OpenSpec' }))
+  context = chats(FIRST_CHAT)
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.valueOf({ label: 'Additional instructions' }), 'No new settings')
+  assert.equal(view.find({ text: 'Send to chat' })?.disabled, true)
+  assert.ok(view.find({ text: /previous destination closed/ }))
+  await view.select(picker, 'chat:chat-first')
+  assert.equal(view.find({ text: 'Send to chat' })?.disabled, false)
+  assert.equal(dispatched.length, 1)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('switching providers updates the preview and retains the note until explicit submission', async () => {
+  const dispatched: unknown[] = []
+  const pi = { ...SECOND_CHAT, agent: 'pi' }
+  const view = await mount(panel, { host: hostWith({
+    dispatched, context: () => chats(FIRST_CHAT, pi),
+    snapshot: (input) => makeSnapshot({
+      task: null, sessionLocked: false, availableChanges: [],
+      emptyStart: {
+        suggestedSlug: 'add-dark-mode', ticket: null, hasOpenspecRoot: true,
+        procedures: [{
+          id: 'propose', primary: true, label: 'Draft full plan', disabledReason: null,
+          previewCommand: input?.agent === 'pi' ? '/skill:openspec-propose add-dark-mode' : '$openspec-propose add-dark-mode'
+        }]
+      }
+    })
+  }) })
+  await view.select({ label: 'Workspace chat' }, 'chat:chat-first')
+  await view.press({ text: 'Draft full plan' })
+  await view.type({ label: 'Additional instructions' }, 'Keep the shortcuts')
+  await view.toggle({ label: 'What the agent will receive' })
+  assert.equal(view.find({ type: 'CodeView' })?.props.code, '$openspec-propose add-dark-mode\n\nKeep the shortcuts')
+  await view.select({ label: 'Workspace chat' }, 'chat:chat-second')
+  assert.equal(view.find({ type: 'CodeView' })?.props.code, '/skill:openspec-propose add-dark-mode\n\nKeep the shortcuts')
+  assert.deepEqual(dispatched, [])
+  await view.press({ text: 'Send to chat' })
+  assert.deepEqual(dispatched, [{
+    kind: 'procedure', input: {
+      workspaceId: 'w1', target: pi, intent: { kind: 'procedure', change: null, procedure: 'propose' },
+      command: '/skill:openspec-propose add-dark-mode', note: 'Keep the shortcuts'
+    }
+  }])
+  await view.unmount()
+})
+
+test('preparing a reference preserves a draft and a removed action prevents submission', async () => {
+  const dispatched: unknown[] = []
+  let task = makeTask()
+  const view = await mount(panel, { host: hostWith({
+    terminalId: null, dispatched, snapshot: () => makeSnapshot({ task })
+  }) })
+  await view.press({ text: 'Start implementation' })
+  const field = { label: 'Additional instructions' }
+  await view.type(field, 'Use the existing tokens')
+  await view.press(view.findAll({ text: 'To chat ↗' })[0])
+  assert.ok(view.find({ text: /Ready for Orca chat/ }))
+  assert.equal(view.valueOf(field), 'Use the existing tokens')
+  task = makeTask({ procedures: [], step: 'build-plan' })
+  await view.press({ label: 'Refresh' })
+  assert.ok(view.find({ text: /no longer available at this stage/ }))
+  assert.equal(view.find({ text: 'Send to chat' })?.disabled, true)
+  assert.equal(view.find({ text: 'Reconcile' })?.disabled, true)
+  assert.equal(view.valueOf(field), 'Use the existing tokens')
+  await view.submit(field)
+  assert.equal(dispatched.length, 1)
+  assert.equal(view.valueOf(field), 'Use the existing tokens')
+  await view.press({ text: 'Cancel action' })
+  assertZeroTextInputsAndNoFilesTab(view)
+  await view.unmount()
+})
+
+test('a blocked Apply also disables individual task runs while allowing reconciliation', async () => {
+  const task = makeTask({ step: 'apply' })
+  task.procedures = task.procedures.map((action) =>
+    action.id === 'apply' ? { ...action, disabledReason: 'Fix the plan first' } : action)
+  const view = await mount(panel, { host: hostWith({ snapshot: makeSnapshot({ task }) }) })
+  const runTask = view.find({ label: 'Run task 1.2' })
+  assert.equal(runTask?.disabled, true)
+  assert.equal(runTask?.props.tooltip, 'Fix the plan first')
+  assert.equal(view.find({ text: 'Reconcile' })?.disabled, false)
+  await view.unmount()
+})
+
+test('Free chat sends plain text and switching on OpenSpec later keeps the same chat', async () => {
+  const dispatched: unknown[] = []
+  const view = await mount(panel, { host: hostWith({
+    dispatched, snapshot: { ...FIRST_STEP, openspecByDefault: false }, context: () => chats(FIRST_CHAT)
+  }) })
+  assert.equal(view.find({ text: 'Send to chat' })?.disabled, true)
+  await view.type({ label: 'Message' }, 'What can we do here?')
+  await view.press({ text: 'Send to chat' })
+  assert.deepEqual(dispatched, [{
+    kind: 'free', input: {
+      workspaceId: 'w1', target: FIRST_CHAT, intent: { kind: 'free' }, command: '', note: 'What can we do here?'
+    }
+  }])
+  await view.toggle({ label: 'OpenSpec' })
+  await view.press({ text: 'Draft full plan' })
+  assert.equal(view.valueOf({ label: 'Additional instructions' }), '')
+  assert.ok(view.find({ text: 'Send to chat' }))
+  assert.equal(view.persisted.workspace.destination, 'chat:chat-first')
+  await view.unmount()
+})
+
+test('the title from the chat tab gets its own expandable line and follows renames without changing session', async () => {
+  let title = '💬 ' + 'A long title from the open tab '.repeat(5).trim()
+  const view = await mount(panel, { host: hostWith({
+    snapshot: FIRST_STEP,
+    context: () => ({ kind: 'current', sessions: [{ target: FIRST_CHAT, title, state: 'waiting' }] })
+  }) })
+  assert.equal(view.find({ label: 'Show full chat title' })?.props.tooltip, title)
+  assert.equal(view.find({ type: 'Text', text: title })?.props.truncate, true)
+  await view.press({ label: 'Show full chat title' })
+  assert.equal(view.find({ type: 'Text', text: title })?.props.truncate, false)
+  await view.press({ label: 'Collapse chat title' })
+  title = 'Updated tab name'
+  await view.press({ label: 'Refresh' })
+  assert.ok(view.find({ type: 'Text', text: title }))
+  assert.equal(view.persisted.workspace.destination, 'chat:chat-first')
+  assert.deepEqual(view.refusals, [])
   await view.unmount()
 })

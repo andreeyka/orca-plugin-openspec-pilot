@@ -23,12 +23,20 @@ function normalizeRunOptions(options?: number | RunOptions): Required<Pick<RunOp
 }
 
 export const diskIo: Io = {
-  list: async (path) => {
+  list: async (path, options) => {
     try {
       const entries = await readdir(path, { withFileTypes: true })
-      return entries
+      const listed = entries
         .filter((entry) => entry.isDirectory() || entry.isFile())
         .map((entry) => ({ name: entry.name, directory: entry.isDirectory() }))
+      if (options?.linkedDirectories) {
+        for (const entry of entries) {
+          if (!entry.isSymbolicLink()) continue
+          const linked = await stat(`${path}/${entry.name}`).catch(() => null)
+          if (linked?.isDirectory()) listed.push({ name: entry.name, directory: true })
+        }
+      }
+      return listed
     } catch {
       return null
     }

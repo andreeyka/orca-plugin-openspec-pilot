@@ -82,7 +82,7 @@ test('resolveWorkspaceTask honors pre-lock selectedChange once, locks available 
     hasOpenspecRoot: true,
     activeChanges: ['proj-42-webhooks', 'add-dark-mode'],
     archivedDirs: [],
-    branchTouchedPaths: [],
+    git: { committedPaths: [], dirtyPaths: [] },
     config: ticketConfig
   })
   assert.deepEqual(chosen, {
@@ -103,7 +103,7 @@ test('resolveWorkspaceTask honors pre-lock selectedChange once, locks available 
     hasOpenspecRoot: true,
     activeChanges: ['proj-42-webhooks', 'add-dark-mode'],
     archivedDirs: [],
-    branchTouchedPaths: [],
+    git: { committedPaths: [], dirtyPaths: [] },
     config: ticketConfig
   })
   assert.deepEqual(locked, {
@@ -122,7 +122,7 @@ test('resolveWorkspaceTask honors pre-lock selectedChange once, locks available 
     hasOpenspecRoot: true,
     activeChanges: ['proj-42-webhooks', 'add-dark-mode'],
     archivedDirs: [],
-    branchTouchedPaths: [],
+    git: { committedPaths: [], dirtyPaths: [] },
     config: ticketConfig
   })
   assert.deepEqual(stale, {
@@ -147,7 +147,7 @@ test('resolveWorkspaceTask binds to matching active change, excludes sibling-cla
     hasOpenspecRoot: true,
     activeChanges: ['proj-42', 'proj-42-webhooks', 'proj-39-auth'],
     archivedDirs: [],
-    branchTouchedPaths: [],
+    git: { committedPaths: [], dirtyPaths: [] },
     config: ticketConfig
   })
   assert.deepEqual(exactSlug, {
@@ -167,7 +167,7 @@ test('resolveWorkspaceTask binds to matching active change, excludes sibling-cla
     hasOpenspecRoot: true,
     activeChanges: ['proj-39-auth', 'legacy-cleanup', 'other-task'],
     archivedDirs: [],
-    branchTouchedPaths: [],
+    git: { committedPaths: [], dirtyPaths: [] },
     config: ticketConfig
   })
   assert.deepEqual(freshExcludingSibling, {
@@ -190,7 +190,7 @@ test('resolveWorkspaceTask binds sole touched change or sole active change on fe
     hasOpenspecRoot: true,
     activeChanges: ['alpha-task', 'beta-task'],
     archivedDirs: [],
-    branchTouchedPaths: ['src/worker.ts', 'openspec/changes/beta-task/tasks.md'],
+    git: { committedPaths: ['src/worker.ts', 'openspec/changes/beta-task/tasks.md'], dirtyPaths: [] },
     config: DEFAULT_CONFIG
   })
   assert.deepEqual(touched, {
@@ -209,7 +209,7 @@ test('resolveWorkspaceTask binds sole touched change or sole active change on fe
     hasOpenspecRoot: true,
     activeChanges: ['alpha-task', 'beta-task'],
     archivedDirs: [],
-    branchTouchedPaths: ['openspec/changes/alpha-task/tasks.md', 'openspec/changes/beta-task/tasks.md'],
+    git: { committedPaths: ['openspec/changes/alpha-task/tasks.md', 'openspec/changes/beta-task/tasks.md'], dirtyPaths: [] },
     config: DEFAULT_CONFIG
   })
   assert.equal(ambiguousTouched.kind, 'empty')
@@ -221,7 +221,7 @@ test('resolveWorkspaceTask binds sole touched change or sole active change on fe
     hasOpenspecRoot: true,
     activeChanges: ['add-dark-mode'],
     archivedDirs: [],
-    branchTouchedPaths: [],
+    git: { committedPaths: [], dirtyPaths: [] },
     config: DEFAULT_CONFIG
   })
   assert.deepEqual(soleFeature, {
@@ -240,7 +240,7 @@ test('resolveWorkspaceTask binds sole touched change or sole active change on fe
     hasOpenspecRoot: true,
     activeChanges: ['add-dark-mode'],
     archivedDirs: [],
-    branchTouchedPaths: [],
+    git: { committedPaths: [], dirtyPaths: [] },
     config: DEFAULT_CONFIG
   })
   assert.deepEqual(soleOnMain, {
@@ -264,10 +264,13 @@ test('resolveWorkspaceTask seals workspace on branch-archived changes even if ar
     hasOpenspecRoot: true,
     activeChanges: ['proj-43-second'],
     archivedDirs: ['2026-12-10-old-work', '2026-12-17-proj-42-webhooks'],
-    branchTouchedPaths: [
-      'openspec/changes/archive/2026-12-17-proj-42-webhooks/proposal.md',
-      'openspec/changes/proj-43-second/proposal.md'
-    ],
+    git: {
+      committedPaths: [
+        'openspec/changes/archive/2026-12-17-proj-42-webhooks/proposal.md',
+        'openspec/changes/proj-43-second/proposal.md'
+      ],
+      dirtyPaths: []
+    },
     config: ticketConfig
   })
   assert.deepEqual(sealedWithIntruder, {
@@ -289,7 +292,7 @@ test('resolveWorkspaceTask seals workspace on branch-archived changes even if ar
     hasOpenspecRoot: true,
     activeChanges: [],
     archivedDirs: [],
-    branchTouchedPaths: ['openspec/changes/archive/2026-12-17-single-workspace-pilot/proposal.md'],
+    git: { committedPaths: ['openspec/changes/archive/2026-12-17-single-workspace-pilot/proposal.md'], dirtyPaths: [] },
     config: DEFAULT_CONFIG
   })
   assert.deepEqual(deletedArchiveFolder, {
@@ -310,7 +313,7 @@ test('resolveWorkspaceTask seals workspace on branch-archived changes even if ar
     hasOpenspecRoot: true,
     activeChanges: [],
     archivedDirs: [],
-    branchTouchedPaths: ['openspec/specs/webhooks/spec.md'],
+    git: { committedPaths: ['openspec/specs/webhooks/spec.md'], dirtyPaths: [] },
     config: ticketConfig
   })
   assert.deepEqual(specsDeliveredOnly, {
@@ -330,7 +333,7 @@ test('resolveWorkspaceTask seals workspace on branch-archived changes even if ar
     hasOpenspecRoot: true,
     activeChanges: [],
     archivedDirs: ['2026-12-17-proj-42-webhooks'],
-    branchTouchedPaths: [],
+    git: { committedPaths: [], dirtyPaths: [] },
     config: ticketConfig
   })
   assert.equal(ignoredOnBase.kind, 'empty')
@@ -345,7 +348,7 @@ test('resolveWorkspaceTask locks Step 0 empty state once Explore/Init lock recor
     hasOpenspecRoot: true,
     activeChanges: ['other-b', 'other-a'],
     archivedDirs: [],
-    branchTouchedPaths: [],
+    git: { committedPaths: [], dirtyPaths: [] },
     config: ticketConfig
   })
   assert.deepEqual(lockedStep0, {
@@ -366,7 +369,7 @@ test('resolveWorkspaceTask locks Step 0 empty state once Explore/Init lock recor
     hasOpenspecRoot: false,
     activeChanges: [],
     archivedDirs: [],
-    branchTouchedPaths: [],
+    git: { committedPaths: [], dirtyPaths: [] },
     config: upperTicketConfig
   })
   assert.deepEqual(uninitialized, {

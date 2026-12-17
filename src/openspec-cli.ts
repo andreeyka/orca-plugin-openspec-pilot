@@ -1,3 +1,4 @@
+import { isRecord } from './json'
 import type { Runner } from './pull-requests'
 
 export interface ArtifactNode {
@@ -24,10 +25,6 @@ const SAFE_CHANGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/
 const ARTIFACT_STATUSES = new Set<ArtifactNode['status']>(['done', 'skipped', 'ready', 'blocked'])
 const VALIDATION_LEVELS = new Set<ValidationIssue['level']>(['ERROR', 'WARNING', 'INFO'])
 const STANDARD_ORDER = ['proposal', 'specs', 'design', 'tasks']
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function isSafeChangeName(change: string): boolean {
   return SAFE_CHANGE_NAME.test(change)

@@ -2,7 +2,7 @@
 
 A single-workspace [OpenSpec](https://github.com/Fission-AI/OpenSpec) pilot and
 instrument panel inside [Orca](https://orca.dev). Orca's sidebar switches between
-workspaces; this panel dedicates itself to the focused workspace's task, guiding you
+workspaces. The panel follows the focused workspace and guides you
 from discovery and specification review through parallel implementation, verification,
 archive, and pull or merge request tracking.
 
@@ -14,17 +14,41 @@ archive, and pull or merge request tracking.
   specifications are delivered on the branch, the workspace seals in `5. Verify & MR`
   (even across follow-up commits or archive-folder cleanup) and refuses starting a second
   OpenSpec task in the same workspace.
-- **OpenSpec by default, toggleable only before start**: new workspaces start with the
-  OpenSpec workflow enabled (`openspecByDefault: true` in plugin settings). A compact
-  header **OpenSpec** switch lets you turn OpenSpec off for untracked chat before a task
-  begins; as soon as the first OpenSpec procedure runs or a change binds, the switch
-  disappears and the session locks to OpenSpec.
-- **Remote control, zero text inputs**: the panel renders no text fields. Procedure
-  buttons dispatch OpenSpec 2.4 workflows (`enter: true`) and **To chat ↗** buttons
-  insert a sanitized file/section pointer (`enter: false`) into PTY agent terminals, or
-  prepare a copy-ready `CodeView` snippet when the workspace agent runs in Orca's native
-  chat pane (`terminalId: null`).
-- **Read-only on disk**: the worker never creates, edits, or deletes repository files.
+- **OpenSpec starts enabled** in new workspaces unless you turn off
+  `openspecByDefault`. Switch to **Free chat** to discuss an idea, then turn OpenSpec
+  back on in the same conversation. The switch disappears when Orca accepts the first
+  guided message sent from the panel, or when a change binds to the workspace.
+  Drafting, cancelling and sending a Free chat message leave the switch available.
+- **Review before sending.** Stage actions, **Reconcile** and individual task buttons
+  open a composer. Type or dictate optional instructions and expand **What the agent
+  will receive** to review the combined message. **Cancel action** discards the draft.
+  When a plan error blocks implementation, individual task buttons are blocked too.
+  Use **Reconcile** if available, then refresh the plan.
+  **To chat ↗** keeps its separate behavior. It prepares a copyable reference for
+  native chats or inserts a pointer in an idle terminal without pressing Enter.
+- **Read-only on disk.** The worker never creates, edits, or deletes repository files.
+
+## Sending messages
+
+The workspace name appears above the branch. Five segments show the stages
+with the current stage emphasized. The actions card contains the buttons for
+that stage. A single chat’s tab title gets its own line under the action heading.
+Hover over the info icon or press it to read a long title.
+
+1. With no agent open, choose an installed agent and press **Start chat** after
+   composing. Orca must return a native chat handle before the panel sends any text.
+   If the agent opens in a terminal instead, the draft stays in the panel.
+2. With one open native chat, **Send to chat** continues that conversation. If the
+   agent is busy, Orca queues the message. With multiple chats, the selector above
+   the header remembers the chosen session in that workspace. Orca 1.4.312 exposes
+   the focused workspace but does not tell plugins which chat tab is selected.
+   Check the selector when changing tabs. The panel never guesses from activity.
+3. With terminal agents only, select an idle terminal and press **Send to terminal**.
+   Terminal input must fit on one line. Native chats accept line breaks.
+4. If delivery is uncertain, inspect the conversation before trying again. The panel
+   keeps the draft and never retries automatically. A closed destination requires
+   a fresh choice for a pending draft. The panel does not monitor messages typed
+   in Orca's own composer.
 
 ## Features
 
@@ -32,18 +56,19 @@ archive, and pull or merge request tracking.
   `4. Implement` → `5. Verify & MR`, computed from `openspec status --json` (with
   built-in file fallback), `tasks.md` progress, full-branch archive/spec history, and
   branch pull/merge requests.
-- **Environment preflight & Superpowers guard**: checks read-only agent configuration
-  (including the Claude settings cascade `~/.claude/settings.json` →
-  `.claude/settings.json` → `.claude/settings.local.json`, Gemini/Antigravity plugin
-  config, and `.agents/skills`). If `Superpowers` is enabled for the target agent, guided
-  procedures and task runs are blocked with a remediation command (and a pre-lock option
-  to turn off **OpenSpec**). Also detects `openspec` CLI readiness and core vs extended
-  workflow profiles (`continue`, `update`, `verify`).
+- **Agent checks** run for the selected destination and repeat on guided sends.
+  The panel checks shared and provider skill directories, Claude settings and local
+  plugin overrides, Gemini and Antigravity plugin settings, explicit Codex
+  `[plugins."superpowers@…"]` tables, Pi packages and OpenCode JSON plugin lists.
+  Detected Superpowers conflicts block guided sends and display remediation.
+  Free chat remains available before lock. The checks use local files, so remote
+  marketplace settings and custom configuration paths may require manual verification.
+  The panel also checks the OpenSpec CLI and available workflow skills.
 - **Cross-agent & native Orca chat support**: detects both PTY terminal agents and Orca
   native chat-pane agents (`terminalId: null`), translating canonical `/opsx:*` commands
   into the target agent's syntax — `/openspec-*` (Claude Code and default slash agents),
-  `$openspec-*` (Codex), `/skill:openspec-*` (Kimi), or natural-language skill prompts
-  (Antigravity, Gemini CLI).
+  `$openspec-*` (Codex), `/skill:openspec-*` (Kimi and Pi), or natural-language skill prompts
+  (Antigravity, Gemini CLI and Rovo Dev).
 - **Calm `Points to review` before code**: combines `openspec validate --strict --json`
   with static checks across `proposal.md`, `specs/**/*.md`, `design.md`, and `tasks.md`
   — surfacing open questions, capabilities missing delta specs, requirements without a
@@ -68,21 +93,26 @@ archive, and pull or merge request tracking.
 
 ## Install
 
-Requires Orca 1.4.248 or newer:
+Requires Orca 1.4.312 or newer and its local CLI for native chat delivery.
 
 ```sh
 orca plugin install andreeyka/orca-plugin-openspec-pilot
 ```
 
-Approve the requested capabilities: read and focus workspaces/files, read agent status,
-send text to a terminal, and use plugin-owned settings and storage
-(`openspecByDefault` and per-workspace one-way lock state).
+The trusted worker requests workspace access, agent status and launch, terminal
+text delivery, and plugin-owned settings and storage. It runs the local Orca CLI
+(`ORCA_CLI_COMMAND`, otherwise `orca-ide` on Linux or `orca` elsewhere) with
+`agent list`, `agent installed`, `agent launch --surface chat` and `agent send`.
+Text travels as a command-line argument and may be visible to other processes
+on the same machine. Avoid entering secrets. Draft text is held in panel memory.
+If Orca cannot save the OpenSpec lock, it remains active until the worker restarts.
+Use **Refresh** to retry saving it without resending the message.
 
 ## Workflow Stages
 
 | Stage | When | Primary Procedures |
 |---|---|---|
-| `1. Start` | Fresh workspace with no bound or completed change (excludes changes claimed by sibling Orca workspaces) | `Initialize OpenSpec`, or `Explore decisions`, `Start step by step`, `Draft full plan` (running any procedure locks the session to OpenSpec) |
+| `1. Start` | Fresh workspace with no bound or completed change (excludes changes claimed by sibling Orca workspaces) | `Initialize OpenSpec`, or `Explore decisions`, `Start step by step`, `Draft full plan` (the first accepted guided send locks OpenSpec) |
 | `2. Build plan` | Change bound; required planning artifacts incomplete | `Next artifact`, `Draft remaining plan`, `Clarify decisions` |
 | `3. Review plan` | Planning artifacts complete; `0` tasks ticked | `Start implementation` (held on validation `ERROR`), `Dispatch parallel workers`, `Check plan coherence` |
 | `4. Implement` | Tasks in progress | `Continue implementation`, `Dispatch parallel workers`, `Reconcile plan` |
@@ -168,8 +198,9 @@ scripts/check-no-private-refs.sh
 ```
 
 Type-check with TypeScript 5 and `@types/node` against `.orca/types/tsconfig.json`.
-`scripts/screenshots.sh` regenerates `docs/` images from `src/panel.check.ts` demo
-states. See [AGENTS.md](AGENTS.md) for repository rules.
+On macOS with ImageMagick installed, create the `docs/` directory before running
+`scripts/screenshots.sh` to regenerate images from `src/panel.check.ts` demo states.
+The script temporarily hides the Orca window. See [AGENTS.md](AGENTS.md) for repository rules.
 
 ## Licence
 

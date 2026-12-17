@@ -1,17 +1,10 @@
+import { agentProfile, type AgentProfile } from './agent-profile'
+import { COMMAND_TO_SKILL, type OpsxCommand } from './apply'
+import { isRecord, parseJsonObject } from './json'
 import type { Files } from './changes'
 import type { Runner } from './pull-requests'
 
-export type WorkflowSkillId =
-  | 'explore'
-  | 'new'
-  | 'continue'
-  | 'propose'
-  | 'ff'
-  | 'update'
-  | 'apply'
-  | 'verify'
-  | 'sync'
-  | 'archive'
+export type WorkflowSkillId = OpsxCommand
 
 export interface SuperpowersConflict {
   source: string
@@ -31,52 +24,13 @@ const OPENSPEC_VERSION_TIMEOUT_MS = 5_000
 const SUPERPOWERS_PLUGIN_KEY = /^superpowers(\b|@|-)/i
 const SUPERPOWERS_SKILL_NAMES = new Set(['superpowers', 'using-superpowers'])
 
-const SKILL_ORDER: readonly WorkflowSkillId[] = [
-  'explore',
-  'new',
-  'continue',
-  'propose',
-  'ff',
-  'update',
-  'apply',
-  'verify',
-  'sync',
-  'archive'
-]
-
-const DIR_TO_SKILL: Record<string, WorkflowSkillId> = {
-  'openspec-explore': 'explore',
-  'openspec-new-change': 'new',
-  'openspec-continue-change': 'continue',
-  'openspec-propose': 'propose',
-  'openspec-ff-change': 'ff',
-  'openspec-update-change': 'update',
-  'openspec-apply-change': 'apply',
-  'openspec-verify-change': 'verify',
-  'openspec-sync-specs': 'sync',
-  'openspec-archive-change': 'archive'
-}
+const SKILL_ORDER = Object.keys(COMMAND_TO_SKILL) as WorkflowSkillId[]
+const DIR_TO_SKILL = new Map(SKILL_ORDER.map((command) => [COMMAND_TO_SKILL[command], command]))
 
 const HINT_INSTALL_CLI = 'Install OpenSpec CLI (`npm install -g @fission-ai/openspec`) and run `openspec init`.'
 const HINT_INSTALL_SKILLS = 'Run `openspec config profile` and `openspec update` to install OpenSpec workflow skills.'
 const HINT_EXTENDED_PROFILE =
   'Enable step-by-step continue and verify skills: `openspec config profile` then `openspec update`.'
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function parseJsonObject(text: string | null): Record<string, unknown> | null {
-  if (!text) {
-    return null
-  }
-  try {
-    const parsed: unknown = JSON.parse(text)
-    return isRecord(parsed) ? parsed : null
-  } catch {
-    return null
-  }
-}
 
 function trimTrailingSlash(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/, '') : path
@@ -220,45 +174,87 @@ async function detectGeminiSuperpowers(io: Files, homeDir: string): Promise<Supe
   }
 }
 
-interface SkillRoot {
+interface ConfigLocation {
   path: string
-  displayPrefix: string
-  universal: boolean
+  label: string
 }
 
-function skillRootsFor(workspacePath: string, homeDir: string, agent: string): SkillRoot[] {
-  const candidates: SkillRoot[] = [
-    { path: joinPath(workspacePath, '.agents/skills'), displayPrefix: '.agents/skills', universal: true }
-  ]
-  if (homeDir) {
-    candidates.push({ path: joinPath(homeDir, '.agents/skills'), displayPrefix: '~/.agents/skills', universal: true })
-  }
-  if (agent === 'claude') {
-    candidates.push({ path: joinPath(workspacePath, '.claude/skills'), displayPrefix: '.claude/skills', universal: false })
-    if (homeDir) {
-      candidates.push({ path: joinPath(homeDir, '.claude/skills'), displayPrefix: '~/.claude/skills', universal: false })
-    }
-  } else if (agent === 'antigravity' || agent === 'gemini') {
-    if (homeDir) {
-      candidates.push(
-        { path: joinPath(homeDir, '.gemini/config/skills'), displayPrefix: '~/.gemini/config/skills', universal: false },
-        {
-          path: joinPath(homeDir, '.gemini/antigravity-cli/skills'),
-          displayPrefix: '~/.gemini/antigravity-cli/skills',
-          universal: false
-        }
-      )
-    }
-  }
+function locations(workspace: string, home: string, projectFile: string, userFile = projectFile): ConfigLocation[] {
+  const files = [{ path: joinPath(workspace, projectFile), label: projectFile }]
+  if (home) files.unshift({ path: joinPath(home, userFile), label: `~/${userFile}` })
+  return files
+}
 
-  const seen = new Set<string>()
-  return candidates.filter((root) => {
-    if (seen.has(root.path)) {
-      return false
+// Read explicit Codex plugin tables only. Listing marketplace plugins would
+// perform network requests and installed packages can be disabled.
+async function detectCodexSuperpowers(io: Files, workspace: string, home: string): Promise<SuperpowersConflict | null> {
+  const enabled = new Map<string, string>()
+  for (const file of locations(workspace, home, '.codex/config.toml')) {
+    const config = await io.text(file.path)
+    if (!config) continue
+    let plugin: string | null = null
+    for (const line of config.split(/\r?\n/)) {
+      if (/^\s*\[/.test(line)) {
+        const table = /^\s*\[\s*plugins\s*\.\s*["'](superpowers(?:@[^"']+)?)["']\s*\]\s*(?:#.*)?$/i.exec(line)
+        plugin = table?.[1].toLowerCase() ?? null
+      } else if (plugin) {
+        const setting = /^\s*enabled\s*=\s*(true|false)\s*(?:#.*)?$/.exec(line)
+        if (setting?.[1] === 'true') enabled.set(plugin, file.label)
+        if (setting?.[1] === 'false') enabled.delete(plugin)
+      }
     }
-    seen.add(root.path)
-    return true
-  })
+  }
+  for (const [name, source] of enabled) {
+    return { source, remediation: `Set enabled = false under [plugins."${name}"] in ${source}.` }
+  }
+  return null
+}
+
+function isSuperpowersPackage(item: unknown): boolean {
+  if (Array.isArray(item)) return isSuperpowersPackage(item[0])
+  if (isRecord(item)) {
+    if (item.enabled === false) return false
+    return isSuperpowersPackage(item.source)
+  }
+  return typeof item === 'string' && /(?:^|[/:])superpowers(?:$|@|\.git\b|[\/#])/i.test(item)
+}
+
+async function detectPackageConflict(
+  io: Files, workspace: string, home: string, settings: 'opencode' | 'pi'
+): Promise<SuperpowersConflict | null> {
+  const configs = settings === 'pi'
+    ? locations(workspace, home, '.pi/settings.json', '.pi/agent/settings.json')
+    : locations(workspace, home, 'opencode.json', '.config/opencode/opencode.json')
+  for (const file of configs) {
+    const config = parseJsonObject(await io.text(file.path))
+    if (!config) continue
+    const lists = settings === 'pi' ? [config.packages] : [config.plugin, config.plugins]
+    if (lists.some((list) => Array.isArray(list) && list.some(isSuperpowersPackage))) {
+      return { source: file.label, remediation: `Disable the Superpowers package in ${file.label} and restart the agent.` }
+    }
+  }
+  return null
+}
+
+async function agentConflictFor(
+  io: Files, workspace: string, home: string, profile: AgentProfile
+): Promise<SuperpowersConflict | null> {
+  switch (profile.settings) {
+    case 'claude': return detectClaudeSuperpowers(io, workspace, home)
+    case 'gemini': return detectGeminiSuperpowers(io, home)
+    case 'codex': return detectCodexSuperpowers(io, workspace, home)
+    case 'pi':
+    case 'opencode': return detectPackageConflict(io, workspace, home, profile.settings)
+    case undefined: return null
+  }
+}
+
+function skillRootsFor(workspace: string, home: string, profile: AgentProfile): ConfigLocation[] {
+  const roots = ['.agents/skills', ...profile.skillRoots ?? []].flatMap((dir) => locations(workspace, home, dir).reverse())
+  if (home) {
+    for (const dir of profile.homeSkillRoots ?? []) roots.push({ path: joinPath(home, dir), label: `~/${dir}` })
+  }
+  return roots
 }
 
 export async function checkPreflight(input: {
@@ -269,31 +265,24 @@ export async function checkPreflight(input: {
 }): Promise<PreflightReport> {
   const workspacePath = trimTrailingSlash(input.workspacePath)
   const homeDir = input.homeDir.trim() ? trimTrailingSlash(input.homeDir.trim()) : ''
-  const agent = (input.agent ?? '').trim().toLowerCase()
-  const skillRoots = skillRootsFor(workspacePath, homeDir, agent)
+  const profile = agentProfile(input.agent)
+  const skillRoots = skillRootsFor(workspacePath, homeDir, profile)
 
   const [agentConflict, versionOutput, listedSkillRoots] = await Promise.all([
-    agent === 'claude'
-      ? detectClaudeSuperpowers(input.io, workspacePath, homeDir)
-      : agent === 'antigravity' || agent === 'gemini'
-        ? detectGeminiSuperpowers(input.io, homeDir)
-        : Promise.resolve(null),
+    agentConflictFor(input.io, workspacePath, homeDir, profile),
     input.io.run('openspec', ['--version'], { cwd: workspacePath, timeoutMs: OPENSPEC_VERSION_TIMEOUT_MS }),
-    Promise.all(skillRoots.map((root) => input.io.list(root.path)))
+    Promise.all(skillRoots.map((root) => input.io.list(root.path, { linkedDirectories: true })))
   ])
 
   let superpowers = agentConflict
   if (!superpowers) {
     for (let index = 0; index < skillRoots.length; index += 1) {
       const root = skillRoots[index]
-      if (!root.universal) {
-        continue
-      }
       const match = (listedSkillRoots[index] ?? []).find(
         (entry) => entry.directory && SUPERPOWERS_SKILL_NAMES.has(entry.name.toLowerCase())
       )
       if (match) {
-        const source = `${root.displayPrefix}/${match.name}`
+        const source = `${root.label}/${match.name}`
         superpowers = {
           source,
           remediation: `Remove ${source} before running OpenSpec Pilot procedures.`
@@ -314,9 +303,8 @@ export async function checkPreflight(input: {
       if (entry.name === 'orca-openspec') {
         hasOrcaOpenspec = true
       }
-      if (Object.prototype.hasOwnProperty.call(DIR_TO_SKILL, entry.name)) {
-        foundSkills.add(DIR_TO_SKILL[entry.name])
-      }
+      const skill = DIR_TO_SKILL.get(entry.name)
+      if (skill) foundSkills.add(skill)
     }
   }
 

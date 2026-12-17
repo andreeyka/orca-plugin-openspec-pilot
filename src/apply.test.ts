@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { applyText, buildCommand, buildTargetPrefix, translateOpsx } from './apply'
+import { applyText, buildCommand, buildTargetPrefix, composeMessage, translateOpsx } from './apply'
 
 const ticket = { key: 'PROJ-7', url: null }
 
@@ -54,5 +54,33 @@ test('buildTargetPrefix formats a clean pointer and rejects any control characte
   })
   for (const hostile of ['Req\r\n!id', 'Req\nnext', 'Req\u001b[31m', `Req${String.fromCharCode(0x2029)}`]) {
     assert.ok('refused' in buildTargetPrefix('proj-42', 'specs/webhooks/spec.md', hostile), JSON.stringify(hostile))
+  }
+})
+
+test('the installed providers use their own command syntax without translating any user input', () => {
+  for (const { agents, prefix } of [
+    { agents: ['claude', 'claude-agent-teams', 'openclaude', 'opencode', 'opencode2', 'dsh'], prefix: '/' },
+    { agents: ['codex'], prefix: '$' },
+    { agents: ['kimi', 'pi'], prefix: '/skill:' },
+    { agents: ['antigravity', 'gemini', 'rovo'], prefix: 'Use the ' }
+  ]) {
+    for (const agent of agents) {
+      const expected = `${prefix}openspec-explore${prefix === 'Use the ' ? ' skill' : ''}`
+      const command = translateOpsx('/opsx:explore', agent)
+      assert.equal(command, expected, agent)
+      assert.deepEqual(composeMessage(command, '/opsx:verify', false), { text: `${expected}\n\n/opsx:verify` })
+    }
+  }
+})
+
+test('native chats accept line breaks but terminal input stays on one line and rejects controls', () => {
+  assert.deepEqual(composeMessage('/plan', '   ', true), { text: '/plan' })
+  assert.deepEqual(composeMessage('/plan', ' only docs ', true), { text: '/plan only docs' })
+  assert.deepEqual(composeMessage('', 'Line one\nLine two', false), { text: 'Line one\nLine two' })
+  assert.ok('refused' in composeMessage('/plan', 'Line one\nLine two', true))
+  for (const terminal of [true, false]) {
+    for (const text of ['', '  ', '\u001b[2J', 'a\rb', 'a\u2028b', 'a\u0000b', 'x'.repeat(8001)]) {
+      assert.ok('refused' in composeMessage('', text, terminal))
+    }
   }
 })

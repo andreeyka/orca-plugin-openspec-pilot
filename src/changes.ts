@@ -28,7 +28,7 @@ export interface Entry {
 }
 
 export interface Files {
-  list(path: string): Promise<Entry[] | null>
+  list(path: string, options?: { linkedDirectories: boolean }): Promise<Entry[] | null>
   text(path: string): Promise<string | null>
   mtime?(path: string): Promise<number | null>
 }

@@ -1,9 +1,13 @@
 import { defineCheck } from 'orca/testing'
+import { activeTaskProcedures, emptyStartProcedures } from './changes'
+import { DEFAULT_CONFIG } from './config'
 import type {
   ActiveTaskView,
+  ChatContext,
   ArtifactNode,
   PreflightReport,
   PullRequest,
+  WorkspaceQueryInput,
   WorkspaceSnapshot
 } from './protocol'
 
@@ -137,74 +141,54 @@ const DEMO_TASK: ActiveTaskView = {
       }
     ]
   },
-  procedures: [
-    {
-      id: 'apply',
-      label: 'Start implementation',
-      primary: true,
-      disabledReason: null,
-      previewCommand: '/openspec-apply-change note-42-offline-sync'
-    },
-    {
-      id: 'parallel',
-      label: 'Dispatch parallel workers',
-      primary: false,
-      disabledReason: null,
-      previewCommand: 'Dispatch independent task groups in openspec/changes/note-42-offline-sync/tasks.md across parallel workers'
-    },
-    {
-      id: 'update',
-      label: 'Check plan coherence',
-      primary: false,
-      disabledReason: null,
-      previewCommand: '/openspec-update-change note-42-offline-sync'
-    }
-  ],
+  procedures: [],
+  taskTemplate: '/opsx:apply {change} only task {task}',
   childWorkers: []
 }
 
-const BASE_RESULTS = {
-  'workspace.readContext': {
-    workspaceId: 'w-42',
-    branch: 'feat/note-42-offline-sync',
-    displayName: 'NOTE-42',
-    terminals: [{ id: 't1', title: 'notes-web' }]
-  },
-  'agents.list': {
-    agents: [{ terminalId: 't1', title: 'notes-web', agent: 'claude', state: 'waiting', stateStartedAt: 0 }]
-  }
+const CURRENT_CHAT: ChatContext = {
+  kind: 'current',
+  sessions: [
+    { target: { kind: 'chat', agent: 'antigravity', sessionId: 'chat-42' }, title: 'Offline sync and conflict resolution after reconnecting a mobile device', state: 'waiting' }
+  ]
 }
-
-const NATIVE_CHAT_RESULTS = {
-  'workspace.readContext': {
-    workspaceId: 'w-42',
-    branch: 'feat/note-42-offline-sync',
-    displayName: 'NOTE-42',
-    terminals: []
-  },
-  'agents.list': {
-    agents: [
-      {
-        terminalId: null,
-        title: 'Offline sync planning',
-        agent: 'antigravity',
-        state: 'waiting',
-        stateStartedAt: 0,
-        sessionId: 'chat-42'
-      }
-    ]
-  }
+const NEW_CHAT: ChatContext = {
+  kind: 'start',
+  agents: [{ id: 'codex', name: 'Codex', preferred: true }, { id: 'claude', name: 'Claude', preferred: false }]
+}
+const MULTIPLE_CHATS: ChatContext = {
+  kind: 'current',
+  sessions: [...CURRENT_CHAT.sessions,
+    { target: { kind: 'chat', agent: 'claude', sessionId: 'chat-43' }, title: 'Merge conflicts', state: 'working' }]
 }
 
 function scenarioWith(
   snapshot: WorkspaceSnapshot,
-  options?: { persisted?: { workspace?: Record<string, unknown> }; nativeChat?: boolean }
+  options?: { persisted?: { workspace?: Record<string, unknown> }; chat?: ChatContext }
 ) {
+  const context = options?.chat ?? (snapshot.emptyStart ? NEW_CHAT : CURRENT_CHAT)
+  function load(input?: WorkspaceQueryInput): WorkspaceSnapshot {
+    const { branch, preflight, task, emptyStart } = snapshot
+    const common = { agent: input?.agent ?? null, config: DEFAULT_CONFIG, branch, preflight }
+    if (emptyStart) {
+      const procedures = emptyStartProcedures({ ...emptyStart, ...common })
+      return { ...snapshot, emptyStart: { ...emptyStart, procedures } }
+    }
+    if (!task) return snapshot
+    const procedures = activeTaskProcedures({
+      ...task, ...common, planDirty: false,
+      status: {
+        schemaName: task.schemaName, artifacts: task.artifacts,
+        applyRequires: ['tasks'], isPlanningComplete: task.step !== 'build-plan'
+      }
+    })
+    return { ...snapshot, task: { ...task, procedures } }
+  }
   return {
-    results: options?.nativeChat ? NATIVE_CHAT_RESULTS : BASE_RESULTS,
     requests: {
-      'workspace.get': () => snapshot,
-      'workspace.pullRequests': () => snapshot
+      'chat.context': () => ({ workspaceId: snapshot.workspaceId, context }),
+      'workspace.get': load,
+      'workspace.pullRequests': load
     },
     ...(options?.persisted ? { persisted: options.persisted } : {})
   }
@@ -224,29 +208,7 @@ const STEP0_SNAPSHOT: WorkspaceSnapshot = {
     suggestedSlug: 'note-42-offline-sync',
     ticket: ticket('NOTE-42'),
     hasOpenspecRoot: true,
-    procedures: [
-      {
-        id: 'explore',
-        label: 'Explore decisions',
-        primary: true,
-        disabledReason: null,
-        previewCommand: '/openspec-explore note-42-offline-sync'
-      },
-      {
-        id: 'new',
-        label: 'Start step by step',
-        primary: false,
-        disabledReason: null,
-        previewCommand: '/openspec-new-change note-42-offline-sync'
-      },
-      {
-        id: 'propose',
-        label: 'Draft full plan',
-        primary: false,
-        disabledReason: null,
-        previewCommand: '/openspec-propose note-42-offline-sync'
-      }
-    ]
+    procedures: []
   },
   task: null,
   problems: [],
@@ -275,13 +237,26 @@ const REVIEW_PLAN_SNAPSHOT: WorkspaceSnapshot = {
 
 const SUPERPOWERS_SNAPSHOT: WorkspaceSnapshot = {
   ...STEP0_SNAPSHOT,
-  preflight: SUPERPOWERS_PREFLIGHT,
-  emptyStart: {
-    ...STEP0_SNAPSHOT.emptyStart!,
-    procedures: STEP0_SNAPSHOT.emptyStart!.procedures.map((action) => ({
-      ...action,
-      disabledReason: 'Disable Superpowers before running OpenSpec Pilot procedures'
-    }))
+  preflight: SUPERPOWERS_PREFLIGHT
+}
+
+const BUILD_PLAN_SNAPSHOT: WorkspaceSnapshot = {
+  ...REVIEW_PLAN_SNAPSHOT,
+  task: {
+    ...DEMO_TASK,
+    step: 'build-plan',
+    tasks: { done: 0, total: 0 },
+    resume: null,
+    checkpoints: [],
+    artifacts: [
+      { id: 'proposal', status: 'done', requires: [] },
+      { id: 'specs', status: 'ready', requires: ['proposal'] },
+      { id: 'design', status: 'ready', requires: ['proposal'] },
+      { id: 'tasks', status: 'blocked', requires: ['specs', 'design'] }
+    ],
+    parsed: {
+      ...DEMO_TASK.parsed, requirements: [], decisions: [], openQuestions: [], packages: []
+    }
   }
 }
 
@@ -300,22 +275,6 @@ const IMPLEMENTING_SNAPSHOT: WorkspaceSnapshot = {
         idx === 0 ? { ...pkg, tasks: pkg.tasks.map((item) => ({ ...item, done: true })) } : pkg
       )
     },
-    procedures: [
-      {
-        id: 'apply',
-        label: 'Continue implementation',
-        primary: true,
-        disabledReason: null,
-        previewCommand: '/openspec-apply-change note-42-offline-sync'
-      },
-      {
-        id: 'update',
-        label: 'Reconcile plan',
-        primary: false,
-        disabledReason: null,
-        previewCommand: '/openspec-update-change note-42-offline-sync'
-      }
-    ],
     childWorkers: [
       { id: 'w-pkg1', name: 'note-42-pkg1', branch: 'feat/note-42-offline-sync-pkg1', state: 'done' },
       { id: 'w-pkg2', name: 'note-42-pkg2', branch: 'feat/note-42-offline-sync-pkg2', state: 'working' }
@@ -342,8 +301,7 @@ const SEALED_SNAPSHOT: WorkspaceSnapshot = {
         ...pkg,
         tasks: pkg.tasks.map((item) => ({ ...item, done: true }))
       }))
-    },
-    procedures: []
+    }
   }
 }
 
@@ -351,9 +309,13 @@ export default defineCheck({
   noFocusedWorkspace: {},
   step0FreshWorkspace: scenarioWith(STEP0_SNAPSHOT),
   step0OpenspecOff: scenarioWith(STEP0_SNAPSHOT, { persisted: { workspace: { openspecEnabled: 'off' } } }),
-  superpowersConflict: scenarioWith(SUPERPOWERS_SNAPSHOT),
+  superpowersConflict: scenarioWith(SUPERPOWERS_SNAPSHOT, {
+    persisted: { workspace: { destination: 'new:claude' } }
+  }),
+  buildingPlan: scenarioWith(BUILD_PLAN_SNAPSHOT),
   reviewPlanWithSpecs: scenarioWith(REVIEW_PLAN_SNAPSHOT),
   implementingWithWorkers: scenarioWith(IMPLEMENTING_SNAPSHOT),
   sealedCompletedWorkspace: scenarioWith(SEALED_SNAPSHOT),
-  nativeChatAgent: scenarioWith(REVIEW_PLAN_SNAPSHOT, { nativeChat: true })
+  nativeChatAgent: scenarioWith(STEP0_SNAPSHOT, { chat: CURRENT_CHAT }),
+  multipleChats: scenarioWith(REVIEW_PLAN_SNAPSHOT, { chat: MULTIPLE_CHATS })
 })

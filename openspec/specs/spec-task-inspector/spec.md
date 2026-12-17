@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Parses change artifacts into visual specification, design, and task-package cards, surfaces calm pre-code review checkpoints and child Orca worker statuses, and routes item-level discussion pointers straight into the main agent chat without panel text inputs.
+Displays specifications, design decisions, task packages, review checkpoints and child worker status. The inspector prepares discussion references separately from the message composer used to review plan updates and individual tasks.
 
 ## Requirements
 
@@ -32,7 +32,7 @@ The system SHALL present pre-code findings in a non-alarmist `Points to review` 
 - **THEN** `Points to review` displays neutral/warning cards for both items with actions to focus them in chat or reconcile the plan
 
 ### Requirement: Inputless chat targeting from artifact cards
-The panel SHALL contain no text-entry fields (`Input` or `Textarea`); instead, cards for checkpoints, requirements, design items, and task sections SHALL offer a `"To chat ↗"` action that inserts a sanitized context prefix into a PTY agent terminal (`enter: false` with focus) or renders a copy-ready `CodeView` block when the selected agent runs in Orca's native chat pane (`terminalId: null`).
+The stage action composer SHALL remain separate from artifact pointers. Cards for checkpoints, requirements, design items, and task sections SHALL offer a `"To chat ↗"` action that inserts a sanitized context prefix into a PTY agent terminal (`enter: false` with focus) or renders a copy-ready `CodeView` block when the selected agent runs in Orca's native chat pane (`terminalId: null`).
 
 #### Scenario: Targeting a spec requirement into the main chat
 - **WHEN** the user presses `"To chat ↗"` on requirement `Idempotent retries` in `specs/webhooks/spec.md` while a PTY terminal agent is idle
@@ -46,9 +46,28 @@ The panel SHALL contain no text-entry fields (`Input` or `Textarea`); instead, c
 - **WHEN** an artifact heading or item passed to `"To chat ↗"` contains a newline, carriage return, escape sequence, or Unicode line separator
 - **THEN** the worker refuses the request and neither sends terminal text nor prepares a chat snippet
 
+#### Scenario: A reference is prepared during composition
+- **WHEN** a user prepares a reference while a guided message is being drafted
+- **THEN** the reference action leaves the note intact and does not submit the guided message
+
 ### Requirement: Child Orca worker status display
 While a change is in implementation, the `Tasks` view SHALL list any local child Orca workspaces associated with the current task or branch alongside their live agent execution status from Orca.
 
 #### Scenario: Parallel child worktrees are running tasks
 - **WHEN** `workspace.list` with status reports child workspaces matching the current task's branch or key
 - **THEN** the `Tasks` tab displays each child workspace's name and current status (`working`, `permission`, `done`, `active`, or `inactive`)
+
+### Requirement: Reviewable inspector actions
+The inspector SHALL open the shared action composer for reconciliation and single-task actions. Submission SHALL use the current destination, the active change and an eligible action or open task.
+
+#### Scenario: Reconcile from a checkpoint
+- **WHEN** the user selects an available `Reconcile` action from a review checkpoint
+- **THEN** the prepared message uses the change's update instruction and awaits explicit submission
+
+#### Scenario: A plan error blocks implementation
+- **WHEN** a blocking review issue prevents implementation
+- **THEN** the panel disables single-task runs and the worker refuses them under the same rule as the Apply action
+
+#### Scenario: An open task completes during review
+- **WHEN** the user prepares a single task and it completes before submission
+- **THEN** the worker refuses to dispatch it and leaves the user's draft available

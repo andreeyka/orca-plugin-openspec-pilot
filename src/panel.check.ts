@@ -2,7 +2,6 @@ import { defineCheck } from 'orca/testing'
 import { activeTaskProcedures, emptyStartProcedures } from './changes'
 import { DEFAULT_CONFIG } from './config'
 import { artifactViews } from './openspec-cli'
-import { changeSpend, parseRuns } from './spend'
 import type {
   ActiveTaskView,
   ChatContext,
@@ -105,7 +104,7 @@ const DEMO_TASK: ActiveTaskView = {
   ticket: ticket('NOTE-42'),
   pullRequests: [],
   pullRequestsUnknown: false,
-  spend: null,
+  time: null,
   checkpoints: [
     {
       id: 'open-question-0',
@@ -265,7 +264,6 @@ const STEP0_SNAPSHOT: WorkspaceSnapshot = {
   },
   task: null,
   problems: [],
-  spendEnabled: false,
   pullRequestsPending: false,
   checkedAt: 0
 }
@@ -287,7 +285,6 @@ const REVIEW_PLAN_SNAPSHOT: WorkspaceSnapshot = {
   emptyStart: null,
   task: DEMO_TASK,
   problems: [],
-  spendEnabled: false,
   pullRequestsPending: false,
   checkedAt: 0
 }
@@ -396,8 +393,7 @@ export default defineCheck({
   longWorkspace: scenarioWith({
     ...BOUND_START_SNAPSHOT,
     workspaceName: 'Offline sync across multiple devices',
-    branch: 'feat/note-42-offline-sync-and-automatic-conflict-resolution',
-    spendEnabled: true
+    branch: 'feat/note-42-offline-sync-and-automatic-conflict-resolution'
   }),
   buildingPlan: scenarioWith(BUILD_PLAN_SNAPSHOT),
   matchedNotBound: scenarioWith({ ...BUILD_PLAN_SNAPSHOT, sessionLocked: false, matchedBy: 'name' }),
@@ -414,12 +410,11 @@ export default defineCheck({
       targetFile: null, targetItem: null, fixAction: 'update'
     }] }
   }),
-  parallelReviewWithRuns: scenarioWith({
+  parallelReviewWithTime: scenarioWith({
     ...REVIEW_PLAN_SNAPSHOT,
-    spendEnabled: true,
     task: {
       ...DEMO_TASK,
-      spend: changeSpend(parseRuns('{"model":"example","costUsd":2.5}')),
+      time: { spentMs: 1_440_000, remainingTasks: 4, estimate: { ms: 3_000_000, lowMs: 2_100_000, highMs: 4_200_000 } },
       parsed: {
         ...DEMO_TASK.parsed,
         packages: DEMO_TASK.parsed.packages.map(pkg => ({ ...pkg, dependsOn: [], parallel: true }))
@@ -427,6 +422,17 @@ export default defineCheck({
     }
   }),
   implementingWithWorkers: scenarioWith(IMPLEMENTING_SNAPSHOT),
+  implementingBeforeFirstRun: scenarioWith({
+    ...IMPLEMENTING_SNAPSHOT,
+    task: { ...IMPLEMENTING_SNAPSHOT.task!, time: { spentMs: 0, remainingTasks: 2, estimate: null } }
+  }),
+  tasksTabWithTime: scenarioWith({
+    ...IMPLEMENTING_SNAPSHOT,
+    task: {
+      ...IMPLEMENTING_SNAPSHOT.task!,
+      time: { spentMs: 4_500_000, remainingTasks: 2, estimate: { ms: 5_400_000, lowMs: 3_600_000, highMs: 7_800_000 } }
+    }
+  }),
   verifyingBeforeArchive: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, task: COMPLETED_TASKS }),
   sealedCompletedWorkspace: scenarioWith(SEALED_SNAPSHOT),
   nativeChatAgent: scenarioWith(STEP0_SNAPSHOT, { chat: CURRENT_CHAT }),

@@ -59,39 +59,19 @@ export interface Ticket {
   url: string | null
 }
 
-export interface Spend {
-  key: string
-  runs: number
-  costUsd: number
-  inputTokens: number
-  cacheWriteTokens: number
-  cacheReadTokens: number
-  outputTokens: number
-  durationMs: number
-  checkFailures: number
-  escalated: number
+// What the open tasks may still take: the estimate and the range it may fall in.
+export interface WorkEstimate {
+  ms: number
+  lowMs: number
+  highMs: number
 }
 
-export interface ChangeSpend {
-  total: Spend
-  byModel: Spend[]
-}
-
-export interface ChangeSpendDetail extends ChangeSpend {
-  byTask: Spend[]
-  byAgent: Spend[]
-}
-
-export interface SpendMonth {
-  month: string
-  total: Spend
-  byModel: Spend[]
-}
-
-export interface SpendHistory {
-  months: SpendMonth[]
-  total: Spend
-  byModel: Spend[]
+// Agent work time from the run log: what the change has taken and what its open tasks may still take.
+export interface WorkTime {
+  spentMs: number
+  remainingTasks: number
+  // Null while no finished task has a recorded duration, and once no task is open.
+  estimate: WorkEstimate | null
 }
 
 export interface ChildWorkerStatus {
@@ -134,7 +114,8 @@ export interface ActiveTaskView {
   ticket: Ticket | null
   pullRequests: PullRequest[] | null
   pullRequestsUnknown: boolean
-  spend: ChangeSpend | null
+  // Null unless the board reads a run log.
+  time: WorkTime | null
   checkpoints: Checkpoint[]
   parsed: ParsedChange
   procedures: ProcedureAction[]
@@ -168,7 +149,6 @@ export interface WorkspaceSnapshot {
   emptyStart: EmptyStartView | null
   task: ActiveTaskView | null
   problems: string[]
-  spendEnabled: boolean
   pullRequestsPending: boolean
   checkedAt: number
 }
@@ -315,8 +295,6 @@ declare module 'orca' {
       output: { sent: boolean; focused: boolean; message: string; preparedText?: string | null }
     }
     'change.edit': { input: ChangeRef & { path: string; locale?: Locale }; output: { opened: boolean; message: string } }
-    'change.spend': { input: ChangeRef; output: { spend: ChangeSpendDetail | null } }
-    'spend.history': { input: undefined; output: { history: SpendHistory | null } }
     'plugin.version': { input: PluginVersionInput | undefined; output: PluginVersionView }
     'plugin.update': { input: { locale?: Locale } | undefined; output: { started: boolean; message: string } }
   }

@@ -47,19 +47,23 @@ test('resolveLocale matches Russian BCP-47 tags and falls back to English for un
 })
 
 test('t formats Russian plural forms with Intl.PluralRules for singular, few, many, and teen exceptions', () => {
-  const runs = (count: number) => t('ru', 'spend.totalCostInRuns', { cost: '$1.00', count })
-  assert.equal(runs(0), '$1.00 за 0 запусков')
-  assert.equal(runs(1), '$1.00 за 1 запуск')
-  assert.equal(runs(2), '$1.00 за 2 запуска')
-  assert.equal(runs(4), '$1.00 за 4 запуска')
-  assert.equal(runs(5), '$1.00 за 5 запусков')
-  assert.equal(runs(11), '$1.00 за 11 запусков')
-  assert.equal(runs(12), '$1.00 за 12 запусков')
-  assert.equal(runs(14), '$1.00 за 14 запусков')
-  assert.equal(runs(21), '$1.00 за 21 запуск')
-  assert.equal(runs(22), '$1.00 за 22 запуска')
-  assert.equal(runs(25), '$1.00 за 25 запусков')
-  assert.equal(runs(111), '$1.00 за 111 запусков')
+  const counted = (count: number) => `${count} ${t('ru', 'specsTab.requirements', { count })}`
+  assert.equal(counted(0), '0 требований')
+  assert.equal(counted(1), '1 требование')
+  assert.equal(counted(2), '2 требования')
+  assert.equal(counted(4), '4 требования')
+  assert.equal(counted(5), '5 требований')
+  assert.equal(counted(11), '11 требований')
+  assert.equal(counted(12), '12 требований')
+  assert.equal(counted(14), '14 требований')
+  assert.equal(counted(21), '21 требование')
+  assert.equal(counted(22), '22 требования')
+  assert.equal(counted(25), '25 требований')
+  assert.equal(counted(111), '111 требований')
+  assert.equal(t('ru', 'verdict.attention', { count: 1 }), 'требует внимания')
+  assert.equal(t('ru', 'verdict.attention', { count: 3 }), 'требуют внимания')
+  assert.equal(t('en', 'verdict.attention', { count: 1 }), 'needs attention')
+  assert.equal(t('en', 'verdict.attention', { count: 3 }), 'need attention')
 
   assert.equal(t('ru', 'taskCard.tasksProgress', { done: 1, total: 1, count: 1 }), '1 из 1 задачи')
   assert.equal(t('ru', 'taskCard.tasksProgress', { done: 2, total: 4, count: 4 }), '2 из 4 задач')
@@ -96,7 +100,7 @@ test('every procedure and stage provides non-empty human-readable tooltips in En
     }
     assert.ok(tr('procedure.tooltip.nextArtifact', { artifact: 'design' }).includes('design'))
     assert.ok(tr('header.refreshTooltip').length > 10)
-    assert.ok(tr('header.spendTooltip').length > 10)
+    assert.ok(tr('verdict.openTooltip').length > 10)
     assert.ok(tr('review.reconcileTooltip').length > 10)
     assert.ok(tr('tasksTab.runTaskTooltip').length > 10)
   }
@@ -114,7 +118,7 @@ test('en.json and ru.json have complete key parity, matching placeholders, and R
     assert.deepEqual(placeholdersOf(ruValue), placeholdersOf(enValue), `placeholder mismatch for ${ruKey}`)
   }
 
-  for (const pluralBase of ['spend.totalCostInRuns', 'taskCard.tasksProgress', 'pullRequests.mergedCount', 'pullRequests.closedCount', 'artifact.showFiles']) {
+  for (const pluralBase of ['specsTab.requirements', 'specsTab.scenarios', 'specsTab.decisions', 'verdict.attention', 'taskCard.tasksProgress', 'pullRequests.mergedCount', 'pullRequests.closedCount', 'artifact.showFiles']) {
     for (const form of ['one', 'few', 'many', 'other']) {
       assert.ok(typeof ruDict[`${pluralBase}_${form}`] === 'string', `missing ru plural form ${pluralBase}_${form}`)
     }

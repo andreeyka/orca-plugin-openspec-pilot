@@ -147,8 +147,12 @@ export type ConfirmMode = 'irreversible' | 'never' | 'always'
 
 export const CONFIRM_MODES: readonly ConfirmMode[] = ['irreversible', 'never', 'always']
 
+// Why the panel has no workspace to read: none is focused, or the focused one is not on this computer.
+export type WorkspaceMissing = 'unfocused' | 'notLocal'
+
 export interface WorkspaceSnapshot {
   workspaceId: string | null
+  workspaceMissing: WorkspaceMissing | null
   workspaceName: string | null
   branch: string | null
   openspecByDefault: boolean

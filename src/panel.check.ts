@@ -238,6 +238,7 @@ function scenarioWith(
 
 const STEP0_SNAPSHOT: WorkspaceSnapshot = {
   workspaceId: 'w-42',
+  workspaceMissing: null,
   workspaceName: 'NOTE-42',
   branch: 'feat/note-42-offline-sync',
   openspecByDefault: true,
@@ -264,6 +265,7 @@ const STEP0_SNAPSHOT: WorkspaceSnapshot = {
 
 const REVIEW_PLAN_SNAPSHOT: WorkspaceSnapshot = {
   workspaceId: 'w-42',
+  workspaceMissing: null,
   workspaceName: 'NOTE-42',
   branch: 'feat/note-42-offline-sync',
   openspecByDefault: true,
@@ -373,6 +375,16 @@ const SEALED_SNAPSHOT: WorkspaceSnapshot = {
 
 export default defineCheck({
   noFocusedWorkspace: { requests: { 'plugin.version': UP_TO_DATE } },
+  workspaceNotLocal: scenarioWith({
+    ...STEP0_SNAPSHOT,
+    workspaceId: null,
+    workspaceMissing: 'notLocal',
+    workspaceName: null,
+    branch: null,
+    preflight: null,
+    availableChanges: [],
+    emptyStart: null
+  }),
   step0FreshWorkspace: scenarioWith(STEP0_SNAPSHOT),
   step0OpenspecOff: scenarioWith(STEP0_SNAPSHOT, { persisted: { workspace: { openspecEnabled: 'off' } } }),
   superpowersConflict: scenarioWith(SUPERPOWERS_SNAPSHOT, {

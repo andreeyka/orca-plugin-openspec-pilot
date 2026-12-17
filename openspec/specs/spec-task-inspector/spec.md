@@ -106,6 +106,11 @@ The system SHALL show each planning artifact the schema does not skip as an icon
 - **THEN** its icon is disabled and its tooltip names the file to be created
 - **AND** a blocked artifact's tooltip names the documents it waits for
 
+#### Scenario: Telling finished documents apart
+- **WHEN** some artifacts of a change are done and others are ready or blocked
+- **THEN** only the icons of the done artifacts stand on a tinted background
+- **AND** the current stage stays the only bordered green bar in the panel
+
 #### Scenario: A skipped artifact
 - **WHEN** the change's schema skips an artifact
 - **THEN** no icon is shown for it

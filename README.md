@@ -131,9 +131,10 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
   available.
   - **Document icons** beside the change name stand for the proposal, specs, design
     and tasks (or the artifacts of a custom schema). A press opens the file in Orca's
-    editor; several spec files are listed under the name first. A document that does
-    not exist yet is dimmed, and its tooltip names the file to come and the documents
-    it waits for. The task count sits beside the progress bar once there are tasks.
+    editor; several spec files are listed under the name first. A finished document
+    stands on a green tint. One that does not exist yet has no tint and is dimmed, and
+    its tooltip names the file to come and the documents it waits for. The task count
+    sits beside the progress bar once there are tasks.
   - **Specs** shows the proposal’s `Why`, declared capabilities, requirement sections (`ADDED`,
     `MODIFIED`, `REMOVED`, `RENAMED`) with covering task badges and expandable
     `WHEN`/`THEN` scenarios, plus design decisions and open questions — each with

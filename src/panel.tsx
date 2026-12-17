@@ -2016,31 +2016,33 @@ function artifactHint(artifact: ArtifactView, all: ArtifactView[], listed: boole
 }
 
 // One icon per planning document: it opens the file, or says which file comes and when.
+// A finished document stands on a green tint, so the plan reads without hovering.
 function ArtifactButtons({ ref, artifacts, tr }: { ref: ChangeRef; artifacts: ArtifactView[]; tr: Translate }) {
   const listedKey = read(listedArtifact)
   return (
-    <Box direction="row" gap="none" align="center" shrink={false}>
+    <Box direction="row" gap="xs" align="center" shrink={false}>
       {artifacts.filter((artifact) => artifact.status !== 'skipped').map((artifact) => {
         const key = artifactKey(ref, artifact.id)
         const [first, ...more] = artifact.files
         const listed = listedKey === key && more.length > 0
         return (
-          <IconButton
-            key={artifact.id}
-            icon={ARTIFACT_ICON.get(artifact.id) ?? 'file'}
-            size="sm"
-            variant={listed ? 'outline' : 'ghost'}
-            label={artifactLabel(artifact.id, tr)}
-            tooltip={artifactHint(artifact, artifacts, listed, tr)}
-            disabled={first === undefined}
-            onPress={() => {
-              if (more.length > 0) {
-                set(listedArtifact, listed ? null : key)
-              } else if (first !== undefined) {
-                void editFile(ref, first)
-              }
-            }}
-          />
+          <Box key={artifact.id} radius="md" background={artifact.status === 'done' ? 'success' : 'none'}>
+            <IconButton
+              icon={ARTIFACT_ICON.get(artifact.id) ?? 'file'}
+              size="sm"
+              variant={listed ? 'outline' : 'ghost'}
+              label={artifactLabel(artifact.id, tr)}
+              tooltip={artifactHint(artifact, artifacts, listed, tr)}
+              disabled={first === undefined}
+              onPress={() => {
+                if (more.length > 0) {
+                  set(listedArtifact, listed ? null : key)
+                } else if (first !== undefined) {
+                  void editFile(ref, first)
+                }
+              }}
+            />
+          </Box>
         )
       })}
     </Box>

@@ -65,7 +65,7 @@ In `OpenSpec Pilot` mode, the system SHALL check for the `openspec` CLI, install
 - **THEN** the panel displays a non-blocking profile upgrade hint and substitutes `propose` and the built-in finish check so the workflow remains operable
 
 ### Requirement: Five-stage workflow progression
-The system SHALL derive the current workflow stage (`start`, `build-plan`, `review-plan`, `apply`, or `verify-finish`) from the OpenSpec artifact graph, strict validation state, task completion counts, archive status, and pull/merge request state, exposing stage-appropriate procedure buttons with labels and human-readable tooltips in the active UI locale. A binding alone SHALL NOT complete Scope. Opening a pull or merge request SHALL NOT complete Implement.
+The system SHALL derive the current workflow stage (`start`, `build-plan`, `review-plan`, `apply`, or `verify-finish`) from the OpenSpec artifact graph, strict validation state, task completion counts, dispatched child workers, archive status, and pull/merge request state, exposing stage-appropriate procedure buttons with labels and human-readable tooltips in the active UI locale. A binding alone SHALL NOT complete Scope. Opening a pull or merge request SHALL NOT complete Implement.
 
 #### Scenario: Setup comes before guided discussion
 - **WHEN** a fresh workspace has no local OpenSpec root and the guided workflow is on
@@ -114,6 +114,11 @@ The system SHALL derive the current workflow stage (`start`, `build-plan`, `revi
 - **WHEN** the plan is complete, no request has merged and an open or draft PR/MR is discovered, including by a background refresh
 - **THEN** its status and link appear and the panel stays on Review plan at 0 of 10 tasks or Implement at 3 of 10 tasks
 - **AND** the action card continues to offer the procedures for that stage
+
+#### Scenario: Workers are dispatched before the first task is checked
+- **WHEN** the plan is complete, no task is checked and at least one child worker of the change exists, in any repository and whatever its agent state
+- **THEN** Implement becomes current and the action card offers continuing implementation instead of starting it
+- **AND** the stage is Review plan again only while no task is checked and no such worker remains
 
 #### Scenario: The last task completes
 - **WHEN** all tasks in a nonempty list are checked, the plan is complete and request status is known or tracking is disabled

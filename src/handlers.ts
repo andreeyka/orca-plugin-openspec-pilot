@@ -754,12 +754,14 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
             : []
         })
       : null
+    const childWorkers = childWorkersOf(located, resolved.change, ticket)
     const step = pilotStepOf({
       archived,
       status,
       tasks,
       pullRequests,
-      pullRequestsUnknown
+      pullRequestsUnknown,
+      childWorkers: childWorkers.length
     })
     const procedures = activeTaskProcedures({
       change: resolved.change,
@@ -793,7 +795,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       checkpoints,
       parsed,
       procedures,
-      childWorkers: childWorkersOf(located, resolved.change, ticket)
+      childWorkers
     }
 
     current = { located, targets }

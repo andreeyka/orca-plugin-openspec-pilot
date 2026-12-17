@@ -293,6 +293,36 @@ test('resolves the focused workspace task by name without locking, parses specs/
   await worker.deactivate()
 })
 
+test('a reviewed plan with no checked task is in Implement once workers are dispatched for it', async () => {
+  const tree = { ...TREE, [`${CHANGE}/tasks.md`]: TASKS_MD.replace('[x]', '[ ]') }
+  const stageWith = async (extraWorkspaces: SetupOptions['extraWorkspaces']) => {
+    const { host, main } = setUp({ tree, extraWorkspaces })
+    const worker = await mountWorker(main, { host })
+    const { task } = await worker.request('workspace.get', undefined)
+    await worker.deactivate()
+    return { tasks: task?.tasks, step: task?.step, actions: task?.procedures.map((action) => action.label) }
+  }
+  const worker = (name: string, projectId: string, state: 'working' | 'inactive') => ({
+    id: `w-${name}`, kind: 'worktree' as const, name, projectId, path: `/work/${name}`,
+    branch: name, hostId: 'local', status: { state, unread: false, terminalCount: 1, lastActivityAt: null }
+  })
+  assert.deepEqual(await stageWith([]), {
+    tasks: { done: 0, total: 2 },
+    step: 'review-plan',
+    actions: ['Start implementation', 'Check plan coherence', 'Clarify decisions']
+  })
+  // Workers in other repositories count, and so does one whose agent has stopped: its branch is not merged yet.
+  for (const state of ['working', 'inactive'] as const) {
+    assert.deepEqual(await stageWith([worker('proj-7-dark-mode-1-tokens', 'p2', state)]), {
+      tasks: { done: 0, total: 2 },
+      step: 'apply',
+      actions: ['Continue implementation', 'Reconcile plan']
+    })
+  }
+  // A workspace of another change is nobody's worker here.
+  assert.equal((await stageWith([worker('proj-8-other-1-tokens', 'p1', 'working')])).step, 'review-plan')
+})
+
 test('the Russian panel follows worker findings and names the active procedure through verification', async () => {
   const tree = { ...TREE }
   const { main, host, runs } = setUp({ tree })

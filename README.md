@@ -123,8 +123,8 @@ Use **Refresh** to retry saving it without resending the message.
 
 ## Workflow Stages
 
-A green **Now** badge marks the current stage. Completed stages show a full bar
-and a check mark (✓). Upcoming stages show an empty bar.
+A green bar and a green caption mark the current stage. Completed stages show a
+full bar and a check mark (✓). Upcoming stages show an empty bar.
 
 | Stage | When | Primary Procedures |
 |---|---|---|

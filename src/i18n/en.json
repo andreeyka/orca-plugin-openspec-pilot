@@ -4,7 +4,6 @@
   "steps.review-plan": "Review plan",
   "steps.apply": "Implement",
   "steps.verify-finish": "Verify & MR",
-  "steps.now": "Now",
   "steps.completion": "{label} completion",
   "stageHeading.start": "Start actions",
   "stageHeading.build-plan": "Build plan actions",

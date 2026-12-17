@@ -114,7 +114,7 @@ test('en.json and ru.json have complete key parity, matching placeholders, and R
     assert.deepEqual(placeholdersOf(ruValue), placeholdersOf(enValue), `placeholder mismatch for ${ruKey}`)
   }
 
-  for (const pluralBase of ['spend.totalCostInRuns', 'taskCard.tasksProgress', 'pullRequests.mergedCount', 'pullRequests.closedCount']) {
+  for (const pluralBase of ['spend.totalCostInRuns', 'taskCard.tasksProgress', 'pullRequests.mergedCount', 'pullRequests.closedCount', 'artifact.showFiles']) {
     for (const form of ['one', 'few', 'many', 'other']) {
       assert.ok(typeof ruDict[`${pluralBase}_${form}`] === 'string', `missing ru plural form ${pluralBase}_${form}`)
     }

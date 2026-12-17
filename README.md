@@ -124,10 +124,16 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
   visible. File overlaps and an uncommitted parallel plan block parallel dispatch
   alone. A finding offers editor and chat actions only for an exact listed file.
   Reconcile depends on the available workflow action and can work without a pointer.
-- **Specification & Task Package Inspector** groups the change name, task count,
-  tabs and active tab content in one panel. Specs opens by default while planning,
-  Tasks during implementation and verification. Manual selection survives refresh
-  for the same change while that tab remains available.
+- **Specification & Task Package Inspector** groups the change name, planning
+  document icons, task progress, tabs and active tab content in one panel. Specs
+  opens by default while planning, Tasks during implementation and verification.
+  Manual selection survives refresh for the same change while that tab remains
+  available.
+  - **Document icons** beside the change name stand for the proposal, specs, design
+    and tasks (or the artifacts of a custom schema). A press opens the file in Orca's
+    editor; several spec files are listed under the name first. A document that does
+    not exist yet is dimmed, and its tooltip names the file to come and the documents
+    it waits for. The task count sits beside the progress bar once there are tasks.
   - **Specs** shows the proposal’s `Why`, declared capabilities, requirement sections (`ADDED`,
     `MODIFIED`, `REMOVED`, `RENAMED`) with covering task badges and expandable
     `WHEN`/`THEN` scenarios, plus design decisions and open questions — each with

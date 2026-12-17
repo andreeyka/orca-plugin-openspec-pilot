@@ -5,7 +5,7 @@ import { SUPERPOWERS_BLOCK_REASON } from './changes'
 import { fakeFiles } from './fake-files'
 import { register } from './handlers'
 import { t } from './i18n/index'
-import type { WorkspaceLockRecord } from './protocol'
+import type { WorkspaceLockRecord, WorkspaceSnapshot } from './protocol'
 
 const PATH = '/work/app'
 const HOME = '/home/dev'
@@ -713,6 +713,53 @@ test('validation ERROR holds the review-plan Apply gate; clean validation unlock
   assert.equal(rechecked.kind, 'refused')
   assert.equal(rechecked.reason, blockedApply.reason)
   assert.deepEqual(host.callsOf('terminal.sendText'), [])
+  await worker.deactivate()
+})
+
+test('each artifact carries its files from the worker listing, by the pattern OpenSpec reports or by convention', async () => {
+  const ref = { workspaceId: 'w1', change: 'proj-7-dark-mode' }
+  const tree = { ...TREE, [`${CHANGE}/specs/other/spec.md`]: SPEC_MD,
+    [`${PATH}/openspec/board.json`]: JSON.stringify({ files: { exclude: ['private'] } }),
+    [`${CHANGE}/specs/private/spec.md`]: SPEC_MD }
+  const files = (snapshot: WorkspaceSnapshot) => snapshot.task?.artifacts.map(artifact => [artifact.id, artifact.output, artifact.files])
+  const byConvention = [
+    ['proposal', 'proposal.md', ['proposal.md']],
+    ['specs', 'specs/**/*.md', ['specs/dark-theme/spec.md', 'specs/other/spec.md']],
+    ['design', 'design.md', ['design.md']],
+    ['tasks', 'tasks.md', ['tasks.md']]
+  ]
+
+  const offline = setUp({ tree })
+  const fallback = await mountWorker(offline.main, { host: offline.host })
+  assert.deepEqual(files(await fallback.request('workspace.get', undefined)), byConvention)
+  for (const path of byConvention.flatMap(([, , paths]) => paths as string[])) {
+    assert.equal((await fallback.request('change.edit', { ...ref, path })).opened, true, path)
+  }
+  await fallback.deactivate()
+
+  // A path the CLI reports is never taken as is: only the pattern is, matched against the listing.
+  const reported = setUp({
+    tree,
+    commandResponder: (cmd, args) => cmd === 'openspec' && args[0] === 'status'
+      ? JSON.stringify({
+          isPlanningComplete: false,
+          artifactPaths: { proposal: { existingOutputPaths: ['/etc/passwd', `${CHANGE}/specs/private/spec.md`] } },
+          artifacts: [
+            { id: 'proposal', status: 'done', requires: [], outputPath: 'proposal.md' },
+            { id: 'specs', status: 'done', requires: ['proposal'], outputPath: 'specs/*/spec.md' },
+            { id: 'design', status: 'done', requires: ['proposal'], outputPath: '../../../README.md' },
+            { id: 'tasks', status: 'blocked', requires: ['specs', 'design'], outputPath: 'plan/tasks.md' }
+          ]
+        })
+      : defaultResponder(cmd, args)
+  })
+  const worker = await mountWorker(reported.main, { host: reported.host })
+  assert.deepEqual(files(await worker.request('workspace.get', undefined)), [
+    byConvention[0],
+    ['specs', 'specs/*/spec.md', ['specs/dark-theme/spec.md', 'specs/other/spec.md']],
+    byConvention[2],
+    ['tasks', 'plan/tasks.md', []]
+  ])
   await worker.deactivate()
 })
 

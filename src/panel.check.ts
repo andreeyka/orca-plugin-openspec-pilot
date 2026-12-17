@@ -1,11 +1,13 @@
 import { defineCheck } from 'orca/testing'
 import { activeTaskProcedures, emptyStartProcedures } from './changes'
 import { DEFAULT_CONFIG } from './config'
+import { artifactViews } from './openspec-cli'
 import { changeSpend, parseRuns } from './spend'
 import type {
   ActiveTaskView,
   ChatContext,
   ArtifactNode,
+  ArtifactView,
   PluginVersionView,
   PreflightReport,
   PullRequest,
@@ -79,12 +81,17 @@ const SUPERPOWERS_PREFLIGHT: PreflightReport = {
   }
 }
 
-const ALL_DONE_ARTIFACTS: ArtifactNode[] = [
-  { id: 'proposal', status: 'done', requires: [] },
-  { id: 'specs', status: 'done', requires: ['proposal'] },
-  { id: 'design', status: 'done', requires: ['proposal'] },
-  { id: 'tasks', status: 'done', requires: ['specs', 'design'] }
-]
+const PLAN_FILES = ['proposal.md', 'design.md', 'tasks.md', 'specs/conflict-copy/spec.md', 'specs/offline-queue/spec.md']
+
+const artifactsWith = (statuses: ArtifactNode['status'][], files: string[]): ArtifactView[] =>
+  artifactViews([
+    { id: 'proposal', status: statuses[0], requires: [] },
+    { id: 'specs', status: statuses[1], requires: ['proposal'] },
+    { id: 'design', status: statuses[2], requires: ['proposal'] },
+    { id: 'tasks', status: statuses[3], requires: ['specs', 'design'] }
+  ], files)
+
+const ALL_DONE_ARTIFACTS = artifactsWith(['done', 'done', 'done', 'done'], PLAN_FILES)
 
 const DEMO_TASK: ActiveTaskView = {
   change: 'note-42-offline-sync',
@@ -298,12 +305,7 @@ const BUILD_PLAN_SNAPSHOT: WorkspaceSnapshot = {
     tasks: { done: 0, total: 0 },
     resume: null,
     checkpoints: [],
-    artifacts: [
-      { id: 'proposal', status: 'done', requires: [] },
-      { id: 'specs', status: 'ready', requires: ['proposal'] },
-      { id: 'design', status: 'ready', requires: ['proposal'] },
-      { id: 'tasks', status: 'blocked', requires: ['specs', 'design'] }
-    ],
+    artifacts: artifactsWith(['done', 'ready', 'ready', 'blocked'], ['proposal.md']),
     parsed: {
       ...DEMO_TASK.parsed, requirements: [], decisions: [], openQuestions: [], packages: []
     }
@@ -318,7 +320,7 @@ const BOUND_START_SNAPSHOT: WorkspaceSnapshot = {
     tasks: { done: 0, total: 0 },
     resume: null,
     checkpoints: [],
-    artifacts: ALL_DONE_ARTIFACTS.map(a => ({ ...a, status: a.id === 'proposal' ? 'ready' : 'blocked' })),
+    artifacts: artifactsWith(['ready', 'blocked', 'blocked', 'blocked'], []),
     parsed: { why: null, declaredCapabilities: [], requirements: [], decisions: [], openQuestions: [], packages: [] }
   }
 }

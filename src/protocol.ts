@@ -1,10 +1,10 @@
 import type { Locale } from './i18n/index'
-import type { ArtifactNode } from './openspec-cli'
+import type { ArtifactView } from './openspec-cli'
 import type { PreflightReport } from './preflight'
 import type { Checkpoint, ParsedChange } from './spec-parser'
 
 export type { Locale } from './i18n/index'
-export type { ArtifactNode } from './openspec-cli'
+export type { ArtifactNode, ArtifactView } from './openspec-cli'
 export type { PreflightReport, SuperpowersConflict, WorkflowSkillId } from './preflight'
 export type {
   Checkpoint,
@@ -128,7 +128,7 @@ export interface ActiveTaskView {
   directory: string
   step: PilotStep
   schemaName: string
-  artifacts: ArtifactNode[]
+  artifacts: ArtifactView[]
   tasks: Count
   resume: string | null
   ticket: Ticket | null

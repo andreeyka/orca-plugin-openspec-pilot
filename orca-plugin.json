@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "openspec-pilot",
   "name": "OpenSpec Pilot",
-  "version": "1.2.3",
+  "version": "1.3.0",
   "description": "Single-workspace OpenSpec pilot and instrument panel for Orca: one-way workspace task lock, five-stage spec-driven workflow, Superpowers conflict preflight, cross-agent and native chat OpenSpec 2.4 commands, structured specification and task package inspector, new and existing Orca chat dispatch via the local CLI, and GitHub/GitLab pull and merge request tracking.",
   "repository": "https://github.com/andreeyka/orca-plugin-openspec-pilot",
   "license": "MIT",

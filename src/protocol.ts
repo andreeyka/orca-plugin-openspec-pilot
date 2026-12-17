@@ -1,7 +1,9 @@
+import type { Locale } from './i18n/index'
 import type { ArtifactNode } from './openspec-cli'
 import type { PreflightReport } from './preflight'
 import type { Checkpoint, ParsedChange } from './spec-parser'
 
+export type { Locale } from './i18n/index'
 export type { ArtifactNode } from './openspec-cli'
 export type { PreflightReport, SuperpowersConflict, WorkflowSkillId } from './preflight'
 export type {
@@ -32,6 +34,7 @@ export type ProcedureId =
 export interface ProcedureAction {
   id: ProcedureId
   label: string
+  tooltip?: string
   primary: boolean
   disabledReason: string | null
   previewCommand: string
@@ -158,6 +161,11 @@ export interface WorkspaceQueryInput {
   agent?: string | null
   selectedChange?: string | null
   fresh?: boolean
+  locale?: Locale
+}
+
+export interface ChatContextInput {
+  locale?: Locale
 }
 
 export type AgentState = 'working' | 'blocked' | 'waiting' | 'done'
@@ -214,6 +222,7 @@ export interface SendMessage {
   intent: MessageIntent
   command: string
   note: string
+  locale?: Locale
 }
 
 export interface SendResult {
@@ -227,13 +236,13 @@ declare module 'orca' {
   interface PluginRequests {
     'workspace.get': { input: WorkspaceQueryInput | undefined; output: WorkspaceSnapshot }
     'workspace.pullRequests': { input: WorkspaceQueryInput | undefined; output: WorkspaceSnapshot }
-    'chat.context': { input: undefined; output: ChatSnapshot }
+    'chat.context': { input: ChatContextInput | undefined; output: ChatSnapshot }
     'message.send': { input: SendMessage; output: SendResult }
     'chat.target': {
-      input: ChangeRef & { file: string; item?: string | null; target: MessageTarget }
+      input: ChangeRef & { file: string; item?: string | null; target: MessageTarget; locale?: Locale }
       output: { sent: boolean; focused: boolean; message: string; preparedText?: string | null }
     }
-    'change.edit': { input: ChangeRef & { path: string }; output: { opened: boolean; message: string } }
+    'change.edit': { input: ChangeRef & { path: string; locale?: Locale }; output: { opened: boolean; message: string } }
     'change.spend': { input: ChangeRef; output: { spend: ChangeSpendDetail | null } }
     'spend.history': { input: undefined; output: { history: SpendHistory | null } }
   }

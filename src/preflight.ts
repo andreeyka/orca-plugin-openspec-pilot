@@ -1,5 +1,6 @@
 import { agentProfile, type AgentProfile } from './agent-profile'
 import { COMMAND_TO_SKILL, type OpsxCommand } from './apply'
+import { createTranslator, type Locale, type Translate } from './i18n/index'
 import { isRecord, parseJsonObject } from './json'
 import type { Files } from './changes'
 import type { Runner } from './pull-requests'
@@ -27,11 +28,6 @@ const SUPERPOWERS_SKILL_NAMES = new Set(['superpowers', 'using-superpowers'])
 const SKILL_ORDER = Object.keys(COMMAND_TO_SKILL) as WorkflowSkillId[]
 const DIR_TO_SKILL = new Map(SKILL_ORDER.map((command) => [COMMAND_TO_SKILL[command], command]))
 
-const HINT_INSTALL_CLI = 'Install OpenSpec CLI (`npm install -g @fission-ai/openspec`) and run `openspec init`.'
-const HINT_INSTALL_SKILLS = 'Run `openspec config profile` and `openspec update` to install OpenSpec workflow skills.'
-const HINT_EXTENDED_PROFILE =
-  'Enable step-by-step continue and verify skills: `openspec config profile` then `openspec update`.'
-
 function trimTrailingSlash(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/, '') : path
 }
@@ -41,14 +37,11 @@ function joinPath(base: string, relative: string): string {
   return clean === '/' ? `/${relative}` : `${clean}/${relative}`
 }
 
-function claudeRemediation(pluginKey: string): string {
-  return `claude plugin disable superpowers\n# or in .claude/settings.local.json: { "enabledPlugins": { "${pluginKey}": false } }`
-}
-
 async function detectClaudeSuperpowers(
   io: Files,
   workspacePath: string,
-  homeDir: string
+  homeDir: string,
+  tr: Translate
 ): Promise<SuperpowersConflict | null> {
   const cascade: { path: string; label: string; fromWorkspace: boolean }[] = []
   if (homeDir) {
@@ -115,7 +108,7 @@ async function detectClaudeSuperpowers(
     if (state.enabled) {
       return {
         source: state.source,
-        remediation: claudeRemediation(state.key)
+        remediation: tr('preflight.remediationClaude', { pluginKey: state.key })
       }
     }
   }
@@ -130,7 +123,7 @@ async function detectClaudeSuperpowers(
     if (!explicitlyDisabled) {
       return {
         source: '.claude/plugins/superpowers',
-        remediation: claudeRemediation('superpowers')
+        remediation: tr('preflight.remediationClaude', { pluginKey: 'superpowers' })
       }
     }
   }
@@ -138,7 +131,7 @@ async function detectClaudeSuperpowers(
   return null
 }
 
-async function detectGeminiSuperpowers(io: Files, homeDir: string): Promise<SuperpowersConflict | null> {
+async function detectGeminiSuperpowers(io: Files, homeDir: string, tr: Translate): Promise<SuperpowersConflict | null> {
   if (!homeDir) {
     return null
   }
@@ -170,7 +163,7 @@ async function detectGeminiSuperpowers(io: Files, homeDir: string): Promise<Supe
 
   return {
     source: '~/.gemini/config/plugins/superpowers',
-    remediation: 'Set "plugins": { "superpowers": { "enabled": false } } in ~/.gemini/config/config.json'
+    remediation: tr('preflight.remediationGemini')
   }
 }
 
@@ -187,7 +180,12 @@ function locations(workspace: string, home: string, projectFile: string, userFil
 
 // Read explicit Codex plugin tables only. Listing marketplace plugins would
 // perform network requests and installed packages can be disabled.
-async function detectCodexSuperpowers(io: Files, workspace: string, home: string): Promise<SuperpowersConflict | null> {
+async function detectCodexSuperpowers(
+  io: Files,
+  workspace: string,
+  home: string,
+  tr: Translate
+): Promise<SuperpowersConflict | null> {
   const enabled = new Map<string, string>()
   for (const file of locations(workspace, home, '.codex/config.toml')) {
     const config = await io.text(file.path)
@@ -205,7 +203,7 @@ async function detectCodexSuperpowers(io: Files, workspace: string, home: string
     }
   }
   for (const [name, source] of enabled) {
-    return { source, remediation: `Set enabled = false under [plugins."${name}"] in ${source}.` }
+    return { source, remediation: tr('preflight.remediationCodex', { name, source }) }
   }
   return null
 }
@@ -220,7 +218,11 @@ function isSuperpowersPackage(item: unknown): boolean {
 }
 
 async function detectPackageConflict(
-  io: Files, workspace: string, home: string, settings: 'opencode' | 'pi'
+  io: Files,
+  workspace: string,
+  home: string,
+  settings: 'opencode' | 'pi',
+  tr: Translate
 ): Promise<SuperpowersConflict | null> {
   const configs = settings === 'pi'
     ? locations(workspace, home, '.pi/settings.json', '.pi/agent/settings.json')
@@ -230,21 +232,25 @@ async function detectPackageConflict(
     if (!config) continue
     const lists = settings === 'pi' ? [config.packages] : [config.plugin, config.plugins]
     if (lists.some((list) => Array.isArray(list) && list.some(isSuperpowersPackage))) {
-      return { source: file.label, remediation: `Disable the Superpowers package in ${file.label} and restart the agent.` }
+      return { source: file.label, remediation: tr('preflight.remediationPackage', { source: file.label }) }
     }
   }
   return null
 }
 
 async function agentConflictFor(
-  io: Files, workspace: string, home: string, profile: AgentProfile
+  io: Files,
+  workspace: string,
+  home: string,
+  profile: AgentProfile,
+  tr: Translate
 ): Promise<SuperpowersConflict | null> {
   switch (profile.settings) {
-    case 'claude': return detectClaudeSuperpowers(io, workspace, home)
-    case 'gemini': return detectGeminiSuperpowers(io, home)
-    case 'codex': return detectCodexSuperpowers(io, workspace, home)
+    case 'claude': return detectClaudeSuperpowers(io, workspace, home, tr)
+    case 'gemini': return detectGeminiSuperpowers(io, home, tr)
+    case 'codex': return detectCodexSuperpowers(io, workspace, home, tr)
     case 'pi':
-    case 'opencode': return detectPackageConflict(io, workspace, home, profile.settings)
+    case 'opencode': return detectPackageConflict(io, workspace, home, profile.settings, tr)
     case undefined: return null
   }
 }
@@ -262,14 +268,16 @@ export async function checkPreflight(input: {
   workspacePath: string
   homeDir: string
   agent: string | null
+  locale?: Locale
 }): Promise<PreflightReport> {
+  const tr = createTranslator(input.locale)
   const workspacePath = trimTrailingSlash(input.workspacePath)
   const homeDir = input.homeDir.trim() ? trimTrailingSlash(input.homeDir.trim()) : ''
   const profile = agentProfile(input.agent)
   const skillRoots = skillRootsFor(workspacePath, homeDir, profile)
 
   const [agentConflict, versionOutput, listedSkillRoots] = await Promise.all([
-    agentConflictFor(input.io, workspacePath, homeDir, profile),
+    agentConflictFor(input.io, workspacePath, homeDir, profile, tr),
     input.io.run('openspec', ['--version'], { cwd: workspacePath, timeoutMs: OPENSPEC_VERSION_TIMEOUT_MS }),
     Promise.all(skillRoots.map((root) => input.io.list(root.path, { linkedDirectories: true })))
   ])
@@ -285,7 +293,7 @@ export async function checkPreflight(input: {
         const source = `${root.label}/${match.name}`
         superpowers = {
           source,
-          remediation: `Remove ${source} before running OpenSpec Pilot procedures.`
+          remediation: tr('preflight.remediationSkillDir', { source })
         }
         break
       }
@@ -313,11 +321,11 @@ export async function checkPreflight(input: {
   const hasExtendedProfile = foundSkills.has('continue') && foundSkills.has('verify')
 
   const profileHint = !openspecCli
-    ? HINT_INSTALL_CLI
+    ? tr('preflight.hintInstallCli')
     : !foundSkills.has('propose') || !foundSkills.has('apply')
-      ? HINT_INSTALL_SKILLS
+      ? tr('preflight.hintInstallSkills')
       : !hasExtendedProfile
-        ? HINT_EXTENDED_PROFILE
+        ? tr('preflight.hintExtendedProfile')
         : null
 
   return {

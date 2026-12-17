@@ -10,6 +10,7 @@ import {
   CodeView,
   Collapsible,
   EmptyState,
+  env,
   Heading,
   IconButton,
   Link,
@@ -34,8 +35,8 @@ import {
   type Tone
 } from 'orca'
 import { composeMessage, MAX_NOTE_LENGTH } from './apply'
+import { createTranslator, en, resolveLocale, type Locale, type Translate } from './i18n/index'
 import { instructionFor, procedureInstruction } from './message'
-import { SUPERPOWERS_BLOCK_REASON } from './changes'
 import type {
   ActiveTaskView,
   ArtifactNode,
@@ -60,17 +61,25 @@ import type {
   TaskPackage,
   WorkspaceSnapshot
 } from './protocol'
-import { formatMinutes, formatMoney, formatTokens, MODELS_ON_CARD, modelLabel, spendLine } from './spend-format'
+import {
+  formatMinutes,
+  formatModelKey,
+  formatMoney,
+  formatSpendKey,
+  formatTokens,
+  MODELS_ON_CARD,
+  spendLine
+} from './spend-format'
 
 const REQUEST = { timeoutMs: 60_000 }
 
 // Keep columns equal when possible and leave room for two-line captions in narrow panels.
 export const PILOT_STEPS: { step: PilotStep; index: number; label: string; minWidth?: number }[] = [
-  { step: 'start', index: 1, label: 'Start' },
-  { step: 'build-plan', index: 2, label: 'Build plan' },
-  { step: 'review-plan', index: 3, label: 'Review plan', minWidth: 58 },
-  { step: 'apply', index: 4, label: 'Implement', minWidth: 75 },
-  { step: 'verify-finish', index: 5, label: 'Verify & MR', minWidth: 50 }
+  { step: 'start', index: 1, label: en['steps.start'] },
+  { step: 'build-plan', index: 2, label: en['steps.build-plan'] },
+  { step: 'review-plan', index: 3, label: en['steps.review-plan'], minWidth: 58 },
+  { step: 'apply', index: 4, label: en['steps.apply'], minWidth: 75 },
+  { step: 'verify-finish', index: 5, label: en['steps.verify-finish'], minWidth: 50 }
 ]
 
 const PROCEDURE_ICON: Record<ProcedureId, IconName> = {
@@ -116,11 +125,14 @@ const WORKER_STATE_TONE: Record<ChildWorkerStatus['state'], Tone> = {
 }
 
 export const AGENT_STATE_LABEL: Record<AgentState, string> = {
-  working: 'busy',
-  blocked: 'needs your approval',
-  waiting: 'waiting for you',
-  done: 'finished'
+  working: en['agentState.working'],
+  blocked: en['agentState.blocked'],
+  waiting: en['agentState.waiting'],
+  done: en['agentState.done']
 }
+
+const currentLocale = (): Locale => resolveLocale(env.locale)
+const currentTranslator = (): Translate => createTranslator(currentLocale())
 
 const READY_AGENT_STATES = new Set<AgentState>(['waiting', 'done'])
 
@@ -149,6 +161,7 @@ const note = atom('')
 const sending = atom(false)
 const expandedChat = atom<string | null>(null)
 let revision = 0
+let lastLocale: Locale | null = null
 const openspecToggle = atom('openspecEnabled', '', { persist: 'workspace' })
 const selectedChange = atom('selectedChange', '', { persist: 'workspace' })
 const activeTab = atom<TabId>('specs')
@@ -184,7 +197,8 @@ function queryInput(fresh = false) {
   return {
     agent: chosenAgent()?.target.agent ?? null,
     selectedChange: read(selectedChange) || null,
-    fresh
+    fresh,
+    locale: currentLocale()
   }
 }
 
@@ -318,8 +332,8 @@ const TRAILING_STATE = /:\s*(working|done|waiting|blocked|idle|needs\s+\w+)\b.*$
 export const cleanTitle = (title: string | null | undefined): string =>
   (title ?? '').replace(LEADING_STATUS_GLYPHS, '').replace(TRAILING_STATE, '').trim()
 
-const agentKindLabel = (agent: string | null): string =>
-  agent ? agent.charAt(0).toUpperCase() + agent.slice(1) : 'Agent'
+const agentKindLabel = (agent: string | null, tr: Translate): string =>
+  agent ? agent.charAt(0).toUpperCase() + agent.slice(1) : tr('destinations.defaultAgent')
 
 function destinationKey(target: MessageTarget): string {
   switch (target.kind) {
@@ -329,15 +343,15 @@ function destinationKey(target: MessageTarget): string {
   }
 }
 
-const tabTitle = (title: string) => title.trim() || 'Untitled chat'
+const tabTitle = (title: string, tr: Translate) => title.trim() || tr('destinations.untitledChat')
 
-function chatLabel(target: ChatTarget, title: string, sessions: OpenSession[]): string {
+function chatLabel(target: ChatTarget, title: string, sessions: OpenSession[], tr: Translate): string {
   const others = sessions.flatMap((entry) => {
     const other = entry.target
     return other.kind === 'chat' && other.agent === target.agent && other.sessionId !== target.sessionId &&
-      tabTitle(entry.title) === title ? [other.sessionId] : []
+      tabTitle(entry.title, tr) === title ? [other.sessionId] : []
   })
-  const provider = agentKindLabel(target.agent)
+  const provider = agentKindLabel(target.agent, tr)
   if (!others.length) return `${provider} · ${title}`
   let length = 6
   while (length < target.sessionId.length && others.some((id) => id.endsWith(target.sessionId.slice(-length)))) {
@@ -347,22 +361,24 @@ function chatLabel(target: ChatTarget, title: string, sessions: OpenSession[]): 
 }
 
 function updateDestinations({ workspaceId, context }: ChatSnapshot): void {
+  const tr = currentTranslator()
   set(destinationsWorkspace, workspaceId)
   set(destinationProblem, context.kind === 'unavailable' ? context.problem : null)
   let options: AgentOption[] = []
   if (context.kind === 'current') {
     options = context.sessions.map(({ target, title, state }) => {
+      const chatTitle = target.kind === 'chat' ? tabTitle(title, tr) : null
       return {
         value: destinationKey(target), target, state,
-        chatTitle: target.kind === 'chat' ? tabTitle(title) : null,
-        label: target.kind === 'chat' ? chatLabel(target, tabTitle(title), context.sessions)
-          : `${agentKindLabel(target.agent)} · ${cleanTitle(title) || 'Terminal'} · ${AGENT_STATE_LABEL[state]}`
+        chatTitle,
+        label: target.kind === 'chat' ? chatLabel(target, chatTitle!, context.sessions, tr)
+          : `${agentKindLabel(target.agent, tr)} · ${cleanTitle(title) || tr('destinations.defaultTerminal')} · ${tr(`agentState.${state}`)}`
       }
     })
   } else if (context.kind === 'start') {
     options = context.agents.map(({ id, name }) => {
       const target: MessageTarget = { kind: 'new', agent: id }
-      return { value: destinationKey(target), target, label: `New chat · ${name}`, state: null, chatTitle: null }
+      return { value: destinationKey(target), target, label: tr('destinations.newChatOption', { name }), state: null, chatTitle: null }
     })
   }
   set(agents, options)
@@ -371,7 +387,7 @@ function updateDestinations({ workspaceId, context }: ChatSnapshot): void {
   const preferred = context.kind === 'start' ? context.agents.find((agent) => agent.preferred) : null
   const initial = preferred ? `new:${preferred.id}` : options.length === 1 ? options[0].value : ''
   if (lostDraftTarget) {
-    set(destinationProblem, 'The previous destination closed. Choose where to send your draft.')
+    set(destinationProblem, tr('destinations.previousClosed'))
   } else {
     set(agentChoice, initial)
   }
@@ -415,7 +431,7 @@ function recordDispatchResult(result: { message: string; preparedText?: string |
 
 async function editFile(ref: ChangeRef, path: string): Promise<void> {
   try {
-    set(notice, (await plugin.request('change.edit', { ...ref, path }, REQUEST)).message)
+    set(notice, (await plugin.request('change.edit', { ...ref, path, locale: currentLocale() }, REQUEST)).message)
   } catch (error) {
     set(notice, messageOf(error))
   }
@@ -441,20 +457,22 @@ function prepare(action: MessageIntent): void {
 }
 
 async function submit(action: MessageIntent, value: string): Promise<void> {
+  const locale = currentLocale()
+  const tr = createTranslator(locale)
   const snap = read(snapshot)
   const target = chosenAgent()?.target
-  if (!snap?.workspaceId || !target || read(sending) || destinationBlocker()) return
+  if (!snap?.workspaceId || !target || read(sending) || destinationBlocker(tr)) return
   if (action.kind !== 'free' && read(previewAgent) !== target.agent) return
-  const built = instructionFor(snap, action, target.agent)
+  const built = instructionFor(snap, action, target.agent, locale)
   if ('refused' in built) return
-  const composed = composeMessage(built.text, value, target.kind === 'terminal')
+  const composed = composeMessage(built.text, value, target.kind === 'terminal', locale)
   if ('refused' in composed) return
   set(note, value)
   set(sending, true)
   set(notice, null)
   try {
     const result = await plugin.request('message.send', {
-      workspaceId: snap.workspaceId, target, intent: action, command: built.text, note: value
+      workspaceId: snap.workspaceId, target, intent: action, command: built.text, note: value, locale
     }, { timeoutMs: 120_000 })
     if (read(snapshot)?.workspaceId !== snap.workspaceId) return
     if (result.opened) set(agentChoice, destinationKey(result.opened))
@@ -467,7 +485,7 @@ async function submit(action: MessageIntent, value: string): Promise<void> {
     }
     recordDispatchResult(result)
   } catch {
-    set(notice, 'Delivery was not confirmed. Check the chat before sending again.')
+    set(notice, tr('composer.deliveryNotConfirmed'))
   } finally {
     set(sending, false)
     void bootstrap(true)
@@ -475,12 +493,14 @@ async function submit(action: MessageIntent, value: string): Promise<void> {
 }
 
 async function targetChat(ref: ChangeRef, file: string, item?: string | null): Promise<void> {
+  const locale = currentLocale()
+  const tr = createTranslator(locale)
   const target = chosenAgent()?.target
-  if (!target || destinationBlocker()) return
+  if (!target || destinationBlocker(tr)) return
   try {
     const result = await plugin.request(
       'chat.target',
-      { ...ref, file, item: item ?? null, target },
+      { ...ref, file, item: item ?? null, target, locale },
       REQUEST
     )
     if (read(snapshot)?.workspaceId !== ref.workspaceId || chosenAgent()?.value !== destinationKey(target)) return
@@ -494,7 +514,7 @@ export const RECHECK_MS = 30_000
 
 const bootstrap = singleFlight(async (fresh) => {
   try {
-    updateDestinations(await plugin.request('chat.context', undefined, REQUEST))
+    updateDestinations(await plugin.request('chat.context', { locale: currentLocale() }, REQUEST))
   } catch (error) {
     set(agents, [])
     set(destinationProblem, messageOf(error))
@@ -503,6 +523,7 @@ const bootstrap = singleFlight(async (fresh) => {
 })
 
 export function setup(ctx: PanelContext): void {
+  lastLocale = currentLocale()
   void bootstrap()
   const recheck = setInterval(() => {
     if (read(ctx.visible)) void bootstrap()
@@ -531,42 +552,47 @@ export function setup(ctx: PanelContext): void {
   )
 }
 
-function destinationBlocker(): string | null {
-  if (read(sending)) return 'Sending…'
-  if (read(destinationsWorkspace) !== read(snapshot)?.workspaceId) return read(destinationProblem) ?? 'Checking this workspace…'
+function destinationBlocker(tr: Translate): string | null {
+  if (read(sending)) return tr('blockers.sending')
+  if (read(destinationsWorkspace) !== read(snapshot)?.workspaceId) {
+    return read(destinationProblem) ?? tr('blockers.checkingWorkspace')
+  }
   const agent = chosenAgent()
-  if (!agent) return read(destinationProblem) ?? 'Choose a destination first.'
+  if (!agent) return read(destinationProblem) ?? tr('blockers.chooseDestination')
   if (agent.target.kind !== 'terminal' || !agent.state || READY_AGENT_STATES.has(agent.state)) return null
-  return `The agent is ${AGENT_STATE_LABEL[agent.state]}. Please wait until it stops.`
+  return tr('blockers.terminalBusy', { stateLabel: tr(`agentState.${agent.state}`) })
 }
 
-function procedureBlocker(snap: WorkspaceSnapshot): string | null {
-  if (snap.workspaceSealed) return 'This workspace task is completed. Open a new Orca workspace for new work.'
-  if (snap.preflight?.superpowers) return SUPERPOWERS_BLOCK_REASON
-  if (read(sending)) return 'Sending…'
+function procedureBlocker(snap: WorkspaceSnapshot, tr: Translate): string | null {
+  if (snap.workspaceSealed) return tr('blockers.workspaceSealed')
+  if (snap.preflight?.superpowers) return tr('blockers.superpowers')
+  if (read(sending)) return tr('blockers.sending')
   const destination = chosenAgent()
   if (!destination) return null
-  if (read(previewAgent) !== destination.target.agent) return 'Checking this agent…'
-  return destinationBlocker()
+  if (read(previewAgent) !== destination.target.agent) return tr('blockers.checkingAgent')
+  return destinationBlocker(tr)
 }
 
-function DestinationPicker({ header }: { header: boolean }) {
+function DestinationPicker({ header, tr }: { header: boolean; tr: Translate }) {
   const options = read(agents)
   const choice = chosenAgent()
   const multiple = options.length > 1 && options[0].target.kind !== 'new'
   if (!header && choice?.target.kind === 'chat' && choice.state) {
-    return <Text muted size="xs">{`${agentKindLabel(choice.target.agent)} · ${AGENT_STATE_LABEL[choice.state]}`}</Text>
+    return <Text muted size="xs">{`${agentKindLabel(choice.target.agent, tr)} · ${tr(`agentState.${choice.state}`)}`}</Text>
   }
   if (header !== multiple || options.length === 0) return null
   if (choice && options.length === 1) return <Text muted size="xs" truncate>{choice.label}</Text>
-  const label = options[0].target.kind === 'new' ? 'Agent for new chat'
-    : options[0].target.kind === 'terminal' ? 'Workspace terminal' : 'Workspace chat'
+  const targetKind = options[0].target.kind
+  const label = targetKind === 'new' ? tr('destinations.selectLabelNew')
+    : targetKind === 'terminal' ? tr('destinations.selectLabelTerminal') : tr('destinations.selectLabelChat')
+  const placeholder = targetKind === 'new' ? tr('destinations.selectPlaceholderNew')
+    : targetKind === 'terminal' ? tr('destinations.selectPlaceholderTerminal') : tr('destinations.selectPlaceholderChat')
   return (
     <Select
       label={label}
       labelHidden
       value={choice?.value ?? ''}
-      placeholder={options[0].target.kind === 'new' ? 'Choose an agent' : `Choose a ${label.toLowerCase()}`}
+      placeholder={placeholder}
       options={options.map(({ value, label }) => ({ value, label }))}
       disabled={read(sending)}
       onChange={selectAgent}
@@ -574,7 +600,7 @@ function DestinationPicker({ header }: { header: boolean }) {
   )
 }
 
-function ChatTitle() {
+function ChatTitle({ tr }: { tr: Translate }) {
   const choice = chosenAgent()
   if (read(agents).length !== 1 || !choice?.chatTitle) return null
   const expanded = read(expandedChat) === choice.value
@@ -584,7 +610,7 @@ function ChatTitle() {
         icon={expanded ? 'collapse' : 'info'}
         variant="ghost"
         size="xs"
-        label={expanded ? 'Collapse chat title' : 'Show full chat title'}
+        label={expanded ? tr('destinations.collapseChatTitle') : tr('destinations.expandChatTitle')}
         tooltip={choice.chatTitle}
         onPress={() => set(expandedChat, expanded ? null : choice.value)}
       />
@@ -593,18 +619,24 @@ function ChatTitle() {
   )
 }
 
-function PreparedChatSnippet() {
+function PreparedChatSnippet({ tr }: { tr: Translate }) {
   const snippet = read(preparedSnippet)
   if (!snippet) {
     return null
   }
   return (
-    <Callout tone="accent" icon="copy" title="Ready for Orca chat">
+    <Callout tone="accent" icon="copy" title={tr('preparedSnippet.title')}>
       <Stack gap="xs">
         <CodeView code={snippet} wrap />
         <Row gap="xs">
-          <Button size="xs" variant="ghost" icon="close" onPress={() => set(preparedSnippet, null)}>
-            Dismiss
+          <Button
+            size="xs"
+            variant="ghost"
+            icon="close"
+            tooltip={tr('preparedSnippet.dismissTooltip')}
+            onPress={() => set(preparedSnippet, null)}
+          >
+            {tr('preparedSnippet.dismiss')}
           </Button>
         </Row>
       </Stack>
@@ -612,7 +644,7 @@ function PreparedChatSnippet() {
   )
 }
 
-function PreflightBanners({ snap }: { snap: WorkspaceSnapshot }) {
+function PreflightBanners({ snap, tr }: { snap: WorkspaceSnapshot; tr: Translate }) {
   const preflight = snap.preflight
   if (!preflight) {
     return null
@@ -620,22 +652,34 @@ function PreflightBanners({ snap }: { snap: WorkspaceSnapshot }) {
   if (preflight.superpowers) {
     const canTurnOff = !snap.sessionLocked
     return (
-      <Callout tone="warning" icon="warning" title="Superpowers is active for this agent">
+      <Callout tone="warning" icon="warning" title={tr('preflight.superpowersTitle')}>
         <Stack gap="xs">
           <Text size="xs">
             {canTurnOff
-              ? `Detected in ${preflight.superpowers.source}. Disable Superpowers before running OpenSpec Pilot procedures, or turn off OpenSpec for this workspace.`
-              : `Detected in ${preflight.superpowers.source}. This workspace session is locked to OpenSpec; disable Superpowers and re-check to continue.`}
+              ? tr('preflight.superpowersCanTurnOff', { source: preflight.superpowers.source })
+              : tr('preflight.superpowersLocked', { source: preflight.superpowers.source })}
           </Text>
           <CodeView code={preflight.superpowers.remediation} language="sh" wrap />
           <Row gap="xs" wrap>
             {canTurnOff ? (
-              <Button size="sm" variant="outline" disabled={read(sending)} onPress={() => toggleWorkflow(false)}>
-                Turn off OpenSpec
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={read(sending)}
+                tooltip={tr('preflight.turnOffOpenspecTooltip')}
+                onPress={() => toggleWorkflow(false)}
+              >
+                {tr('preflight.turnOffOpenspec')}
               </Button>
             ) : null}
-            <Button size="sm" variant="ghost" icon="refresh" onPress={refresh}>
-              Re-check
+            <Button
+              size="sm"
+              variant="ghost"
+              icon="refresh"
+              tooltip={tr('preflight.recheckTooltip')}
+              onPress={refresh}
+            >
+              {tr('preflight.recheck')}
             </Button>
           </Row>
         </Stack>
@@ -644,20 +688,16 @@ function PreflightBanners({ snap }: { snap: WorkspaceSnapshot }) {
   }
   if (!preflight.openspecCli) {
     return (
-      <Callout tone="warning" icon="info" title="OpenSpec CLI not found on PATH">
-        <Text size="xs">
-          Artifact status uses built-in file inspection. Install @fission-ai/openspec for strict validation and CLI status.
-        </Text>
+      <Callout tone="warning" icon="info" title={tr('preflight.cliMissingTitle')}>
+        <Text size="xs">{tr('preflight.cliMissingBody')}</Text>
       </Callout>
     )
   }
   if (preflight.profileHint) {
     return (
-      <Callout tone="accent" icon="info" title="Extended OpenSpec workflows available">
+      <Callout tone="accent" icon="info" title={tr('preflight.extendedProfileTitle')}>
         <Stack gap="xs">
-          <Text size="xs">
-            Core profile is active. Enable the extended workflow profile to unlock step-by-step continue, update, and verify skills:
-          </Text>
+          <Text size="xs">{tr('preflight.extendedProfileBody')}</Text>
           <CodeView code={preflight.profileHint} language="sh" wrap />
         </Stack>
       </Callout>
@@ -666,15 +706,16 @@ function PreflightBanners({ snap }: { snap: WorkspaceSnapshot }) {
   return null
 }
 
-function StepStepper({ current, completed }: { current: PilotStep; completed: boolean }) {
+function StepStepper({ current, completed, tr }: { current: PilotStep; completed: boolean; tr: Translate }) {
   const activeIndex = PILOT_STEPS.find((entry) => entry.step === current)?.index ?? 1
   return (
     <Box direction="row" align="start" gap="xs">
       {PILOT_STEPS.map((entry) => {
+        const label = tr(`steps.${entry.step}`)
         const done = completed || entry.index < activeIndex
         const here = !completed && entry.index === activeIndex
         // Row centers each wrapped line. Keep the check mark attached to the last word.
-        const caption = `${entry.index}. ${entry.label}${done ? '\u00a0✓' : ''}`
+        const caption = `${entry.index}. ${label}${done ? '\u00a0✓' : ''}`
         return (
           <Box key={entry.step} width={0} minWidth={entry.minWidth} grow gap="xs">
             <Box
@@ -685,9 +726,9 @@ function StepStepper({ current, completed }: { current: PilotStep; completed: bo
               radius="full"
             >
               {here ? (
-                <Text tone="success" size="xs" weight="semibold">Now</Text>
+                <Text tone="success" size="xs" weight="semibold">{tr('steps.now')}</Text>
               ) : (
-                <Progress label={`${entry.label} completion`} labelHidden value={done ? 100 : 0} />
+                <Progress label={tr('steps.completion', { label })} labelHidden value={done ? 100 : 0} />
               )}
             </Box>
             <Row justify="center" gap="xs" wrap>
@@ -714,10 +755,13 @@ function ProcedureDeck(props: {
   change: string | null
   procedures: ProcedureAction[]
   blocker: string | null
+  superpowersBlocked: boolean
+  tr: Translate
 }) {
   if (props.procedures.length === 0) {
     return null
   }
+  const { tr } = props
   const selected = read(intent)
   const heldReason = props.procedures.find((action) => action.primary && action.disabledReason)?.disabledReason ?? null
   return (
@@ -732,7 +776,7 @@ function ProcedureDeck(props: {
               icon={PROCEDURE_ICON[action.id]}
               variant={(selected ? selected.kind === 'procedure' && selected.procedure === action.id : action.primary) ? 'solid' : 'outline'}
               disabled={reason !== null}
-              tooltip={reason ?? `Preview ${action.previewCommand}`}
+              tooltip={reason ?? action.tooltip ?? tr(`procedure.defaultTooltip.${action.id}`)}
               onPress={() => prepare({ kind: 'procedure', change: props.change, procedure: action.id })}
             >
               {action.label}
@@ -740,7 +784,7 @@ function ProcedureDeck(props: {
           )
         })}
       </Row>
-      {heldReason && heldReason !== SUPERPOWERS_BLOCK_REASON ? (
+      {heldReason && !props.superpowersBlocked ? (
         <Text muted size="xs">{heldReason}</Text>
       ) : null}
     </Stack>
@@ -753,12 +797,12 @@ function formatPrRef(pr: PullRequest): string {
   return `${shortRepo}${sep}${pr.number}`
 }
 
-function PullRequestsBlock({ task, pending }: { task: ActiveTaskView; pending: boolean }) {
+function PullRequestsBlock({ task, pending, tr }: { task: ActiveTaskView; pending: boolean; tr: Translate }) {
   if (task.pullRequestsUnknown && pending) {
-    return <Text muted size="xs">Checking branch pull / merge requests…</Text>
+    return <Text muted size="xs">{tr('pullRequests.checking')}</Text>
   }
   if (task.pullRequestsUnknown) {
-    return <Text muted size="xs">Pull / merge requests could not be checked; Refresh to retry.</Text>
+    return <Text muted size="xs">{tr('pullRequests.unknown')}</Text>
   }
   if (!task.pullRequests || task.pullRequests.length === 0) {
     return null
@@ -766,44 +810,46 @@ function PullRequestsBlock({ task, pending }: { task: ActiveTaskView; pending: b
   const open = task.pullRequests.filter((pr) => pr.state === 'open')
   const finished = (['merged', 'closed'] as const).flatMap((state) => {
     const count = task.pullRequests?.filter((pr) => pr.state === state).length ?? 0
-    return count > 0 ? [`${count} ${state}`] : []
+    return count > 0
+      ? [tr(state === 'merged' ? 'pullRequests.mergedCount' : 'pullRequests.closedCount', { count })]
+      : []
   })
   return (
     <Stack gap="xs">
       {open.map((pr) => (
         <Row key={pr.url} gap="xs" align="center">
-          <Badge tone={PR_TONE.open}>{pr.draft ? 'draft' : 'open'}</Badge>
+          <Badge tone={PR_TONE.open}>{tr(pr.draft ? 'pullRequests.draft' : 'pullRequests.open')}</Badge>
           <Link href={pr.url}>{formatPrRef(pr)}</Link>
           <Text muted size="xs" truncate>
             {pr.title}
           </Text>
         </Row>
       ))}
-      {finished.length > 0 ? <Text muted size="xs">{`Pull / merge requests: ${finished.join(', ')}`}</Text> : null}
+      {finished.length > 0 ? <Text muted size="xs">{tr('pullRequests.summary', { parts: finished.join(', ') })}</Text> : null}
     </Stack>
   )
 }
 
-function Composer({ snap, action }: { snap: WorkspaceSnapshot; action: MessageIntent }) {
+function Composer({ snap, action, locale, tr }: { snap: WorkspaceSnapshot; action: MessageIntent; locale: Locale; tr: Translate }) {
   const destination = chosenAgent()
   const target = destination?.target
   const free = action.kind === 'free'
   const pending = read(sending)
-  const built = instructionFor(snap, action, target?.agent ?? null)
-  const preview = 'refused' in built ? built : composeMessage(built.text, read(note), target?.kind === 'terminal')
-  const problem = destinationBlocker() ?? (free ? null : procedureBlocker(snap))
-  const label = target?.kind === 'new' ? `Start chat with ${agentKindLabel(target.agent)}`
-    : target?.kind === 'terminal' ? 'Send to terminal' : 'Send to chat'
-  const hint = target?.kind === 'new' ? 'This will be the first message in a new chat.'
-    : destination?.state === 'working' && target?.kind === 'chat' ? 'Orca will queue this message.'
+  const built = instructionFor(snap, action, target?.agent ?? null, locale)
+  const preview = 'refused' in built ? built : composeMessage(built.text, read(note), target?.kind === 'terminal', locale)
+  const problem = destinationBlocker(tr) ?? (free ? null : procedureBlocker(snap, tr))
+  const label = target?.kind === 'new' ? tr('composer.startChatWith', { agentName: agentKindLabel(target.agent, tr) })
+    : target?.kind === 'terminal' ? tr('composer.sendToTerminal') : tr('composer.sendToChat')
+  const hint = target?.kind === 'new' ? tr('composer.firstMessageHint')
+    : destination?.state === 'working' && target?.kind === 'chat' ? tr('composer.queuedHint')
     : undefined
   return (
     <Stack gap="xs">
       {action.kind === 'task' ? <Text size="sm" weight="semibold">{action.task}</Text> : null}
       <Textarea
-        label={free ? 'Message' : 'Additional instructions'}
+        label={tr(free ? 'composer.freeMessageLabel' : 'composer.guidedNoteLabel')}
         labelHidden
-        placeholder={free ? 'Write or dictate a message…' : 'Add details by typing or dictating (optional)…'}
+        placeholder={tr(free ? 'composer.freePlaceholder' : 'composer.guidedPlaceholder')}
         value={read(note)}
         onChange={(value) => set(note, value)}
         onSubmit={(value) => submit(action, value)}
@@ -814,13 +860,13 @@ function Composer({ snap, action }: { snap: WorkspaceSnapshot; action: MessageIn
       {'refused' in preview ? (
         free && !read(note).trim() ? null : <Text tone="warning" size="xs">{preview.refused}</Text>
       ) : !free && !problem ? (
-        <Collapsible title="What the agent will receive">
+        <Collapsible title={tr('composer.previewTitle')}>
           <CodeView code={preview.text} wrap />
         </Collapsible>
       ) : null}
       <Row justify="between" gap="xs" align="center" wrap>
         <Button size="sm" variant="ghost" disabled={pending} onPress={clearDraft}>
-          {free ? 'Clear' : 'Cancel action'}
+          {tr(free ? 'composer.clearFree' : 'composer.cancelAction')}
         </Button>
         <Button
           size="sm"
@@ -829,54 +875,67 @@ function Composer({ snap, action }: { snap: WorkspaceSnapshot; action: MessageIn
           tooltip={problem ?? destination?.label ?? hint}
           onPress={() => submit(action, read(note))}
         >
-          {pending ? 'Sending…' : label}
+          {pending ? tr('composer.sending') : label}
         </Button>
       </Row>
       {hint && !problem ? (
         <Text size="xs" muted truncate>{hint}</Text>
       ) : null}
       {!free && !snap.sessionLocked ? (
-        <Text size="xs" muted>Sending this action locks the workspace to OpenSpec.</Text>
+        <Text size="xs" muted>{tr('composer.lockWarning')}</Text>
       ) : null}
     </Stack>
   )
 }
 
-function ActionCard({ snap, free = false }: { snap: WorkspaceSnapshot; free?: boolean }) {
+function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapshot; free?: boolean; locale: Locale; tr: Translate }) {
   const start = snap.emptyStart
   const task = snap.task
   const procedures = task?.procedures ?? start?.procedures ?? []
   const action = free ? { kind: 'free' } as const : read(intent)
-  const stage = PILOT_STEPS.find((entry) => entry.step === task?.step)?.label ?? 'Start'
-  const problem = destinationBlocker()
+  const step: PilotStep = task?.step ?? 'start'
+  const problem = destinationBlocker(tr)
   return (
     <Card>
       <Stack gap="sm">
         <Row align="center" justify="between" gap="xs" wrap>
-          <Heading level={3}>{free ? 'Free chat' : `${stage} actions`}</Heading>
-          <DestinationPicker header={false} />
+          <Heading level={3}>{free ? tr('composer.freeChatHeading') : tr(`stageHeading.${step}`)}</Heading>
+          <DestinationPicker header={false} tr={tr} />
         </Row>
-        <ChatTitle />
+        <ChatTitle tr={tr} />
         {problem && !read(sending) ? <Text tone="warning" size="xs">{problem}</Text> : null}
         {!free ? (
-          <ProcedureDeck change={task?.change ?? null} procedures={procedures} blocker={procedureBlocker(snap)} />
+          <ProcedureDeck
+            change={task?.change ?? null}
+            procedures={procedures}
+            blocker={procedureBlocker(snap, tr)}
+            superpowersBlocked={Boolean(snap.preflight?.superpowers)}
+            tr={tr}
+          />
         ) : null}
-        {action ? <Composer snap={snap} action={action} /> : null}
+        {action ? <Composer snap={snap} action={action} locale={locale} tr={tr} /> : null}
         {free ? (
-          <Button size="sm" variant="outline" icon="layers" disabled={read(sending)} onPress={() => toggleWorkflow(true)}>
-            Enable OpenSpec workflow
+          <Button
+            size="sm"
+            variant="outline"
+            icon="layers"
+            disabled={read(sending)}
+            tooltip={tr('composer.enableOpenspecTooltip')}
+            onPress={() => toggleWorkflow(true)}
+          >
+            {tr('composer.enableOpenspec')}
           </Button>
         ) : start ? (
           <Stack gap="xs">
-            {!start.hasOpenspecRoot ? <Text muted size="xs">OpenSpec is not initialized yet.</Text> : null}
+            {!start.hasOpenspecRoot ? <Text muted size="xs">{tr('composer.notInitialized')}</Text> : null}
             <Row gap="xs" align="center" wrap>
-              <Text muted size="xs">Suggested change</Text>
+              <Text muted size="xs">{tr('composer.suggestedChange')}</Text>
               <Code>{start.suggestedSlug}</Code>
             </Row>
             {!snap.sessionLocked && snap.availableChanges.length > 0 ? (
               <Select
-                label="Bind an existing active change"
-                placeholder="Pick an unclaimed active change from openspec/changes…"
+                label={tr('composer.bindExistingLabel')}
+                placeholder={tr('composer.bindExistingPlaceholder')}
                 value={read(selectedChange)}
                 options={snap.availableChanges.map((name) => ({ value: name, label: name }))}
                 disabled={read(sending)}
@@ -895,14 +954,16 @@ function PointsToReview(props: {
   checkpoints: Checkpoint[]
   chatBlocker: string | null
   procBlocker: string | null
+  tr: Translate
 }) {
   if (props.checkpoints.length === 0) {
     return null
   }
+  const { tr } = props
   return (
     <Card
-      title={`Points to review (${props.checkpoints.length})`}
-      description="Pre-code coherence across specifications, design decisions, and task packages."
+      title={tr('review.cardTitle', { count: props.checkpoints.length })}
+      description={tr('review.cardDescription')}
     >
       <Stack gap="xs">
         {props.checkpoints.map((checkpoint) => (
@@ -917,12 +978,12 @@ function PointsToReview(props: {
                       variant="outline"
                       icon="terminal"
                       disabled={props.chatBlocker !== null}
-                      tooltip={props.chatBlocker ?? 'Prepare pointer in agent chat without sending Enter'}
+                      tooltip={props.chatBlocker ?? tr('review.toChatCheckpointTooltip')}
                       onPress={() =>
                         targetChat(props.ref, checkpoint.targetFile!, checkpoint.targetItem ?? checkpoint.title)
                       }
                     >
-                      To chat ↗
+                      {tr('review.toChat')}
                     </Button>
                   ) : null}
                   {checkpoint.targetFile ? (
@@ -930,9 +991,10 @@ function PointsToReview(props: {
                       size="xs"
                       variant="ghost"
                       icon="edit"
+                      tooltip={tr('review.openInEditorTooltip')}
                       onPress={() => editFile(props.ref, checkpoint.targetFile!)}
                     >
-                      Open in editor
+                      {tr('review.openInEditor')}
                     </Button>
                   ) : null}
                   {checkpoint.fixAction === 'update' ? (
@@ -941,10 +1003,10 @@ function PointsToReview(props: {
                       variant="outline"
                       icon="refresh"
                       disabled={props.procBlocker !== null}
-                      tooltip={props.procBlocker ?? 'Reconcile artifacts via OpenSpec update'}
+                      tooltip={props.procBlocker ?? tr('review.reconcileTooltip')}
                       onPress={() => prepare({ kind: 'procedure', change: props.ref.change, procedure: 'update' })}
                     >
-                      Reconcile
+                      {tr('review.reconcile')}
                     </Button>
                   ) : null}
                 </Row>
@@ -957,22 +1019,22 @@ function PointsToReview(props: {
   )
 }
 
-function RequirementCard(props: { ref: ChangeRef; req: SpecRequirement; chatBlocker: string | null }) {
-  const { req } = props
+function RequirementCard(props: { ref: ChangeRef; req: SpecRequirement; chatBlocker: string | null; tr: Translate }) {
+  const { req, tr } = props
   return (
     <Card title={req.name} description={req.capability}>
       <Stack gap="xs">
         <Row gap="xs" wrap>
           <Badge tone={DELTA_TONE[req.delta]}>{req.delta}</Badge>
           {req.coveringTasks.length > 0 ? (
-            <Badge tone="success">{`Covered by ${req.coveringTasks.join(', ')}`}</Badge>
+            <Badge tone="success">{tr('specsTab.coveredBy', { tasks: req.coveringTasks.join(', ') })}</Badge>
           ) : (
-            <Badge tone="warning">No task yet</Badge>
+            <Badge tone="warning">{tr('specsTab.noTaskYet')}</Badge>
           )}
         </Row>
         {req.summary ? <Text size="xs">{req.summary}</Text> : null}
         {req.scenarios.length > 0 ? (
-          <Collapsible title={`Scenarios (${req.scenarios.length})`} defaultOpen={false}>
+          <Collapsible title={tr('specsTab.scenariosTitle', { count: req.scenarios.length })} defaultOpen={false}>
             <Stack gap="xs">
               {req.scenarios.map((scenario) => (
                 <Stack key={scenario.name} gap="none">
@@ -991,13 +1053,19 @@ function RequirementCard(props: { ref: ChangeRef; req: SpecRequirement; chatBloc
             variant="outline"
             icon="terminal"
             disabled={props.chatBlocker !== null}
-            tooltip={props.chatBlocker ?? 'Prepare requirement pointer in agent chat'}
+            tooltip={props.chatBlocker ?? tr('specsTab.toChatRequirementTooltip')}
             onPress={() => targetChat(props.ref, req.file, `Requirement: ${req.name}`)}
           >
-            To chat ↗
+            {tr('review.toChat')}
           </Button>
-          <Button size="xs" variant="ghost" icon="edit" onPress={() => editFile(props.ref, req.file)}>
-            Open in editor
+          <Button
+            size="xs"
+            variant="ghost"
+            icon="edit"
+            tooltip={tr('review.openInEditorTooltip')}
+            onPress={() => editFile(props.ref, req.file)}
+          >
+            {tr('review.openInEditor')}
           </Button>
         </Row>
       </Stack>
@@ -1005,8 +1073,9 @@ function RequirementCard(props: { ref: ChangeRef; req: SpecRequirement; chatBloc
   )
 }
 
-function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: string | null }) {
+function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: string | null; tr: Translate }) {
   const { parsed } = props.task
+  const { tr } = props
   const hasProposal = Boolean(parsed.why) || parsed.declaredCapabilities.length > 0
   const hasDesign = parsed.decisions.length > 0 || parsed.openQuestions.length > 0
   const hasReqs = parsed.requirements.length > 0
@@ -1015,14 +1084,14 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: st
     return props.task.archived ? (
       <EmptyState
         icon="check"
-        title="Specifications delivered on branch"
-        description="This change has been archived and its specifications live in openspec/specs/."
+        title={tr('specsTab.archivedTitle')}
+        description={tr('specsTab.archivedDescription')}
       />
     ) : (
       <EmptyState
         icon="book"
-        title="No specifications yet"
-        description="Use the procedure controls above to build proposal, specs, and design."
+        title={tr('specsTab.emptyTitle')}
+        description={tr('specsTab.emptyDescription')}
       />
     )
   }
@@ -1030,12 +1099,12 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: st
   return (
     <Stack gap="sm">
       {hasProposal ? (
-        <Card title="Proposal">
+        <Card title={tr('specsTab.proposalTitle')}>
           <Stack gap="xs">
             {parsed.why ? <Text size="xs">{parsed.why}</Text> : null}
             {parsed.declaredCapabilities.length > 0 ? (
               <Row gap="xs" wrap>
-                <Text size="xs" muted>Capabilities:</Text>
+                <Text size="xs" muted>{tr('specsTab.capabilitiesLabel')}</Text>
                 {parsed.declaredCapabilities.map((cap) => (
                   <Badge key={cap} tone="accent">{cap}</Badge>
                 ))}
@@ -1047,13 +1116,19 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: st
                 variant="outline"
                 icon="terminal"
                 disabled={props.chatBlocker !== null}
-                tooltip={props.chatBlocker ?? 'Prepare proposal.md pointer in agent chat'}
+                tooltip={props.chatBlocker ?? tr('specsTab.toChatProposalTooltip')}
                 onPress={() => targetChat(props.ref, 'proposal.md', 'Proposal')}
               >
-                To chat ↗
+                {tr('review.toChat')}
               </Button>
-              <Button size="xs" variant="ghost" icon="edit" onPress={() => editFile(props.ref, 'proposal.md')}>
-                Open in editor
+              <Button
+                size="xs"
+                variant="ghost"
+                icon="edit"
+                tooltip={tr('review.openInEditorTooltip')}
+                onPress={() => editFile(props.ref, 'proposal.md')}
+              >
+                {tr('review.openInEditor')}
               </Button>
             </Row>
           </Stack>
@@ -1067,17 +1142,18 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: st
               ref={props.ref}
               req={req}
               chatBlocker={props.chatBlocker}
+              tr={tr}
             />
           ))
         : null}
 
       {hasDesign ? (
-        <Card title="Design decisions & questions">
+        <Card title={tr('specsTab.designTitle')}>
           <Stack gap="sm">
             {parsed.openQuestions.map((question, index) => (
               <Stack key={`q-${index}`} gap="xs">
                 <Row gap="xs" align="center" wrap>
-                  <Badge tone="warning">Open question</Badge>
+                  <Badge tone="warning">{tr('specsTab.openQuestionBadge')}</Badge>
                   <Text size="xs">{question.text}</Text>
                 </Row>
                 <Row gap="xs">
@@ -1086,10 +1162,10 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: st
                     variant="outline"
                     icon="terminal"
                     disabled={props.chatBlocker !== null}
-                    tooltip={props.chatBlocker ?? 'Discuss this open question in agent chat'}
+                    tooltip={props.chatBlocker ?? tr('specsTab.toChatQuestionTooltip')}
                     onPress={() => targetChat(props.ref, question.source, question.text)}
                   >
-                    To chat ↗
+                    {tr('review.toChat')}
                   </Button>
                 </Row>
               </Stack>
@@ -1103,17 +1179,23 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: st
                     variant="ghost"
                     icon="terminal"
                     disabled={props.chatBlocker !== null}
-                    tooltip={props.chatBlocker ?? 'Prepare design decision pointer in agent chat'}
+                    tooltip={props.chatBlocker ?? tr('specsTab.toChatDecisionTooltip')}
                     onPress={() => targetChat(props.ref, 'design.md', decision)}
                   >
-                    To chat ↗
+                    {tr('review.toChat')}
                   </Button>
                 </Row>
               </Stack>
             ))}
             <Row gap="xs">
-              <Button size="xs" variant="ghost" icon="edit" onPress={() => editFile(props.ref, 'design.md')}>
-                Open in editor
+              <Button
+                size="xs"
+                variant="ghost"
+                icon="edit"
+                tooltip={tr('review.openInEditorTooltip')}
+                onPress={() => editFile(props.ref, 'design.md')}
+              >
+                {tr('review.openInEditor')}
               </Button>
             </Row>
           </Stack>
@@ -1138,12 +1220,12 @@ export function splitLabel(text: string): { label: string; rest: string } {
   return { label: `${text.slice(0, at)}…`, rest: `…${text.slice(at).trimStart()}` }
 }
 
-function ChildWorkersCard({ workers }: { workers: ChildWorkerStatus[] }) {
+function ChildWorkersCard({ workers, tr }: { workers: ChildWorkerStatus[]; tr: Translate }) {
   if (workers.length === 0) {
     return null
   }
   return (
-    <Card title={`Parallel Orca workers (${workers.length})`}>
+    <Card title={tr('tasksTab.childWorkersTitle', { count: workers.length })}>
       <Stack gap="xs">
         {workers.map((worker) => (
           <Row key={worker.id} justify="between" align="center" gap="xs" wrap>
@@ -1151,7 +1233,7 @@ function ChildWorkersCard({ workers }: { workers: ChildWorkerStatus[] }) {
               <Text size="xs" weight="medium">{worker.name}</Text>
               {worker.branch ? <Code>{worker.branch}</Code> : null}
             </Row>
-            <Badge tone={WORKER_STATE_TONE[worker.state]}>{worker.state}</Badge>
+            <Badge tone={WORKER_STATE_TONE[worker.state]}>{tr(`workerState.${worker.state}`)}</Badge>
           </Row>
         ))}
       </Stack>
@@ -1165,25 +1247,26 @@ function PackageBlock(props: {
   runnable: boolean
   procBlocker: string | null
   chatBlocker: string | null
+  tr: Translate
 }) {
-  const { pkg } = props
+  const { pkg, tr } = props
   const done = pkg.tasks.filter((item) => item.done).length
-  const title = pkg.title || 'Tasks'
+  const title = pkg.title || tr('tasksTab.defaultPackageTitle')
   return (
     <Collapsible
       title={title}
-      description={`${done} of ${pkg.tasks.length} done`}
+      description={tr('tasksTab.packageProgress', { done, total: pkg.tasks.length })}
       defaultOpen={done < pkg.tasks.length}
     >
       <Stack gap="xs">
         {pkg.covers.length > 0 ? (
-          <Text size="xs" muted>{`Covers: ${pkg.covers.join(', ')}`}</Text>
+          <Text size="xs" muted>{tr('tasksTab.covers', { items: pkg.covers.join(', ') })}</Text>
         ) : null}
         {pkg.files.length > 0 ? (
-          <Text size="xs" muted>{`Files: ${pkg.files.join(', ')}`}</Text>
+          <Text size="xs" muted>{tr('tasksTab.files', { items: pkg.files.join(', ') })}</Text>
         ) : null}
         {pkg.dependsOn.length > 0 ? (
-          <Text size="xs" muted>{`Depends on: ${pkg.dependsOn.join(', ')}`}</Text>
+          <Text size="xs" muted>{tr('tasksTab.dependsOn', { items: pkg.dependsOn.join(', ') })}</Text>
         ) : null}
         {pkg.tasks.map((item, idx) => {
           const { label, rest } = splitLabel(item.text)
@@ -1204,8 +1287,8 @@ function PackageBlock(props: {
                     icon="play"
                     size="sm"
                     variant="ghost"
-                    label={`Run task ${shortId}`}
-                    tooltip={props.procBlocker ?? 'Prepare this task in the actions panel'}
+                    label={tr('tasksTab.runTaskLabel', { id: shortId })}
+                    tooltip={props.procBlocker ?? tr('tasksTab.runTaskTooltip')}
                     disabled={props.procBlocker !== null}
                     onPress={() => prepare({ kind: 'task', change: props.ref.change, task: item.text })}
                   />
@@ -1214,8 +1297,8 @@ function PackageBlock(props: {
                   icon="terminal"
                   size="sm"
                   variant="ghost"
-                  label={`Target task ${shortId} in chat`}
-                  tooltip={props.chatBlocker ?? 'Prepare task pointer in agent chat'}
+                  label={tr('tasksTab.targetTaskLabel', { id: shortId })}
+                  tooltip={props.chatBlocker ?? tr('tasksTab.targetTaskTooltip')}
                   disabled={props.chatBlocker !== null}
                   onPress={() => targetChat(props.ref, 'tasks.md', item.id ? `task ${item.id}` : shortId)}
                 />
@@ -1233,26 +1316,34 @@ function TasksTab(props: {
   task: ActiveTaskView
   procBlocker: string | null
   chatBlocker: string | null
+  tr: Translate
 }) {
+  const { tr } = props
   const packages = props.task.parsed.packages
   return (
     <Stack gap="sm">
-      <ChildWorkersCard workers={props.task.childWorkers} />
+      <ChildWorkersCard workers={props.task.childWorkers} tr={tr} />
       {packages.length === 0 ? (
         props.task.archived ? (
           <EmptyState
             icon="check"
-            title="All tasks completed"
-            description="This workspace task was archived on the branch."
+            title={tr('tasksTab.archivedTitle')}
+            description={tr('tasksTab.archivedDescription')}
           />
         ) : (
-          <EmptyState icon="info" title="No tasks" description="tasks.md holds no checkbox list yet." />
+          <EmptyState icon="info" title={tr('tasksTab.emptyTitle')} description={tr('tasksTab.emptyDescription')} />
         )
       ) : (
         <Stack gap="sm">
           <Row justify="end">
-            <Button size="xs" variant="outline" icon="edit" onPress={() => editFile(props.ref, 'tasks.md')}>
-              Open in editor
+            <Button
+              size="xs"
+              variant="outline"
+              icon="edit"
+              tooltip={tr('review.openInEditorTooltip')}
+              onPress={() => editFile(props.ref, 'tasks.md')}
+            >
+              {tr('review.openInEditor')}
             </Button>
           </Row>
           {packages.map((pkg) => (
@@ -1263,6 +1354,7 @@ function TasksTab(props: {
               runnable={!props.task.archived}
               procBlocker={props.procBlocker}
               chatBlocker={props.chatBlocker}
+              tr={tr}
             />
           ))}
         </Stack>
@@ -1277,29 +1369,30 @@ const spendRows = (spends: Spend[], label: (key: string) => string): TableRow[] 
     cells: { name: label(spend.key), runs: spend.runs, cost: formatMoney(spend.costUsd) }
   }))
 
-const spendColumns = (nameLabel: string) =>
+const spendColumns = (nameLabel: string, tr: Translate) =>
   [
     { key: 'name', label: nameLabel },
-    { key: 'runs', label: 'Runs', align: 'end' },
-    { key: 'cost', label: 'Cost', align: 'end' }
+    { key: 'runs', label: tr('spend.col.runs'), align: 'end' },
+    { key: 'cost', label: tr('spend.col.cost'), align: 'end' }
   ] as const
 
-const TASK_COLUMNS = [
-  { key: 'task', label: 'Task' },
-  { key: 'runs', label: 'Runs', align: 'end' },
-  { key: 'cost', label: 'Cost', align: 'end' },
-  { key: 'cacheRead', label: 'Cache read', align: 'end', hideBelow: 'md' },
-  { key: 'output', label: 'Output', align: 'end', hideBelow: 'md' },
-  { key: 'minutes', label: 'Minutes', align: 'end', hideBelow: 'sm' },
-  { key: 'failedChecks', label: 'Failed checks', align: 'end', hideBelow: 'sm' },
-  { key: 'escalated', label: 'Escalated', align: 'end', hideBelow: 'sm' }
-] as const
+const taskColumns = (tr: Translate) =>
+  [
+    { key: 'task', label: tr('spend.col.task') },
+    { key: 'runs', label: tr('spend.col.runs'), align: 'end' },
+    { key: 'cost', label: tr('spend.col.cost'), align: 'end' },
+    { key: 'cacheRead', label: tr('spend.col.cacheRead'), align: 'end', hideBelow: 'md' },
+    { key: 'output', label: tr('spend.col.output'), align: 'end', hideBelow: 'md' },
+    { key: 'minutes', label: tr('spend.col.minutes'), align: 'end', hideBelow: 'sm' },
+    { key: 'failedChecks', label: tr('spend.col.failedChecks'), align: 'end', hideBelow: 'sm' },
+    { key: 'escalated', label: tr('spend.col.escalated'), align: 'end', hideBelow: 'sm' }
+  ] as const
 
-const taskRows = (spends: Spend[]): TableRow[] =>
+const taskRows = (spends: Spend[], locale: Locale): TableRow[] =>
   spends.map((spend) => ({
     key: spend.key,
     cells: {
-      task: spend.key,
+      task: formatSpendKey(spend.key, locale),
       runs: spend.runs,
       cost: formatMoney(spend.costUsd),
       cacheRead: formatTokens(spend.cacheReadTokens),
@@ -1310,103 +1403,127 @@ const taskRows = (spends: Spend[]): TableRow[] =>
     }
   }))
 
-const MODEL_COLUMNS = spendColumns('Model')
-const AGENT_COLUMNS = spendColumns('Agent')
+const totalText = (total: Spend, tr: Translate): string =>
+  tr('spend.totalCostInRuns', { cost: formatMoney(total.costUsd), count: total.runs })
 
-const totalText = (total: Spend): string => `${formatMoney(total.costUsd)} in ${total.runs} runs`
-
-function ChangeRuns() {
+function ChangeRuns({ locale, tr }: { locale: Locale; tr: Translate }) {
   const detail = read(spendDetail)
   if (detail === null) {
-    return <Spinner label="Reading agent runs" />
+    return <Spinner label={tr('spend.readingRuns')} />
   }
+  const modelCols = spendColumns(tr('spend.col.model'), tr)
+  const agentCols = spendColumns(tr('spend.col.agent'), tr)
   return (
     <Stack gap="md">
-      <Text>{`Agent runs: ${totalText(detail.total)}`}</Text>
-      <Table label="Agent runs by task" columns={TASK_COLUMNS} rows={taskRows(detail.byTask)} />
-      <Table label="Agent runs by model" columns={MODEL_COLUMNS} rows={spendRows(detail.byModel, modelLabel)} />
-      <Table label="Agent runs by agent type" columns={AGENT_COLUMNS} rows={spendRows(detail.byAgent, (key) => key)} />
+      <Text>{tr('spend.runsSummary', { total: totalText(detail.total, tr) })}</Text>
+      <Table label={tr('spend.byTaskTable')} columns={taskColumns(tr)} rows={taskRows(detail.byTask, locale)} />
+      <Table
+        label={tr('spend.byModelTable')}
+        columns={modelCols}
+        rows={spendRows(detail.byModel, (key) => formatModelKey(key, locale))}
+      />
+      <Table
+        label={tr('spend.byAgentTable')}
+        columns={agentCols}
+        rows={spendRows(detail.byAgent, (key) => formatSpendKey(key, locale))}
+      />
     </Stack>
   )
 }
 
-const HISTORY_COLUMNS = [
-  { key: 'month', label: 'Month' },
-  { key: 'runs', label: 'Runs', align: 'end' },
-  { key: 'cost', label: 'Cost', align: 'end' },
-  { key: 'cumulative', label: 'Cumulative', align: 'end' },
-  { key: 'models', label: 'Top models', hideBelow: 'md' }
-] as const
+const historyColumns = (tr: Translate) =>
+  [
+    { key: 'month', label: tr('spend.col.month') },
+    { key: 'runs', label: tr('spend.col.runs'), align: 'end' },
+    { key: 'cost', label: tr('spend.col.cost'), align: 'end' },
+    { key: 'cumulative', label: tr('spend.col.cumulative'), align: 'end' },
+    { key: 'models', label: tr('spend.col.topModels'), hideBelow: 'md' }
+  ] as const
 
-function monthRows(history: SpendHistory): TableRow[] {
+function monthRows(history: SpendHistory, locale: Locale): TableRow[] {
   let running = 0
   return history.months.map((month) => {
     running += month.total.costUsd
     return {
       key: month.month,
       cells: {
-        month: month.month,
+        month: formatSpendKey(month.month, locale),
         runs: month.total.runs,
         cost: formatMoney(month.total.costUsd),
         cumulative: formatMoney(running),
         models: month.byModel
           .slice(0, MODELS_ON_CARD)
-          .map((model) => `${modelLabel(model.key)} ${formatMoney(model.costUsd)}`)
+          .map((model) => `${formatModelKey(model.key, locale)} ${formatMoney(model.costUsd)}`)
           .join(', ')
       }
     }
   })
 }
 
-function SpendHistoryBlock() {
+function SpendHistoryBlock({ locale, tr }: { locale: Locale; tr: Translate }) {
   const history = read(spendHistoryData)
   if (history === null) {
-    return <Spinner label="Adding up agent runs" />
+    return <Spinner label={tr('spend.addingUp')} />
   }
   if (history.total.runs === 0) {
-    return <Text muted size="xs">No agent runs found.</Text>
+    return <Text muted size="xs">{tr('spend.noRunsFound')}</Text>
   }
+  const modelCols = spendColumns(tr('spend.col.model'), tr)
   return (
     <Stack gap="sm">
-      <Text>{`Agent spend, all changes: ${totalText(history.total)}`}</Text>
-      <Table label="Spend by model" columns={MODEL_COLUMNS} rows={spendRows(history.byModel, modelLabel)} />
-      <Table label="Spend by month" columns={HISTORY_COLUMNS} rows={monthRows(history)} />
+      <Text>{tr('spend.allChangesSummary', { total: totalText(history.total, tr) })}</Text>
+      <Table
+        label={tr('spend.spendByModelTable')}
+        columns={modelCols}
+        rows={spendRows(history.byModel, (key) => formatModelKey(key, locale))}
+      />
+      <Table label={tr('spend.spendByMonthTable')} columns={historyColumns(tr)} rows={monthRows(history, locale)} />
     </Stack>
   )
 }
 
-function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: ActiveTaskView }) {
+function ActiveTaskCockpit({
+  snap,
+  task,
+  locale,
+  tr
+}: {
+  snap: WorkspaceSnapshot
+  task: ActiveTaskView
+  locale: Locale
+  tr: Translate
+}) {
   const workspaceId = snap.workspaceId!
   const ref: ChangeRef = { workspaceId, change: task.change }
   function inspectorBlocker(procedure: 'apply' | 'update'): string | null {
-    const instruction = procedureInstruction(snap, procedure)
-    return 'refused' in instruction ? instruction.refused : procedureBlocker(snap)
+    const instruction = procedureInstruction(snap, procedure, locale)
+    return 'refused' in instruction ? instruction.refused : procedureBlocker(snap, tr)
   }
-  const chatBlocker = destinationBlocker()
+  const chatBlocker = destinationBlocker(tr)
   const progress = task.tasks.total > 0 ? Math.round((task.tasks.done / task.tasks.total) * 100) : 0
   const showing = read(activeTab)
-  const tasksTabLabel = task.tasks.total > 0 ? `Tasks (${task.tasks.done}/${task.tasks.total})` : 'Tasks'
+  const tasksTabLabel = task.tasks.total > 0
+    ? tr('taskCard.tasksTabWithCount', { done: task.tasks.done, total: task.tasks.total })
+    : tr('taskCard.tasksTab')
 
   return (
     <Stack gap="md">
       {snap.sealedNotice ? (
-        <Callout tone="warning" icon="warning" title="Second change blocked in completed workspace">
+        <Callout tone="warning" icon="warning" title={tr('taskCard.sealedSecondChangeTitle')}>
           <Text size="xs">{snap.sealedNotice}</Text>
         </Callout>
       ) : null}
 
       {snap.workspaceSealed ? (
-        <Callout tone="success" icon="check" title={`Workspace task completed (${task.change})`}>
-          <Text size="xs">
-            This workspace has completed its OpenSpec specification lifecycle. Starting a second OpenSpec task here is disabled — create a new Orca workspace for new work.
-          </Text>
+        <Callout tone="success" icon="check" title={tr('taskCard.sealedCompletedTitle', { change: task.change })}>
+          <Text size="xs">{tr('taskCard.sealedCompletedBody')}</Text>
         </Callout>
       ) : null}
 
       <Card title={task.change}>
         <Stack gap="xs">
           <Row gap="xs" wrap>
-            {task.archived ? <Badge tone="success">Archived on branch</Badge> : null}
+            {task.archived ? <Badge tone="success">{tr('taskCard.archivedBadge')}</Badge> : null}
             {task.artifacts.map((artifact) => (
               <Badge key={artifact.id} tone={ARTIFACT_TONE[artifact.status]}>
                 {artifact.status === 'done'
@@ -1417,18 +1534,22 @@ function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: Acti
               </Badge>
             ))}
             {task.childWorkers.length > 0 ? (
-              <Badge tone="accent">{`Workers: ${task.childWorkers.length}`}</Badge>
+              <Badge tone="accent">{tr('taskCard.workersBadge', { count: task.childWorkers.length })}</Badge>
             ) : null}
             {task.tasks.total > 0 ? (
-              <Text muted size="xs">{`${task.tasks.done} of ${task.tasks.total} tasks`}</Text>
+              <Text muted size="xs">
+                {tr('taskCard.tasksProgress', { done: task.tasks.done, total: task.tasks.total, count: task.tasks.total })}
+              </Text>
             ) : !task.archived ? (
-              <Text muted size="xs">No tasks yet</Text>
+              <Text muted size="xs">{tr('taskCard.noTasksYet')}</Text>
             ) : null}
           </Row>
-          {task.tasks.total > 0 ? <Progress label={`${task.change} tasks`} labelHidden value={progress} /> : null}
-          {task.resume ? <Text size="sm">{`Next: ${task.resume}`}</Text> : null}
-          <PullRequestsBlock task={task} pending={snap.pullRequestsPending} />
-          {task.spend ? <Text muted size="xs">{spendLine(task.spend)}</Text> : null}
+          {task.tasks.total > 0 ? (
+            <Progress label={tr('taskCard.tasksProgressLabel', { change: task.change })} labelHidden value={progress} />
+          ) : null}
+          {task.resume ? <Text size="sm">{tr('taskCard.resumePrefix', { resume: task.resume })}</Text> : null}
+          <PullRequestsBlock task={task} pending={snap.pullRequestsPending} tr={tr} />
+          {task.spend ? <Text muted size="xs">{spendLine(task.spend, locale)}</Text> : null}
         </Stack>
       </Card>
 
@@ -1437,18 +1558,19 @@ function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: Acti
         checkpoints={task.checkpoints}
         chatBlocker={chatBlocker}
         procBlocker={inspectorBlocker('update')}
+        tr={tr}
       />
 
-      <Tabs label="Inspector" value={showing} onChange={switchTab}>
-        <Tab value="specs" label="Specs" icon="book">
-          <SpecsTab ref={ref} task={task} chatBlocker={chatBlocker} />
+      <Tabs label={tr('taskCard.inspectorLabel')} value={showing} onChange={switchTab}>
+        <Tab value="specs" label={tr('taskCard.specsTab')} icon="book">
+          <SpecsTab ref={ref} task={task} chatBlocker={chatBlocker} tr={tr} />
         </Tab>
         <Tab value="tasks" label={tasksTabLabel} icon="check">
-          <TasksTab ref={ref} task={task} procBlocker={inspectorBlocker('apply')} chatBlocker={chatBlocker} />
+          <TasksTab ref={ref} task={task} procBlocker={inspectorBlocker('apply')} chatBlocker={chatBlocker} tr={tr} />
         </Tab>
         {task.spend !== null ? (
-          <Tab value="runs" label="Agent runs" icon="bar-chart-3">
-            <ChangeRuns />
+          <Tab value="runs" label={tr('taskCard.runsTab')} icon="bar-chart-3">
+            <ChangeRuns locale={locale} tr={tr} />
           </Tab>
         ) : null}
       </Tabs>
@@ -1457,6 +1579,18 @@ function ActiveTaskCockpit({ snap, task }: { snap: WorkspaceSnapshot; task: Acti
 }
 
 export default function Panel() {
+  const locale = currentLocale()
+  const tr = createTranslator(locale)
+  if (lastLocale !== null && lastLocale !== locale) {
+    lastLocale = locale
+    queueMicrotask(() => {
+      if (currentLocale() === locale) {
+        void bootstrap(true)
+      }
+    })
+  } else {
+    lastLocale = locale
+  }
   const snap = read(snapshot)
   const enabled = isOpenspecEnabled(snap)
   const ticket = snap?.task?.ticket ?? snap?.emptyStart?.ticket ?? null
@@ -1465,7 +1599,7 @@ export default function Panel() {
 
   return (
     <Stack gap="md">
-      {snap?.workspaceId ? <DestinationPicker header /> : null}
+      {snap?.workspaceId ? <DestinationPicker header tr={tr} /> : null}
       <Row justify="between" align="center" gap="xs" wrap>
         <Stack gap="none">
           <Heading level={1}>{heading}</Heading>
@@ -1490,16 +1624,22 @@ export default function Panel() {
             )
           ) : null}
           {snap?.spendEnabled ? (
-            <Button size="sm" variant={shown ? 'solid' : 'outline'} icon="bar-chart-3" onPress={toggleSpend}>
-              Spend
+            <Button
+              size="sm"
+              variant={shown ? 'solid' : 'outline'}
+              icon="bar-chart-3"
+              tooltip={tr('header.spendTooltip')}
+              onPress={toggleSpend}
+            >
+              {tr('header.spendButton')}
             </Button>
           ) : null}
           <IconButton
             icon="refresh"
             size="sm"
             variant="ghost"
-            label="Refresh"
-            tooltip="Refresh workspace state"
+            label={tr('header.refreshLabel')}
+            tooltip={tr('header.refreshTooltip')}
             onPress={refresh}
           />
         </Row>
@@ -1512,28 +1652,28 @@ export default function Panel() {
         </Callout>
       ))}
       {read(notice) ? <Text muted size="xs">{read(notice)}</Text> : null}
-      <PreparedChatSnippet />
-      {snap?.spendEnabled && shown ? <SpendHistoryBlock /> : null}
+      <PreparedChatSnippet tr={tr} />
+      {snap?.spendEnabled && shown ? <SpendHistoryBlock locale={locale} tr={tr} /> : null}
 
       {!snap ? (
-        read(failure) ? null : <Spinner label="Reading OpenSpec workspace state" />
+        read(failure) ? null : <Spinner label={tr('header.loading')} />
       ) : !snap.workspaceId ? (
         snap.problems.length > 0 ? null : (
           <EmptyState
             icon="info"
-            title="No workspace focused"
-            description="Focus a local Orca workspace to use OpenSpec Pilot."
+            title={tr('header.noWorkspaceTitle')}
+            description={tr('header.noWorkspaceDescription')}
           />
         )
       ) : !enabled ? (
-        <ActionCard snap={snap} free />
+        <ActionCard snap={snap} free locale={locale} tr={tr} />
       ) : (
         <Stack gap="sm">
-          <StepStepper current={snap.task?.step ?? 'start'} completed={snap.workspaceSealed} />
-          {snap.preflight?.superpowers ? <PreflightBanners snap={snap} /> : null}
-          {!snap.workspaceSealed ? <ActionCard snap={snap} /> : null}
-          {!snap.preflight?.superpowers ? <PreflightBanners snap={snap} /> : null}
-          {snap.task ? <ActiveTaskCockpit snap={snap} task={snap.task} /> : null}
+          <StepStepper current={snap.task?.step ?? 'start'} completed={snap.workspaceSealed} tr={tr} />
+          {snap.preflight?.superpowers ? <PreflightBanners snap={snap} tr={tr} /> : null}
+          {!snap.workspaceSealed ? <ActionCard snap={snap} locale={locale} tr={tr} /> : null}
+          {!snap.preflight?.superpowers ? <PreflightBanners snap={snap} tr={tr} /> : null}
+          {snap.task ? <ActiveTaskCockpit snap={snap} task={snap.task} locale={locale} tr={tr} /> : null}
         </Stack>
       )}
     </Stack>

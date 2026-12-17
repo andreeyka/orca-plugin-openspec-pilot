@@ -1,5 +1,6 @@
 import { buildCommand } from './apply'
 import { DEFAULT_PROCEDURES, type BoardConfig } from './config'
+import { createTranslator, en, type Locale } from './i18n/index'
 import type { CliChangeStatus } from './openspec-cli'
 import type { PreflightReport } from './preflight'
 import type { Checkpoint, ParsedChange, TaskPackage } from './spec-parser'
@@ -43,8 +44,7 @@ const HEADING = /^#{1,6}\s+(.+?)\s*#*\s*$/
 const TASK = /^\s*[-*]\s+\[([ xX])\]\s+(.*)$/
 const WORKFLOW_FOLLOW_UP = /^workflow\s+follow-?up$/i
 
-export const SUPERPOWERS_BLOCK_REASON =
-  'Disable Superpowers before running OpenSpec Pilot procedures'
+export const SUPERPOWERS_BLOCK_REASON = en['blockers.superpowers']
 
 const ORCA_OPENSPEC_INIT_PROMPT =
   'Use the orca-openspec skill to prepare OpenSpec in this local integration worktree and stop before creating a change.'
@@ -178,6 +178,7 @@ export function procedureTemplateOf(
 function buildAction(input: {
   id: ProcedureId
   label: string
+  tooltip: string
   primary: boolean
   disabledReason?: string | null
   change: string
@@ -187,7 +188,9 @@ function buildAction(input: {
   config: BoardConfig
   preflight: PreflightReport | null
   agent: string | null
+  locale?: Locale
 }): ProcedureAction {
+  const tr = createTranslator(input.locale)
   const template = procedureTemplateOf(input.id, input.config, input.preflight?.hasOrcaOpenspec === true)
   const built = buildCommand(
     template,
@@ -197,13 +200,15 @@ function buildAction(input: {
       artifact: input.artifact ?? null,
       branch: input.branch ?? 'HEAD'
     },
-    input.agent
+    input.agent,
+    input.locale
   )
-  const superpowersBlocked = input.preflight?.superpowers ? SUPERPOWERS_BLOCK_REASON : null
+  const superpowersBlocked = input.preflight?.superpowers ? tr('blockers.superpowers') : null
   if ('refused' in built) {
     return {
       id: input.id,
       label: input.label,
+      tooltip: input.tooltip,
       primary: input.primary,
       disabledReason: superpowersBlocked ?? input.disabledReason ?? built.refused,
       previewCommand: template
@@ -212,6 +217,7 @@ function buildAction(input: {
   return {
     id: input.id,
     label: input.label,
+    tooltip: input.tooltip,
     primary: input.primary,
     disabledReason: superpowersBlocked ?? input.disabledReason ?? null,
     previewCommand: built.text
@@ -278,28 +284,31 @@ export function emptyStartProcedures(input: {
   config: BoardConfig
   preflight: PreflightReport | null
   agent: string | null
+  locale?: Locale
 }): ProcedureAction[] {
+  const tr = createTranslator(input.locale)
   const base = {
     change: input.suggestedSlug,
     ticket: input.ticket,
     branch: input.branch,
     config: input.config,
     preflight: input.preflight,
-    agent: input.agent
+    agent: input.agent,
+    locale: input.locale
   }
   if (!input.hasOpenspecRoot) {
     return [
-      buildAction({ ...base, id: 'init', label: 'Initialize OpenSpec', primary: true }),
-      buildAction({ ...base, id: 'explore', label: 'Explore decisions', primary: false })
+      buildAction({ ...base, id: 'init', label: tr('procedure.label.init'), tooltip: tr('procedure.tooltip.init'), primary: true }),
+      buildAction({ ...base, id: 'explore', label: tr('procedure.label.exploreStart'), tooltip: tr('procedure.tooltip.exploreStart'), primary: false })
     ]
   }
   const actions: ProcedureAction[] = [
-    buildAction({ ...base, id: 'explore', label: 'Explore decisions', primary: true })
+    buildAction({ ...base, id: 'explore', label: tr('procedure.label.exploreStart'), tooltip: tr('procedure.tooltip.exploreStart'), primary: true })
   ]
   if (skillAvailable(input.preflight, 'new')) {
-    actions.push(buildAction({ ...base, id: 'new', label: 'Start step by step', primary: false }))
+    actions.push(buildAction({ ...base, id: 'new', label: tr('procedure.label.newChange'), tooltip: tr('procedure.tooltip.newChange'), primary: false }))
   }
-  actions.push(buildAction({ ...base, id: 'propose', label: 'Draft full plan', primary: false }))
+  actions.push(buildAction({ ...base, id: 'propose', label: tr('procedure.label.draftFullPlan'), tooltip: tr('procedure.tooltip.draftFullPlan'), primary: false }))
   return actions
 }
 
@@ -317,10 +326,12 @@ export function activeTaskProcedures(input: {
   config: BoardConfig
   preflight: PreflightReport | null
   agent: string | null
+  locale?: Locale
 }): ProcedureAction[] {
   if (input.archived) {
     return []
   }
+  const tr = createTranslator(input.locale)
   const nextReady = input.status.artifacts.find((artifact) => artifact.status === 'ready')?.id ?? null
   const base = {
     change: input.change,
@@ -329,7 +340,8 @@ export function activeTaskProcedures(input: {
     branch: input.branch,
     config: input.config,
     preflight: input.preflight,
-    agent: input.agent
+    agent: input.agent,
+    locale: input.locale
   }
   const blocking = input.checkpoints.find((checkpoint) => checkpoint.blockingApply) ?? null
   const overlapCheckpoint = input.checkpoints.find((checkpoint) => checkpoint.id.startsWith('parallel-overlap')) ?? null
@@ -337,9 +349,9 @@ export function activeTaskProcedures(input: {
   const parallelBlocker =
     blocking?.title ??
     (overlapCheckpoint
-      ? 'Parallel task packages have overlapping Files scopes'
+      ? tr('blockers.parallelOverlap')
       : input.planDirty
-        ? 'Commit openspec/changes files before dispatching parallel workers'
+        ? tr('blockers.parallelPlanDirty')
         : null)
 
   switch (input.step) {
@@ -349,47 +361,55 @@ export function activeTaskProcedures(input: {
       if (canContinue) {
         const fastId: ProcedureId = skillAvailable(input.preflight, 'ff') ? 'ff' : 'propose'
         return [
-          buildAction({ ...base, id: 'continue', label: `Next artifact: ${nextReady}`, primary: true }),
-          buildAction({ ...base, id: 'explore', label: 'Clarify decisions', primary: false }),
-          buildAction({ ...base, id: fastId, label: 'Draft remaining plan', primary: false })
+          buildAction({
+            ...base,
+            id: 'continue',
+            label: tr('procedure.label.nextArtifact', { artifact: nextReady }),
+            tooltip: tr('procedure.tooltip.nextArtifact', { artifact: nextReady }),
+            primary: true
+          }),
+          buildAction({ ...base, id: 'explore', label: tr('procedure.label.exploreClarify'), tooltip: tr('procedure.tooltip.exploreClarify'), primary: false }),
+          buildAction({ ...base, id: fastId, label: tr('procedure.label.draftRemainingPlan'), tooltip: tr('procedure.tooltip.draftRemainingPlan'), primary: false })
         ]
       }
       return [
-        buildAction({ ...base, id: 'propose', label: 'Draft full plan', primary: true }),
-        buildAction({ ...base, id: 'explore', label: 'Clarify decisions', primary: false })
+        buildAction({ ...base, id: 'propose', label: tr('procedure.label.draftFullPlan'), tooltip: tr('procedure.tooltip.draftFullPlan'), primary: true }),
+        buildAction({ ...base, id: 'explore', label: tr('procedure.label.exploreClarify'), tooltip: tr('procedure.tooltip.exploreClarify'), primary: false })
       ]
     }
     case 'review-plan': {
       if (blocking) {
         return [
-          buildAction({ ...base, id: 'update', label: 'Fix plan issues', primary: true }),
+          buildAction({ ...base, id: 'update', label: tr('procedure.label.fixPlanIssues'), tooltip: tr('procedure.tooltip.fixPlanIssues'), primary: true }),
           buildAction({
             ...base,
             id: 'apply',
-            label: 'Start implementation',
+            label: tr('procedure.label.startImplementation'),
+            tooltip: tr('procedure.tooltip.startImplementation'),
             primary: false,
             disabledReason: blocking.title
           }),
-          buildAction({ ...base, id: 'explore', label: 'Clarify decisions', primary: false })
+          buildAction({ ...base, id: 'explore', label: tr('procedure.label.exploreClarify'), tooltip: tr('procedure.tooltip.exploreClarify'), primary: false })
         ]
       }
       const actions: ProcedureAction[] = [
-        buildAction({ ...base, id: 'apply', label: 'Start implementation', primary: true })
+        buildAction({ ...base, id: 'apply', label: tr('procedure.label.startImplementation'), tooltip: tr('procedure.tooltip.startImplementation'), primary: true })
       ]
       if (parallelCount >= 2) {
         actions.push(
           buildAction({
             ...base,
             id: 'parallel',
-            label: 'Dispatch parallel workers',
+            label: tr('procedure.label.dispatchParallel'),
+            tooltip: tr('procedure.tooltip.dispatchParallel'),
             primary: false,
             disabledReason: parallelBlocker
           })
         )
       }
       actions.push(
-        buildAction({ ...base, id: 'update', label: 'Check plan coherence', primary: false }),
-        buildAction({ ...base, id: 'explore', label: 'Clarify decisions', primary: false })
+        buildAction({ ...base, id: 'update', label: tr('procedure.label.checkPlanCoherence'), tooltip: tr('procedure.tooltip.checkPlanCoherence'), primary: false }),
+        buildAction({ ...base, id: 'explore', label: tr('procedure.label.exploreClarify'), tooltip: tr('procedure.tooltip.exploreClarify'), primary: false })
       )
       return actions
     }
@@ -398,7 +418,8 @@ export function activeTaskProcedures(input: {
         buildAction({
           ...base,
           id: 'apply',
-          label: 'Continue implementation',
+          label: tr('procedure.label.continueImplementation'),
+          tooltip: tr('procedure.tooltip.continueImplementation'),
           primary: true,
           disabledReason: blocking?.title ?? null
         })
@@ -408,13 +429,16 @@ export function activeTaskProcedures(input: {
           buildAction({
             ...base,
             id: 'parallel',
-            label: 'Dispatch parallel workers',
+            label: tr('procedure.label.dispatchParallel'),
+            tooltip: tr('procedure.tooltip.dispatchParallel'),
             primary: false,
             disabledReason: parallelBlocker
           })
         )
       }
-      actions.push(buildAction({ ...base, id: 'update', label: 'Reconcile plan', primary: false }))
+      actions.push(
+        buildAction({ ...base, id: 'update', label: tr('procedure.label.reconcilePlan'), tooltip: tr('procedure.tooltip.reconcilePlan'), primary: false })
+      )
       return actions
     }
     case 'verify-finish': {
@@ -422,14 +446,24 @@ export function activeTaskProcedures(input: {
       const hasOpenTasks = input.tasks.total === 0 || input.tasks.done < input.tasks.total
       if (skillAvailable(input.preflight, 'verify')) {
         actions.push(
-          buildAction({ ...base, id: 'verify', label: 'Verify against specs', primary: !hasOpenTasks }),
-          buildAction({ ...base, id: 'finish', label: 'Finish & archive', primary: hasOpenTasks })
+          buildAction({ ...base, id: 'verify', label: tr('procedure.label.verifyAgainstSpecs'), tooltip: tr('procedure.tooltip.verifyAgainstSpecs'), primary: !hasOpenTasks }),
+          buildAction({ ...base, id: 'finish', label: tr('procedure.label.finishAndArchive'), tooltip: tr('procedure.tooltip.finishAndArchive'), primary: hasOpenTasks })
         )
       } else {
-        actions.push(buildAction({ ...base, id: 'finish', label: 'Verify & archive', primary: true }))
+        actions.push(
+          buildAction({ ...base, id: 'finish', label: tr('procedure.label.verifyAndArchive'), tooltip: tr('procedure.tooltip.verifyAndArchive'), primary: true })
+        )
       }
       if (hasOpenTasks && input.tasks.total > 0) {
-        actions.push(buildAction({ ...base, id: 'apply', label: 'Continue implementation', primary: false }))
+        actions.push(
+          buildAction({
+            ...base,
+            id: 'apply',
+            label: tr('procedure.label.continueImplementation'),
+            tooltip: tr('procedure.tooltip.continueImplementation'),
+            primary: false
+          })
+        )
       }
       return actions
     }

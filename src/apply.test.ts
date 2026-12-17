@@ -84,3 +84,23 @@ test('native chats accept line breaks but terminal input stays on one line and r
     }
   }
 })
+
+test('Russian locale localizes refusals while keeping commands and target prefixes in English', () => {
+  const command = buildCommand('/opsx:explore {change}', { change: 'add-dark-mode' }, 'claude', 'ru')
+  assert.deepEqual(command, { text: '/openspec-explore add-dark-mode' })
+
+  const missingTicket = buildCommand('/opsx:apply {ticket}', { change: 'add-dark-mode', ticket: null }, 'claude', 'ru')
+  assert.ok('refused' in missingTicket && /тикета/.test(missingTicket.refused))
+
+  const pointer = buildTargetPrefix('add-dark-mode', 'specs/ui/spec.md', 'Requirement: Theme', 'ru')
+  assert.deepEqual(pointer, { text: 'Regarding openspec/changes/add-dark-mode/specs/ui/spec.md (Requirement: Theme): ' })
+
+  const badPointer = buildTargetPrefix('add-dark-mode', 'tasks.md', 'bad\nline', 'ru')
+  assert.ok('refused' in badPointer && /управляющий символ/.test(badPointer.refused))
+
+  const multilineTerminal = composeMessage('/plan', 'Первая\nВторая', true, 'ru')
+  assert.ok('refused' in multilineTerminal && /одну строку/.test(multilineTerminal.refused))
+
+  const russianNote = composeMessage('/openspec-explore add-dark-mode', 'Сделай перевод', false, 'ru')
+  assert.deepEqual(russianNote, { text: '/openspec-explore add-dark-mode\n\nСделай перевод' })
+})

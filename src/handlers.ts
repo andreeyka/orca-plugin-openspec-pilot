@@ -16,6 +16,7 @@ import {
   type Files
 } from './changes'
 import { CONFIG_FILE, parseConfig, type BoardConfig } from './config'
+import { createTranslator, resolveLocale, t, type Locale } from './i18n/index'
 import {
   fallbackChangeStatus,
   readCliStatus,
@@ -31,6 +32,7 @@ import { sameTarget } from './protocol'
 import type {
   ActiveTaskView,
   ChangeRef,
+  ChatContextInput,
   ChildWorkerStatus,
   EmptyStartView,
   PullRequest,
@@ -115,10 +117,12 @@ function pickFocused(
   workspaces: WorkspaceRow[],
   workspaceId: string | undefined,
   branch: string,
-  displayName: string
+  displayName: string,
+  locale?: Locale
 ): WorkspaceRow | string {
+  const tr = createTranslator(locale)
   if (workspaceId) {
-    return workspaces.find((w) => w.id === workspaceId) ?? 'Orca did not list the focused workspace'
+    return workspaces.find((w) => w.id === workspaceId) ?? tr('worker.workspaceNotListed')
   }
   const named = workspaces.filter((w) => w.name === displayName)
   const exact = named.filter((w) => (w.branch ?? '') === branch)
@@ -128,9 +132,7 @@ function pickFocused(
   if (paths.size === 1) {
     return candidates[0]
   }
-  return paths.size === 0
-    ? 'Orca did not list the focused workspace'
-    : 'Several workspaces match the focused one, so the panel cannot tell which folder to read'
+  return paths.size === 0 ? tr('worker.workspaceNotListed') : tr('worker.multipleWorkspacesMatch')
 }
 
 function parsePorcelainPaths(output: string | null): string[] {
@@ -293,26 +295,27 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     }
   }
 
-  async function locate(): Promise<Located | string> {
+  async function locate(locale?: Locale): Promise<Located | string> {
+    const tr = createTranslator(locale)
     const context = await orca.host.call('workspace.readContext')
     if (!context) {
-      return 'No workspace is focused'
+      return tr('worker.noWorkspaceFocused')
     }
     const [{ workspaces }, openspecByDefault] = await Promise.all([
       orca.host.call('workspace.list', { includeStatus: true }),
       readOpenspecByDefault()
     ])
-    const focused = pickFocused(workspaces, context.workspaceId, context.branch, context.displayName)
+    const focused = pickFocused(workspaces, context.workspaceId, context.branch, context.displayName, locale)
     if (typeof focused === 'string') {
       return focused
     }
     if (!isLocal(focused)) {
-      return 'Workspaces on another host are not supported yet'
+      return tr('worker.remoteWorkspaceUnsupported')
     }
     const effectiveBranch = focused.branch ?? (context.branch || null)
     const workspace: WorkspaceRow = { ...focused, branch: effectiveBranch }
     const root = `${workspace.path}/${OPENSPEC}`
-    const { config, problems } = parseConfig(await io.text(`${root}/${CONFIG_FILE}`))
+    const { config, problems } = parseConfig(await io.text(`${root}/${CONFIG_FILE}`), locale)
     const others = workspaces.filter((w) => w.id !== workspace.id && isLocal(w))
     return { workspace, others, root, config, problems, openspecByDefault }
   }
@@ -412,7 +415,9 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     searchPullRequests: { fresh: boolean } | null,
     location?: Located
   ): Promise<WorkspaceSnapshot> {
-    const located = location ?? await locate()
+    const locale = resolveLocale(query?.locale)
+    const tr = createTranslator(locale)
+    const located = location ?? await locate(locale)
     if (typeof located === 'string') {
       current = null
       return {
@@ -439,12 +444,12 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       io.list(located.root),
       listChanges(io, located.root),
       listArchivedChanges(io, located.root),
-      checkPreflight({ io, workspacePath: located.workspace.path, homeDir, agent }),
+      checkPreflight({ io, workspacePath: located.workspace.path, homeDir, agent, locale }),
       readGitChangesState(located.workspace),
       readWorkspaceLock(located.workspace.id)
     ])
 
-    const lockWarning = 'Orca could not save the OpenSpec lock. It applies until the worker restarts. Refresh to retry.'
+    const lockWarning = tr('worker.lockSaveWarning')
     if (unsavedLocks.has(located.workspace.id)) located.problems.push(lockWarning)
     const hasOpenspecRoot = rootEntries !== null || activeList !== null
     const activeChanges = activeList ?? []
@@ -466,7 +471,8 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       activeChanges,
       archivedDirs,
       git: gitState,
-      config: located.config
+      config: located.config,
+      locale
     })
 
     const targets = new Map<string, CachedTarget>()
@@ -479,7 +485,8 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         branch: located.workspace.branch,
         config: located.config,
         preflight,
-        agent
+        agent,
+        locale
       })
       const emptyStart: EmptyStartView = {
         suggestedSlug: resolved.suggestedSlug,
@@ -594,7 +601,8 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       proposal: proposalText,
       design: designText,
       tasks: tasksText,
-      specs: specFiles
+      specs: specFiles,
+      locale
     })
     const planDirty =
       !archived &&
@@ -608,7 +616,8 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
           skipSpecs,
           validation,
           planDirtyForParallel: planDirty,
-          tasksOlderThanSpecs
+          tasksOlderThanSpecs,
+          locale
         })
 
     const tasks = tasksText ? countTasks(tasksText) : { done: 0, total: 0 }
@@ -632,7 +641,8 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       branch: located.workspace.branch,
       config: located.config,
       preflight,
-      agent
+      agent,
+      locale
     })
 
     const task: ActiveTaskView = {
@@ -734,34 +744,36 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     return null
   }
 
-  async function readChat(): Promise<ChatSnapshot> {
-    const located = await locate()
+  async function readChat(input?: ChatContextInput): Promise<ChatSnapshot> {
+    const locale = resolveLocale(input?.locale)
+    const located = await locate(locale)
     if (typeof located === 'string') {
       return { workspaceId: null, context: { kind: 'unavailable', problem: located } }
     }
-    return { workspaceId: located.workspace.id, context: await chatContext(orca, io.run, located.workspace) }
+    return { workspaceId: located.workspace.id, context: await chatContext(orca, io.run, located.workspace, locale) }
   }
 
-  async function confirmTarget(workspace: WorkspaceRow, requested: MessageTarget): Promise<string | null> {
-    const context = await chatContext(orca, io.run, workspace)
+  async function confirmTarget(workspace: WorkspaceRow, requested: MessageTarget, locale?: Locale): Promise<string | null> {
+    const tr = createTranslator(locale)
+    const context = await chatContext(orca, io.run, workspace, locale)
     if (context.kind === 'unavailable') return context.problem
     if (context.kind === 'start') {
       if (requested.kind !== 'new' || !context.agents.some((agent) => agent.id === requested.agent)) {
-        return 'The chat closed or the agent is unavailable. Review the destination.'
+        return tr('worker.targetClosedOrUnavailable')
       }
     } else {
       const session = context.sessions.find((entry) => sameTarget(entry.target, requested))
-      if (!session) return 'The chat changed. Review the destination.'
+      if (!session) return tr('worker.targetChanged')
       if (requested.kind === 'terminal' && !READY_AGENT_STATES.has(session.state)) {
-        return `The agent is ${session.state}. Wait until it stops.`
+        return tr(`worker.terminalAgentBusy.${session.state}`)
       }
     }
-    const focused = await locate()
+    const focused = await locate(locale)
     return typeof focused === 'string' || focused.workspace.id !== workspace.id || focused.workspace.path !== workspace.path
-      ? 'The focused workspace changed. Refresh the panel.' : null
+      ? tr('worker.focusedWorkspaceChangedRefresh') : null
   }
 
-  orca.panels.handle('chat.context', readChat)
+  orca.panels.handle('chat.context', async (input) => readChat(input))
 
   orca.panels.handle('workspace.get', async (input) => snapshot(input, null))
 
@@ -770,32 +782,35 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
   )
 
   orca.panels.handle('change.edit', async (ref) => {
+    const tr = createTranslator(ref.locale)
     const file = await fileOf(ref, ref.path)
     if (!file) {
-      return { opened: false, message: 'That file is not part of this workspace change' }
+      return { opened: false, message: tr('worker.fileNotInChange') }
     }
     await orca.host.call('editor.open', {
       workspaceId: file.located.workspace.id,
       path: `${OPENSPEC}/${file.relativePath}`
     })
-    return { opened: true, message: `Opened ${ref.path}` }
+    return { opened: true, message: tr('worker.openedFile', { path: ref.path }) }
   })
 
   const sending = new Set<string>()
 
   async function sendMessage(input: SendMessage): Promise<SendResult> {
     const { workspaceId, intent, target, note } = input
-    const located = await locate()
+    const locale = resolveLocale(input.locale)
+    const tr = createTranslator(locale)
+    const located = await locate(locale)
     if (typeof located === 'string' || located.workspace.id !== workspaceId) {
-      return { sent: false, message: 'The focused workspace changed. Refresh the panel.' }
+      return { sent: false, message: tr('worker.focusedWorkspaceChangedRefresh') }
     }
 
     let boundChange: string | null = null
     let command = ''
     if (intent.kind !== 'free') {
-      const fresh = await snapshot({ agent: target.agent, fresh: true }, null, located)
-      if (fresh.workspaceId !== workspaceId) return { sent: false, message: 'The focused workspace changed.' }
-      const built = instructionFor(fresh, intent, target.agent)
+      const fresh = await snapshot({ agent: target.agent, fresh: true, locale }, null, located)
+      if (fresh.workspaceId !== workspaceId) return { sent: false, message: tr('worker.focusedWorkspaceChanged') }
+      const built = instructionFor(fresh, intent, target.agent, locale)
       if ('refused' in built) return { sent: false, message: built.refused }
       command = built.text
       boundChange = fresh.task?.change ?? null
@@ -804,11 +819,11 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       }
     }
     if (command !== input.command) {
-      return { sent: false, message: 'The instruction changed. Check the preview before sending.' }
+      return { sent: false, message: tr('worker.instructionChanged') }
     }
-    const composed = composeMessage(command, note, target.kind === 'terminal')
+    const composed = composeMessage(command, note, target.kind === 'terminal', locale)
     if ('refused' in composed) return { sent: false, message: composed.refused }
-    const problem = await confirmTarget(located.workspace, target)
+    const problem = await confirmTarget(located.workspace, target, locale)
     if (problem) return { sent: false, message: problem }
 
     let result: SendResult
@@ -816,9 +831,9 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       const { accepted } = await orca.host.call('terminal.sendText', {
         terminalId: target.terminalId, text: composed.text, enter: true
       })
-      result = { sent: accepted, message: accepted ? 'Sent to terminal.' : 'Orca did not accept the text.' }
+      result = { sent: accepted, message: tr(accepted ? 'worker.sentToTerminal' : 'worker.textNotAcceptedPeriod') }
     } else {
-      result = await sendToChat(io.run, located.workspace, target, composed.text)
+      result = await sendToChat(io.run, located.workspace, target, composed.text, locale)
     }
     if (!result.sent || intent.kind === 'free') return result
 
@@ -827,7 +842,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       lock = await readWorkspaceLock(workspaceId)
     } catch {
       unsavedLocks.set(workspaceId, { lockedAt: Date.now(), boundChange, completedChange: null })
-      return { ...result, locked: true, message: 'Sent. Workspace storage is unavailable. Refresh to retry saving the lock.' }
+      return { ...result, locked: true, message: tr('worker.sentStorageUnavailable') }
     }
     const saved = await saveWorkspaceLock(workspaceId, lock, {
       lockedAt: lock?.lockedAt ?? Date.now(),
@@ -835,11 +850,11 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       completedChange: lock?.completedChange ?? null
     })
     if (!lock) orca.panels.post('board.changed', { at: Date.now() })
-    return { ...result, locked: true, message: saved ? result.message : 'Sent. The OpenSpec lock is pending storage.' }
+    return { ...result, locked: true, message: saved ? result.message : tr('worker.sentLockPending') }
   }
 
   orca.panels.handle('message.send', async (input) => {
-    if (sending.has(input.workspaceId)) return { sent: false, message: 'A message is already being sent.' }
+    if (sending.has(input.workspaceId)) return { sent: false, message: t(input.locale, 'worker.alreadySending') }
     sending.add(input.workspaceId)
     try {
       return await sendMessage(input)
@@ -848,13 +863,15 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     }
   })
 
-  orca.panels.handle('chat.target', async ({ workspaceId, change, file, item, target }) => {
+  orca.panels.handle('chat.target', async ({ workspaceId, change, file, item, target, locale: requestedLocale }) => {
+    const locale = resolveLocale(requestedLocale)
+    const tr = createTranslator(locale)
     const resolvedFile = await fileOf({ workspaceId, change }, file)
     if (!resolvedFile) {
-      return { sent: false, focused: false, message: 'That file is not part of this workspace change' }
+      return { sent: false, focused: false, message: tr('worker.fileNotInChange') }
     }
     const fileWithinChange = resolvedFile.relativePath.slice(resolvedFile.directory.length + 1)
-    const built = buildTargetPrefix(resolvedFile.directory, fileWithinChange, item ?? null)
+    const built = buildTargetPrefix(resolvedFile.directory, fileWithinChange, item ?? null, locale)
     if ('refused' in built) {
       return { sent: false, focused: false, message: built.refused }
     }
@@ -863,10 +880,10 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         sent: false,
         focused: false,
         preparedText: built.text,
-        message: `Prepared ${fileWithinChange} pointer below — paste into the Orca chat pane`
+        message: tr('worker.preparedPointerBelow', { file: fileWithinChange })
       }
     }
-    const problem = await confirmTarget(resolvedFile.located.workspace, target)
+    const problem = await confirmTarget(resolvedFile.located.workspace, target, locale)
     if (problem) return { sent: false, focused: false, message: problem }
     const { terminalId } = target
     const { accepted } = await orca.host.call('terminal.sendText', {
@@ -875,7 +892,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       enter: false
     })
     if (!accepted) {
-      return { sent: false, focused: false, message: 'Orca did not accept the text' }
+      return { sent: false, focused: false, message: tr('worker.textNotAccepted') }
     }
     let focused = false
     if (orca.host.has('terminal.focus')) {
@@ -885,7 +902,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         focused = false
       }
     }
-    return { sent: true, focused, message: `Prepared ${fileWithinChange} in chat` }
+    return { sent: true, focused, message: tr('worker.preparedInChat', { file: fileWithinChange }) }
   })
 
   orca.panels.handle('change.spend', async (ref) => {

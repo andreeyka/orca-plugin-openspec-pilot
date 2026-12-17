@@ -1,6 +1,14 @@
 import { assert, test } from 'orca/testing'
 import type { ChangeSpend, Spend } from './protocol'
-import { formatMinutes, formatMoney, formatTokens, modelLabel, spendLine } from './spend-format'
+import {
+  formatMinutes,
+  formatModelKey,
+  formatMoney,
+  formatSpendKey,
+  formatTokens,
+  modelLabel,
+  spendLine
+} from './spend-format'
 
 const spend = (key: string, costUsd: number): Spend => ({
   key,
@@ -50,5 +58,17 @@ test('the card line names at most three models, then how many more', () => {
   assert.equal(
     spendLine(change([['a', 4], ['b', 3], ['c', 2], ['d', 1], ['e', 1]])),
     'Agent runs: $11.00 · a $4.00 · b $3.00 · c $2.00 · +2 more'
+  )
+})
+
+test('spendLine and synthetic spend keys localize in Russian', () => {
+  assert.equal(formatSpendKey('unknown', 'ru'), 'неизвестно')
+  assert.equal(formatSpendKey('no task', 'ru'), 'без задачи')
+  assert.equal(formatSpendKey('1.2', 'ru'), '1.2')
+  assert.equal(formatModelKey('unknown', 'ru'), 'неизвестно')
+  assert.equal(formatModelKey('claude-sonnet-5-5', 'ru'), 'sonnet-5-5')
+  assert.equal(
+    spendLine(change([['claude-sonnet-5-5', 4], ['unknown', 3], ['c', 2], ['d', 1], ['e', 1]]), 'ru'),
+    'Запуски агентов: $11.00 · sonnet-5-5 $4.00 · неизвестно $3.00 · c $2.00 · +ещё 2'
   )
 })

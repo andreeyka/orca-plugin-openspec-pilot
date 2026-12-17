@@ -342,7 +342,7 @@ test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Po
     input: {
       workspaceId: 'w1', intent: { kind: 'procedure', change: 'proj-7-dark-mode', procedure: 'update' },
       target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
-      command: '/openspec-update-change proj-7-dark-mode', note: ''
+      command: '/openspec-update-change proj-7-dark-mode', note: '', locale: 'en'
     }
   })
 
@@ -356,7 +356,8 @@ test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Po
       change: 'proj-7-dark-mode',
       file: 'design.md',
       item: 'Should dark mode follow prefers-color-scheme on first launch?',
-      target: { kind: 'terminal', terminalId: 't1', agent: 'claude' }
+      target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
+      locale: 'en'
     }
   })
   assert.ok(view.find({ text: 'Prepared design.md in chat' }))
@@ -437,7 +438,7 @@ test('Pre-start Step 0 allows toggling OpenSpec off/on, and locks irreversibly h
     { kind: 'procedure', input: {
       workspaceId: 'w1', intent: { kind: 'procedure', change: null, procedure: 'explore' },
       target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
-      command: '/openspec-explore proj-7-dark-mode', note: ''
+      command: '/openspec-explore proj-7-dark-mode', note: '', locale: 'en'
     } }
   ])
   assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
@@ -471,7 +472,7 @@ test('native chat is selected by Orca ID, accepts a note and leaves To chat as a
     kind: 'procedure', input: {
       workspaceId: 'w1', target: { kind: 'chat', agent: 'antigravity', sessionId: 'sess-42' },
       intent: { kind: 'procedure', procedure: 'apply', change: 'proj-7-dark-mode' },
-      command: '/openspec-apply-change proj-7-dark-mode', note: 'Keep the tests'
+      command: '/openspec-apply-change proj-7-dark-mode', note: 'Keep the tests', locale: 'en'
     }
   })
   await view.press(view.findAll({ text: 'To chat ↗' })[0])
@@ -580,7 +581,7 @@ test('Implement stage opens Tasks tab with package metadata, child workers, sing
     input: {
       workspaceId: 'w1', intent: { kind: 'task', change: 'proj-7-dark-mode', task: LONG_TASK },
       target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
-      command: `/openspec-apply-change proj-7-dark-mode only task ${LONG_TASK}`, note: ''
+      command: `/openspec-apply-change proj-7-dark-mode only task ${LONG_TASK}`, note: '', locale: 'en'
     }
   })
 
@@ -592,7 +593,8 @@ test('Implement stage opens Tasks tab with package metadata, child workers, sing
       change: 'proj-7-dark-mode',
       file: 'tasks.md',
       item: 'task 1.2',
-      target: { kind: 'terminal', terminalId: 't1', agent: 'claude' }
+      target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
+      locale: 'en'
     }
   })
 
@@ -766,7 +768,7 @@ test('before the first chat, the composer starts with the default agent and targ
     kind: 'procedure', input: {
       workspaceId: 'w1', target: { kind: 'new', agent: 'codex' },
       intent: { kind: 'procedure', change: null, procedure: 'propose' },
-      command: '$openspec-propose add-dark-mode', note: ''
+      command: '$openspec-propose add-dark-mode', note: '', locale: 'en'
     }
   }])
   assert.equal(view.find({ label: 'OpenSpec', type: 'Switch' }), null)
@@ -813,7 +815,7 @@ test('matching chat names require a choice and a closed chat never silently redi
   assert.deepEqual(dispatched, [{
     kind: 'procedure', input: {
       workspaceId: 'w1', target: SECOND_CHAT, intent: { kind: 'procedure', change: null, procedure: 'propose' },
-      command: '$openspec-propose add-dark-mode', note: 'No new settings'
+      command: '$openspec-propose add-dark-mode', note: 'No new settings', locale: 'en'
     }
   }])
   assert.ok(view.find({ type: 'Switch', label: 'OpenSpec' }))
@@ -858,7 +860,7 @@ test('switching providers updates the preview and retains the note until explici
   assert.deepEqual(dispatched, [{
     kind: 'procedure', input: {
       workspaceId: 'w1', target: pi, intent: { kind: 'procedure', change: null, procedure: 'propose' },
-      command: '/skill:openspec-propose add-dark-mode', note: 'Keep the shortcuts'
+      command: '/skill:openspec-propose add-dark-mode', note: 'Keep the shortcuts', locale: 'en'
     }
   }])
   await view.unmount()
@@ -912,7 +914,7 @@ test('Free chat sends plain text and switching on OpenSpec later keeps the same 
   await view.press({ text: 'Send to chat' })
   assert.deepEqual(dispatched, [{
     kind: 'free', input: {
-      workspaceId: 'w1', target: FIRST_CHAT, intent: { kind: 'free' }, command: '', note: 'What can we do here?'
+      workspaceId: 'w1', target: FIRST_CHAT, intent: { kind: 'free' }, command: '', note: 'What can we do here?', locale: 'en'
     }
   }])
   await view.toggle({ label: 'OpenSpec' })
@@ -939,5 +941,159 @@ test('the title from the chat tab gets its own expandable line and follows renam
   assert.ok(view.find({ type: 'Text', text: title }))
   assert.equal(view.persisted.workspace.destination, 'chat:chat-first')
   assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Superpowers banner, and keeps prompts/pointers English', async () => {
+  const dispatched: unknown[] = []
+  const seenLocales: (string | undefined)[] = []
+  const ruTask = makeTask({
+    spend: { total: DETAIL.total, byModel: MODELS },
+    procedures: [
+      {
+        id: 'apply',
+        label: 'Начать реализацию',
+        tooltip: 'Начать пошаговую реализацию задач из tasks.md по утверждённому плану',
+        primary: true,
+        disabledReason: null,
+        previewCommand: '/openspec-apply-change proj-7-dark-mode'
+      },
+      {
+        id: 'update',
+        label: 'Проверить план',
+        primary: false,
+        disabledReason: null,
+        previewCommand: '/openspec-update-change proj-7-dark-mode'
+      }
+    ]
+  })
+  const ruSnap = makeSnapshot({ spendEnabled: true, task: ruTask })
+  const view = await mount(panel, {
+    locale: 'ru-RU',
+    host: hostWith({
+      dispatched,
+      terminalId: null,
+      agentKind: 'antigravity',
+      agentState: 'working',
+      snapshot: (input) => {
+        seenLocales.push(input?.locale)
+        return ruSnap
+      }
+    })
+  })
+
+  assert.equal(seenLocales[0], 'ru')
+  assert.ok(view.find({ type: 'Text', text: 'Сейчас' }))
+  assert.ok(view.find({ text: '1. Старт ✓' }))
+  assert.ok(view.find({ text: '2. План ✓' }))
+  assert.ok(view.find({ text: '3. Ревью' }))
+  assert.ok(view.find({ text: '4. Реализация' }))
+  assert.ok(view.find({ text: '5. Проверка и MR' }))
+  assert.ok(view.find({ text: 'Действия: ревью' }))
+  assert.ok(view.find({ text: 'Antigravity · занят' }))
+
+  // Hybrid tokens preserved while UI & metadata are localized
+  assert.ok(view.find({ type: 'Badge', text: 'proposal ✓' }))
+  assert.ok(view.find({ type: 'Badge', text: 'specs ✓' }))
+  assert.ok(view.find({ type: 'Badge', text: 'ADDED' }))
+  assert.ok(view.find({ type: 'Badge', text: 'MODIFIED' }))
+  assert.ok(view.find({ type: 'Card', label: 'Что проверить (2)' }))
+  assert.ok(view.find({ text: 'Покрыто: 1.1, 1.2' }))
+  assert.ok(view.find({ text: 'Пока без задачи' }))
+
+  // Explanatory Russian tooltips (never raw Preview command)
+  const applyBtn = view.find({ text: 'Начать реализацию' })
+  assert.equal(applyBtn?.props.tooltip, 'Начать пошаговую реализацию задач из tasks.md по утверждённому плану')
+  const checkBtn = view.find({ text: 'Проверить план' })
+  assert.match(String(checkBtn?.props.tooltip ?? ''), /выровнять proposal|артефакты OpenSpec/)
+  assert.equal(String(checkBtn?.props.tooltip ?? '').startsWith('Preview '), false)
+
+  // Composer combines English command with Russian note verbatim
+  await view.press({ text: 'Начать реализацию' })
+  await view.type({ label: 'Дополнительные указания' }, 'Начни с тестов')
+  await view.toggle({ label: 'Что получит агент' })
+  assert.equal(view.find({ type: 'CodeView' })?.props.code, '/openspec-apply-change proj-7-dark-mode\n\nНачни с тестов')
+  await view.press({ text: 'Отправить в чат' })
+  assert.deepEqual(dispatched[0], {
+    kind: 'procedure',
+    input: {
+      workspaceId: 'w1',
+      target: { kind: 'chat', agent: 'antigravity', sessionId: 'sess-42' },
+      intent: { kind: 'procedure', procedure: 'apply', change: 'proj-7-dark-mode' },
+      command: '/openspec-apply-change proj-7-dark-mode',
+      note: 'Начни с тестов',
+      locale: 'ru'
+    }
+  })
+
+  // "В чат ↗" keeps English pointer and shows Russian snippet chrome
+  await view.press(view.findAll({ text: 'В чат ↗' })[0])
+  assert.ok(view.find({ text: /Готово для вставки в чат Orca/ }))
+  assert.equal(view.find({ type: 'CodeView' })?.props.code, 'Regarding design.md: ')
+  await view.press({ text: 'Скрыть' })
+
+  // Tasks tab localizes metadata prefixes
+  await view.select({ type: 'Tabs', label: 'Инспектор' }, 'tasks')
+  assert.ok(view.find({ text: 'Покрывает: dark-theme/Theme Persistence' }))
+  assert.ok(view.find({ text: 'Файлы: src/theme.ts, src/toggle.tsx' }))
+
+  // Spend tab & history localize pluralization and synthetic keys
+  await view.select({ type: 'Tabs', label: 'Инспектор' }, 'runs')
+  assert.ok(view.find({ text: 'Запуски агентов: $12.40 за 9 запусков' }))
+  const taskTable = view.find({ type: 'Table', label: 'Запуски агентов по задачам' })
+  const rows = (taskTable?.props.rows as { key: string; cells: Record<string, unknown> }[]) ?? []
+  assert.equal(rows.find((row) => row.key === 'no task')?.cells.task, 'без задачи')
+  await view.press({ text: 'Расходы' })
+  assert.ok(view.find({ text: 'Расходы агентов по всем изменениям: $15.40 за 14 запусков' }))
+
+  await view.unmount()
+
+  // Superpowers conflict in Russian suppresses duplicate disabledReason beneath buttons
+  const ruConflict = makeSnapshot({
+    sessionLocked: false,
+    preflight: {
+      ...CLEAN_PREFLIGHT,
+      superpowers: { source: '~/.claude/settings.json', remediation: 'claude plugin disable superpowers' }
+    },
+    task: null,
+    emptyStart: {
+      suggestedSlug: 'proj-7-dark-mode',
+      ticket: null,
+      hasOpenspecRoot: true,
+      procedures: [
+        {
+          id: 'explore',
+          label: 'Обсудить задачу',
+          primary: true,
+          disabledReason: 'Отключите Superpowers перед запуском команд OpenSpec Pilot',
+          previewCommand: '/openspec-explore proj-7-dark-mode'
+        }
+      ]
+    }
+  })
+  const conflictView = await mount(panel, { locale: 'ru-RU', host: hostWith({ snapshot: ruConflict }) })
+  assert.ok(conflictView.find({ text: /Для этого агента включён Superpowers/ }))
+  assert.equal(conflictView.findAll({ text: 'Отключите Superpowers перед запуском команд OpenSpec Pilot' }).length, 0)
+  await conflictView.unmount()
+})
+
+test('unsupported Orca locale falls back cleanly to English with explanatory tooltips', async () => {
+  const seenLocales: (string | undefined)[] = []
+  const view = await mount(panel, {
+    locale: 'de-DE',
+    host: hostWith({
+      snapshot: (input) => {
+        seenLocales.push(input?.locale)
+        return makeSnapshot()
+      }
+    })
+  })
+  assert.equal(seenLocales[0], 'en')
+  assert.ok(view.find({ text: '1. Start ✓' }))
+  assert.ok(view.find({ text: '5. Verify & MR' }))
+  const applyBtn = view.find({ text: 'Start implementation' })
+  assert.ok(applyBtn)
+  assert.equal(String(applyBtn.props.tooltip ?? '').startsWith('Preview '), false)
+  assert.match(String(applyBtn.props.tooltip ?? ''), /implementing/i)
   await view.unmount()
 })

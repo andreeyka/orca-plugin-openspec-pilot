@@ -1954,8 +1954,13 @@ test('a workspace that is not on this computer gets a quiet placeholder, not a w
   })
   const placeholder = remote.find({ type: 'EmptyState' })
   assert.equal(placeholder?.props.icon, 'cloud')
-  assert.equal(placeholder?.props.title, 'Воркспейс не на этом компьютере')
-  assert.equal(placeholder?.props.description, 'OpenSpec Pilot читает только локальные воркспейсы. Выберите воркспейс на этом компьютере.')
+  assert.equal(placeholder?.props.title, 'Воркспейс не найден')
+  // Two lines: Orca draws `description` as one paragraph, so both sentences are separate Text rows.
+  assert.equal(placeholder?.props.description, undefined)
+  assert.deepEqual(remote.findAll({ type: 'Text' }).map((line) => line.text).slice(-2), [
+    'OpenSpec Pilot читает только локальные воркспейсы.',
+    'Выберите воркспейс на этом компьютере.'
+  ])
   assert.equal(remote.find({ type: 'Callout' }), null)
   await remote.unmount()
 

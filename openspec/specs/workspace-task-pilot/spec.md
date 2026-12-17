@@ -35,7 +35,7 @@ The system SHALL resolve the focused local Orca workspace to at most one OpenSpe
 
 #### Scenario: Focused workspace is not on this computer
 - **WHEN** the focused workspace is on an SSH host, or on a paired Orca server so that this computer's complete workspace list has no row with its id
-- **THEN** the panel shows a neutral placeholder saying the workspace is not on this computer instead of a warning, and the worker reads nothing from it
+- **THEN** the panel shows a neutral `Workspace not found` placeholder that asks for a workspace on this computer instead of a warning, and the worker reads nothing from it
 - **AND** when Orca cut the workspace list short, the panel keeps the warning that Orca did not list the focused workspace
 
 ### Requirement: Strict Superpowers conflict blocking in Pilot mode

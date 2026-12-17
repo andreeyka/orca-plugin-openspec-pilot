@@ -33,8 +33,9 @@
   "header.loading": "Reading OpenSpec workspace state",
   "header.noWorkspaceTitle": "No workspace focused",
   "header.noWorkspaceDescription": "Focus a local Orca workspace to use OpenSpec Pilot.",
-  "header.notLocalTitle": "Workspace is not on this computer",
-  "header.notLocalDescription": "OpenSpec Pilot reads only local workspaces. Pick a workspace on this computer.",
+  "header.notLocalTitle": "Workspace not found",
+  "header.notLocalDescription": "OpenSpec Pilot reads only local workspaces.",
+  "header.notLocalHint": "Pick a workspace on this computer.",
 
   "destinations.chatTitle": "Chat title",
   "destinations.defaultAgent": "Agent",

@@ -113,7 +113,8 @@ interface SetupOptions {
   branch?: string
   displayName?: string
   tree?: Record<string, string>
-  storage?: Record<string, WorkspaceLockRecord>
+  // A mapped copy of the record type: storage takes JSON, which an interface is not.
+  storage?: Record<string, Pick<WorkspaceLockRecord, keyof WorkspaceLockRecord>>
   settings?: Record<string, boolean | string>
   commandResponder?: (command: string, args: string[]) => string | null
   extraWorkspaces?: {

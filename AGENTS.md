@@ -39,7 +39,11 @@ orca plugin types .
 orca plugin validate .
 orca plugin test .
 orca plugin check .
+openspec validate --all --strict
 scripts/check-no-private-refs.sh
 ```
 
 Type-check with any TypeScript 5 and `@types/node` against `.orca/types/tsconfig.json`.
+Without Orca, `scripts/orca-types.sh` writes the same typings from a pinned Orca release.
+CI runs the private-reference scan, the type-check and the strict OpenSpec validation on
+every pull request and every push to `main`.

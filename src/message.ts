@@ -13,6 +13,20 @@ export function procedureInstruction(snap: WorkspaceSnapshot, id: ProcedureId, l
   return { text: chosen.previewCommand }
 }
 
+export type GuidedIntent = Exclude<MessageIntent, { kind: 'free' }>
+
+// Whether pressing an action opens the composer for review instead of sending at once.
+// Irreversible: the first guided message (it locks the workspace to OpenSpec), the start
+// of implementation, parallel workers and finishing.
+export function needsConfirmation(snap: WorkspaceSnapshot, intent: GuidedIntent): boolean {
+  if (snap.confirmBeforeSend !== 'irreversible') return snap.confirmBeforeSend === 'always'
+  if (!snap.sessionLocked) return true
+  const starting = snap.task?.step === 'review-plan'
+  if (intent.kind === 'task') return starting
+  return intent.procedure === 'finish' || intent.procedure === 'parallel' ||
+    (intent.procedure === 'apply' && starting)
+}
+
 export function instructionFor(
   snap: WorkspaceSnapshot,
   intent: MessageIntent,

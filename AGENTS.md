@@ -2,7 +2,7 @@
 
 An Orca plugin for the focused workspace. The worker reads repository files and
 runs `openspec`, `git`, `gh` and `glab`. It uses the local Orca CLI to discover
-agents, deliver reviewed messages to native chats and update the plugin on request.
+agents and their models, deliver messages to native chats and update the plugin on request.
 `src/worker.ts` starts the worker, `src/panel.tsx` draws the panel and
 `src/protocol.ts` defines their contract.
 
@@ -28,6 +28,8 @@ for go in the git-ignored `.private-refs-patterns`, one regex per line.
 - Every value typed into a terminal goes through `src/apply.ts` (`applyText`,
   `buildCommand`, `composeMessage`, `buildTargetPrefix`), which refuses control characters.
 - A path the panel sends is used only after it matches a file the worker listed itself.
+  A model or reasoning effort for a new chat is used only after it matches the worker's
+  own listing for that agent.
 - No runtime dependencies and no build step: Orca transpiles the TypeScript on load.
 
 ## Checks

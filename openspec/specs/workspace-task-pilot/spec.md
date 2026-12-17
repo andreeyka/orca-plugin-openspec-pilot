@@ -201,7 +201,7 @@ The system SHALL let the user reset a locked, matched or sealed workspace, askin
 The panel SHALL use native chats in the focused local workspace and address each by its Orca session ID. It SHALL use the selected agent's preflight and invocation syntax. If no agent is running, it SHALL offer installed agents for starting a chat. It SHALL never deliver a chat message to a fallback terminal. A single chat SHALL expose a visible status marker with text and an expandable title.
 
 #### Scenario: Running a start procedure with a native chat-pane agent
-- **WHEN** the focused workspace has one native chat and the user selects `Explore decisions`
+- **WHEN** the focused workspace is not locked yet, has one native chat and the user selects `Explore decisions`
 - **THEN** the composer targets that chat, shows the provider and status separately from the expandable tab title and sends only on explicit submission
 
 #### Scenario: First message
@@ -257,6 +257,73 @@ The system SHALL let users prepare a stage action before a chat exists, add an o
 - **WHEN** the selected chat is busy and a pending request, stale command or blocking condition prevents submission
 - **THEN** the action area explains the current restriction without promising to queue the message
 - **AND** any uncertain delivery stays visible with a prompt to check the conversation before retrying
+
+### Requirement: First-press sending
+With an open chat or an idle terminal selected and no draft open, the panel SHALL send a stage action, a reconciliation or a single task on the first press and SHALL name the action and its outcome in the action card. It SHALL open the composer instead for the first guided message of a workspace, the start of implementation, parallel dispatch and finishing. The `confirmBeforeSend` setting SHALL extend that review to every guided action or to none.
+
+#### Scenario: Continuing implementation
+- **WHEN** a locked workspace on Implement has an open chat and the user presses `Continue implementation`
+- **THEN** the panel sends the instruction without opening the composer
+- **AND** the action card names the action next to the confirmed outcome
+
+#### Scenario: An action that is hard to take back
+- **WHEN** the user presses `Start implementation`, a task button on Review plan, `Dispatch parallel workers` or `Finish & archive` with the default setting
+- **THEN** the composer opens with the instruction preview and nothing is sent until the user submits
+
+#### Scenario: The first guided message
+- **WHEN** the workspace is not locked, including a matched change that is not bound yet, and the user presses a stage action
+- **THEN** the composer opens and says that sending locks the workspace
+- **AND** once the change is bound, the same action is sent on the first press
+
+#### Scenario: Adding instructions
+- **WHEN** an action would be sent on the first press and the user presses `Add instructions…`
+- **THEN** the composer opens for the main action of the stage and the note travels with it on submission
+
+#### Scenario: A draft is already open
+- **WHEN** a draft is open and the user presses another action
+- **THEN** the composer takes that action and nothing is sent
+
+#### Scenario: Nothing can receive the action
+- **WHEN** no agent is open, the selected terminal is busy, no destination is chosen or the action is blocked
+- **THEN** the press sends nothing and the action card explains the restriction
+
+#### Scenario: A first-press send fails
+- **WHEN** a first-press send is refused or its confirmation is missing
+- **THEN** the action card names the action with the refusal or a prompt to check the conversation
+- **AND** the actions stay available and the panel does not send again by itself
+
+#### Scenario: Review setting
+- **WHEN** `confirmBeforeSend` is `always`
+- **THEN** every guided action opens the composer and `Add instructions…` is not offered
+- **AND** with `never` every guided action goes to an open destination on the first press, including the one that locks the workspace
+- **AND** a missing or unrecognised value means `irreversible`
+
+### Requirement: Model choice for a new chat
+Before a chat exists, the panel SHALL offer the models Orca lists for the chosen agent and the reasoning efforts of the chosen model, with the agent's default preselected, and SHALL remember the choice. The worker SHALL launch a chat only with a model and an effort from its own listing for that agent and SHALL refuse anything else without starting a chat. A chat that is already open SHALL NOT be offered another model.
+
+#### Scenario: Starting with a chosen model
+- **WHEN** no agent is open and the user chooses a model and a reasoning effort and presses `Start chat`
+- **THEN** the worker launches the native chat with that model and effort and sends the message only after Orca returns the session handle
+
+#### Scenario: Keeping the default
+- **WHEN** the user leaves the model on its default
+- **THEN** the launch names no model and no effort
+
+#### Scenario: No models are listed
+- **WHEN** Orca lists no models for the agent or the listing fails
+- **THEN** the panel shows no model controls and the chat starts with the agent's default
+
+#### Scenario: A model the worker did not list
+- **WHEN** a send names a model or an effort outside the worker's listing, or an effort without a model
+- **THEN** the worker refuses it and starts no chat
+
+#### Scenario: A remembered model is gone
+- **WHEN** the remembered model or effort is not in the current listing
+- **THEN** the panel falls back to the default for it
+
+#### Scenario: An agent is already open
+- **WHEN** the workspace already has an open agent
+- **THEN** the worker lists no models and the panel shows no model controls
 
 ### Requirement: Adaptive stage and action layout
 The panel SHALL keep workspace identity, mode, refresh and all five stage labels legible at supported sidebar widths. It SHALL distinguish the selected action and primary send control in both light and dark themes.

@@ -27,14 +27,16 @@ import {
 } from './openspec-cli'
 import { checkPreflight } from './preflight'
 import { instructionFor } from './message'
-import { chatContext, ORCA_CLI, sendToChat } from './orca-chat'
+import { agentModels, chatContext, ORCA_CLI, sendToChat } from './orca-chat'
 import { registerPluginUpdate, type PluginAbout } from './plugin-update'
-import { sameTarget } from './protocol'
+import { CONFIRM_MODES, sameTarget } from './protocol'
 import type {
   ActiveTaskView,
+  AgentModel,
   ChangeRef,
   ChatContextInput,
   ChildWorkerStatus,
+  ConfirmMode,
   EmptyStartView,
   PullRequest,
   ChatSnapshot,
@@ -87,6 +89,7 @@ interface Located {
   config: BoardConfig
   problems: string[]
   openspecByDefault: boolean
+  confirmBeforeSend: ConfirmMode
 }
 
 interface CachedTarget {
@@ -114,6 +117,9 @@ const LOCK_PREFIX = 'workspace-lock:'
 const DRIFT_THRESHOLD_MS = 2_000
 const GIT_TIMEOUT_MS = 5_000
 const READY_AGENT_STATES = new Set(['waiting', 'done'])
+const MODELS_TTL_MS = 5 * 60_000
+// A missing listing is often a provider that is still answering, so ask again soon.
+const MODELS_RETRY_MS = 30_000
 
 const BASE_REF_CANDIDATES = [
   'refs/remotes/origin/HEAD',
@@ -324,6 +330,15 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     }
   }
 
+  async function readConfirmMode(): Promise<ConfirmMode> {
+    try {
+      const value = await orca.settings.get('confirmBeforeSend')
+      return CONFIRM_MODES.find((mode) => mode === value) ?? 'irreversible'
+    } catch {
+      return 'irreversible'
+    }
+  }
+
   // An accepted message cannot be recalled if plugin storage goes away.
   // Keep the lock for this worker and retry only persistence on refresh.
   const unsavedLocks = new Map<string, WorkspaceLockRecord>()
@@ -364,9 +379,10 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         .then(({ workspaces }) => workspaces.some((w) => !isLocal(w)), () => false)
       return tr(remote ? 'worker.noLocalWorkspaceFocused' : 'worker.noWorkspaceFocused')
     }
-    const [{ workspaces }, openspecByDefault] = await Promise.all([
+    const [{ workspaces }, openspecByDefault, confirmBeforeSend] = await Promise.all([
       orca.host.call('workspace.list', { includeStatus: true }),
-      readOpenspecByDefault()
+      readOpenspecByDefault(),
+      readConfirmMode()
     ])
     const focused = pickFocused(workspaces, context.workspaceId, context.branch, context.displayName, locale)
     if (typeof focused === 'string') {
@@ -380,7 +396,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     const root = `${workspace.path}/${OPENSPEC}`
     const { config, problems } = parseConfig(await io.text(`${root}/${CONFIG_FILE}`), locale)
     const others = workspaces.filter((w) => w.id !== workspace.id && isLocal(w))
-    return { workspace, others, root, config, problems, openspecByDefault }
+    return { workspace, others, root, config, problems, openspecByDefault, confirmBeforeSend }
   }
 
   async function readGitChangesState(workspace: WorkspaceRow): Promise<GitChanges> {
@@ -520,6 +536,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
           workspaceName: null,
           branch: null,
           openspecByDefault: true,
+          confirmBeforeSend: 'irreversible',
           sessionLocked: false,
           lockPending: false,
           matchedBy: null,
@@ -571,6 +588,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
           workspaceName: located.workspace.name,
           branch: located.workspace.branch,
           openspecByDefault: located.openspecByDefault,
+          confirmBeforeSend: located.confirmBeforeSend,
           sessionLocked: resolved.sessionLocked,
           lockPending: unsavedLocks.has(located.workspace.id),
           matchedBy: null,
@@ -749,6 +767,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         workspaceName: located.workspace.name,
         branch: located.workspace.branch,
         openspecByDefault: located.openspecByDefault,
+        confirmBeforeSend: located.confirmBeforeSend,
         sessionLocked: resolved.sessionLocked,
         lockPending: unsavedLocks.has(located.workspace.id),
         matchedBy: resolved.kind === 'active' ? resolved.matchedBy : null,
@@ -831,6 +850,27 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     return { workspaceId: located.workspace.id, context: await chatContext(orca, io.run, located.workspace, locale) }
   }
 
+  const modelCache = new Map<string, { until: number; models: AgentModel[] | null }>()
+
+  async function launchModels(workspace: WorkspaceRow, agent: string): Promise<AgentModel[] | null> {
+    const key = `${workspace.path}\n${agent}`
+    const cached = modelCache.get(key)
+    if (cached && cached.until > Date.now()) return cached.models
+    const models = await agentModels(io.run, workspace, agent)
+    modelCache.set(key, { until: Date.now() + (models ? MODELS_TTL_MS : MODELS_RETRY_MS), models })
+    return models
+  }
+
+  // A model or effort the panel sends is used only after it matches the listing the worker read itself.
+  async function launchOptionsProblem(workspace: WorkspaceRow, requested: MessageTarget, locale?: Locale): Promise<string | null> {
+    if (requested.kind !== 'new' || (!requested.model && !requested.effort)) return null
+    const model = requested.model
+      ? (await launchModels(workspace, requested.agent))?.find((entry) => entry.id === requested.model)
+      : undefined
+    const known = model && (!requested.effort || model.efforts.some((entry) => entry.id === requested.effort))
+    return known ? null : createTranslator(locale)('worker.modelUnavailable')
+  }
+
   async function confirmTarget(workspace: WorkspaceRow, requested: MessageTarget, locale?: Locale): Promise<string | null> {
     const tr = createTranslator(locale)
     const context = await chatContext(orca, io.run, workspace, locale)
@@ -852,6 +892,14 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
   }
 
   orca.panels.handle('chat.context', async (input) => readChat(input))
+
+  orca.panels.handle('chat.models', async ({ workspaceId, agent }) => {
+    const located = await locate()
+    if (typeof located === 'string' || located.workspace.id !== workspaceId) return { models: null }
+    const context = await chatContext(orca, io.run, located.workspace)
+    if (context.kind !== 'start' || !context.agents.some((entry) => entry.id === agent)) return { models: null }
+    return { models: await launchModels(located.workspace, agent) }
+  })
 
   orca.panels.handle('workspace.get', async (input) => snapshot(input, null))
 
@@ -911,7 +959,8 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     }
     const composed = composeMessage(command, note, target.kind === 'terminal', locale)
     if ('refused' in composed) return { kind: 'refused', reason: composed.refused }
-    const problem = await confirmTarget(located.workspace, target, locale)
+    const problem = await launchOptionsProblem(located.workspace, target, locale) ??
+      await confirmTarget(located.workspace, target, locale)
     if (problem) return { kind: 'refused', reason: problem }
 
     let result: SendResult

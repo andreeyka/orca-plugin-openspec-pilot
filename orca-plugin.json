@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "openspec-pilot",
   "name": "OpenSpec Pilot",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Single-workspace OpenSpec pilot and instrument panel for Orca: one-way workspace task lock, five-stage spec-driven workflow, Superpowers conflict preflight, cross-agent and native chat OpenSpec 2.4 commands, structured specification and task package inspector, new and existing Orca chat dispatch via the local CLI, GitHub/GitLab pull and merge request tracking, and an in-panel version check with update through Orca.",
   "repository": "https://github.com/andreeyka/orca-plugin-openspec-pilot",
   "license": "MIT",
@@ -41,6 +41,15 @@
         "description": "Once a day, read the version tags of the plugin's Git repository to show whether a newer version is available. Check now in the panel works either way.",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "confirmBeforeSend",
+        "title": "Review before sending",
+        "description": "Which stage and task actions open the composer for review instead of going to the agent on the first press. Irreversible actions are the first guided message, starting implementation, dispatching parallel workers and finishing.",
+        "type": "string",
+        "default": "irreversible",
+        "enum": ["irreversible", "never", "always"],
+        "enumLabels": ["Irreversible actions only", "Never", "Always"]
       }
     ]
   },

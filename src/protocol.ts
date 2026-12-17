@@ -142,11 +142,17 @@ export interface ActiveTaskView {
   childWorkers: ChildWorkerStatus[]
 }
 
+// Which guided actions open the composer for review instead of sending on the first press.
+export type ConfirmMode = 'irreversible' | 'never' | 'always'
+
+export const CONFIRM_MODES: readonly ConfirmMode[] = ['irreversible', 'never', 'always']
+
 export interface WorkspaceSnapshot {
   workspaceId: string | null
   workspaceName: string | null
   branch: string | null
   openspecByDefault: boolean
+  confirmBeforeSend: ConfirmMode
   sessionLocked: boolean
   lockPending: boolean
   // The task is only a guess until the user binds it or sends a guided action.
@@ -188,6 +194,20 @@ export interface ChatTarget {
 
 export interface NewChatTarget {
   kind: 'new'
+  agent: string
+  model?: string | null
+  effort?: string | null
+}
+
+export interface AgentModel {
+  id: string
+  label: string
+  preferred: boolean
+  efforts: { id: string; label: string }[]
+}
+
+export interface ChatModelsInput {
+  workspaceId: string
   agent: string
 }
 
@@ -283,6 +303,8 @@ declare module 'orca' {
     'workspace.bind': { input: ChangeRef & { locale?: Locale }; output: { bound: boolean; message: string } }
     'workspace.reset': { input: { workspaceId: string; locale?: Locale }; output: { reset: boolean; message: string } }
     'chat.context': { input: ChatContextInput | undefined; output: ChatSnapshot }
+    // null: this agent takes no model at launch, or its provider listed none.
+    'chat.models': { input: ChatModelsInput; output: { models: AgentModel[] | null } }
     'message.send': { input: SendMessage; output: SendResult }
     'chat.target': {
       input: ChangeRef & { file: string; item?: string | null; target: MessageTarget; locale?: Locale }

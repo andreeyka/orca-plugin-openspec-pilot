@@ -39,13 +39,14 @@ import {
 } from 'orca'
 import { composeMessage, MAX_NOTE_LENGTH } from './apply'
 import { createTranslator, en, resolveLocale, type Locale, type Translate } from './i18n/index'
-import { instructionFor, procedureInstruction } from './message'
+import { instructionFor, needsConfirmation, procedureInstruction, type GuidedIntent } from './message'
 import { PLUGIN_ABOUT } from './plugin-update'
 import { allTasksComplete } from './changes'
 import { reviewBlockers } from './spec-parser'
 import { sameTarget } from './protocol'
 import type {
   ActiveTaskView,
+  AgentModel,
   ArtifactNode,
   ChangeRef,
   ChangeSpendDetail,
@@ -173,13 +174,22 @@ const destinationsWorkspace = atom<string | null>(null)
 const agentChoice = atom('destination', '', { persist: 'workspace' })
 const previewAgent = atom<string | null>(null)
 type DraftAction = MessageIntent | { kind: 'stale'; reason: string }
+// `subject` names an action sent on the first press; a composer submission has none.
 type Submission =
-  | { kind: 'pending'; request: SendMessage }
-  | { kind: 'finished'; target: MessageTarget; result: SendResult }
+  | { kind: 'pending'; request: SendMessage; subject: string | null }
+  | { kind: 'finished'; target: MessageTarget; result: SendResult; intent: DraftAction; subject: string | null }
+// `models` is undefined while the listing loads, null when the agent offers no choice.
+type ModelCatalog = { key: string; models?: AgentModel[] | null }
+
+const DEFAULT_OPTION = ':default'
+const MODELS_REQUEST = { timeoutMs: 90_000 }
 
 const intent = atom<DraftAction | null>(null)
 const note = atom('')
 const submission = atom<Submission | null>(null)
+const modelCatalog = atom<ModelCatalog | null>(null)
+const modelChoice = atom('newChatModel', '', { persist: 'plugin' })
+const effortChoice = atom('newChatEffort', '', { persist: 'plugin' })
 const isSending = () => read(submission)?.kind === 'pending'
 const expandedChat = atom<string | null>(null)
 const expandedWorkspace = atom<string | null>(null)
@@ -220,6 +230,43 @@ function defaultTabForStep(step: PilotStep): TabId {
 }
 
 const chosenAgent = (): AgentOption | undefined => read(agents).find((agent) => agent.value === read(agentChoice))
+
+const catalogKey = (agent: string): string => `${read(destinationsWorkspace)}:${agent}`
+
+function launchModels(agent: string): AgentModel[] {
+  const catalog = read(modelCatalog)
+  return catalog?.key === catalogKey(agent) ? catalog.models ?? [] : []
+}
+
+// A remembered choice counts only while the open listing still offers it.
+function launchOptions(agent: string): { model: AgentModel | null; effort: string | null } {
+  const model = launchModels(agent).find((entry) => entry.id === read(modelChoice)) ?? null
+  const effort = model?.efforts.find((entry) => entry.id === read(effortChoice))?.id ?? null
+  return { model, effort }
+}
+
+function currentTarget(): MessageTarget | undefined {
+  const target = chosenAgent()?.target
+  if (target?.kind !== 'new') return target
+  const { model, effort } = launchOptions(target.agent)
+  return model ? { ...target, model: model.id, ...(effort ? { effort } : {}) } : target
+}
+
+async function loadModels(): Promise<void> {
+  const workspaceId = read(destinationsWorkspace)
+  const target = chosenAgent()?.target
+  if (!workspaceId || target?.kind !== 'new') return
+  const key = catalogKey(target.agent)
+  if (read(modelCatalog)?.key === key) return
+  set(modelCatalog, { key })
+  let models: AgentModel[] | null = null
+  try {
+    models = (await plugin.request('chat.models', { workspaceId, agent: target.agent }, MODELS_REQUEST)).models
+  } catch {
+    models = null
+  }
+  if (read(modelCatalog)?.key === key) set(modelCatalog, { key, models })
+}
 
 function queryInput(fresh = false) {
   return {
@@ -388,6 +435,8 @@ async function updatePlugin(): Promise<void> {
 }
 
 function refresh(): void {
+  // A listing that failed or went stale is asked for again.
+  set(modelCatalog, null)
   void bootstrap(true)
   if (read(spendShown)) {
     void loadSpendHistory()
@@ -460,6 +509,18 @@ function updateDestinations({ workspaceId, context }: ChatSnapshot): void {
   }
 }
 
+function chooseModel(value: string): void {
+  if (isSending()) return
+  dismissSettledResult()
+  set(modelChoice, value === DEFAULT_OPTION ? '' : value)
+}
+
+function chooseEffort(value: string): void {
+  if (isSending()) return
+  dismissSettledResult()
+  set(effortChoice, value === DEFAULT_OPTION ? '' : value)
+}
+
 function dismissSettledResult(): void {
   const last = read(submission)
   if (last?.kind === 'finished' && last.result.kind !== 'uncertain') set(submission, null)
@@ -474,6 +535,7 @@ function selectAgent(choice: string): void {
   set(preparedSnippet, null)
   set(notice, null)
   revision++
+  void loadModels()
   void load()
 }
 
@@ -584,24 +646,53 @@ function prepare(action: MessageIntent): void {
   set(preparedSnippet, null)
 }
 
-async function submit(action: DraftAction, value: string): Promise<void> {
+// An action goes to an open chat or terminal on the first press. It opens the composer
+// instead while a draft is open, a new chat would start, or it needs review.
+function sendsDirectly(snap: WorkspaceSnapshot, action: GuidedIntent, tr: Translate): boolean {
+  const target = chosenAgent()?.target
+  return !read(intent) && !!target && target.kind !== 'new' && !destinationBlocker(tr) &&
+    !needsConfirmation(snap, action)
+}
+
+function act(action: GuidedIntent, subject: string): void {
+  if (isSending()) return
   const locale = currentLocale()
   const tr = createTranslator(locale)
   const snap = read(snapshot)
-  const target = chosenAgent()?.target
+  const agent = chosenAgent()?.target.agent ?? null
+  if (!snap || !sendsDirectly(snap, action, tr) || procedureBlocker(snap, tr) ||
+      'refused' in instructionFor(snap, action, agent, locale)) {
+    prepare(action)
+    return
+  }
+  void submit(action, '', subject)
+}
+
+async function submit(action: DraftAction, value: string, subject: string | null = null): Promise<void> {
+  const locale = currentLocale()
+  const tr = createTranslator(locale)
+  const snap = read(snapshot)
+  const target = currentTarget()
+  const direct = subject !== null
   if (!snap?.workspaceId || !target || destinationBlocker(tr) || action.kind === 'stale') return
   if (action.kind === 'free') {
     if (isOpenspecEnabled(snap)) return
-  } else if (read(intent) !== action || procedureBlocker(snap, tr)) return
+  } else if ((!direct && read(intent) !== action) || procedureBlocker(snap, tr)) return
   const built = instructionFor(snap, action, target.agent, locale)
   if ('refused' in built) return
   const composed = composeMessage(built.text, value, target.kind === 'terminal', locale)
   if ('refused' in composed) return
   const attempt: Submission = {
     kind: 'pending',
+    subject,
     request: { workspaceId: snap.workspaceId, target, intent: action, command: built.text, note: value, locale }
   }
-  set(note, value)
+  if (direct) {
+    set(notice, null)
+    set(preparedSnippet, null)
+  } else {
+    set(note, value)
+  }
   set(submission, attempt)
   let result: SendResult
   try {
@@ -619,7 +710,7 @@ async function submit(action: DraftAction, value: string): Promise<void> {
     if (!matches) result = { kind: 'uncertain' }
   }
   if (result.kind === 'confirmed') {
-    clearDraft()
+    if (!direct) clearDraft()
     if (target.kind === 'new') set(agentChoice, destinationKey(result.target))
     if (result.lock !== 'none') {
       revision++
@@ -628,7 +719,7 @@ async function submit(action: DraftAction, value: string): Promise<void> {
   } else if (target.kind === 'new' && result.opened?.agent === target.agent) {
     set(agentChoice, destinationKey(result.opened))
   }
-  set(submission, { kind: 'finished', target, result })
+  set(submission, { kind: 'finished', target, result, intent: action, subject })
   void bootstrap(true)
 }
 
@@ -659,6 +750,7 @@ const bootstrap = singleFlight(async (fresh) => {
     set(agents, [])
     set(destinationProblem, messageOf(error))
   }
+  void loadModels()
   await load(fresh)
 })
 
@@ -863,6 +955,47 @@ function ChatTitle({ tr }: { tr: Translate }) {
         <Text size="sm" truncate={!expanded}>{choice.chatTitle}</Text>
       </ListItem>
     </List>
+  )
+}
+
+function NewChatOptions({ tr }: { tr: Translate }) {
+  const target = chosenAgent()?.target
+  if (target?.kind !== 'new') return null
+  const catalog = read(modelCatalog)
+  if (catalog?.key !== catalogKey(target.agent)) return null
+  if (catalog.models === undefined) return <Spinner label={tr('newChat.loadingModels')} />
+  const models = launchModels(target.agent)
+  if (!models.length) return null
+  const { model, effort } = launchOptions(target.agent)
+  const preferred = models.find((entry) => entry.preferred)
+  return (
+    <Stack gap="xs">
+      <Select
+        label={tr('newChat.modelLabel')}
+        value={model?.id ?? DEFAULT_OPTION}
+        options={[
+          {
+            value: DEFAULT_OPTION,
+            label: preferred ? tr('newChat.defaultModelNamed', { name: preferred.label }) : tr('newChat.defaultModel')
+          },
+          ...models.map(({ id, label }) => ({ value: id, label }))
+        ]}
+        disabled={isSending()}
+        onChange={chooseModel}
+      />
+      {model?.efforts.length ? (
+        <Select
+          label={tr('newChat.effortLabel')}
+          value={effort ?? DEFAULT_OPTION}
+          options={[
+            { value: DEFAULT_OPTION, label: tr('newChat.defaultEffort') },
+            ...model.efforts.map(({ id, label }) => ({ value: id, label }))
+          ]}
+          disabled={isSending()}
+          onChange={chooseEffort}
+        />
+      ) : null}
+    </Stack>
   )
 }
 
@@ -1095,7 +1228,7 @@ function ProcedureDeck(props: {
               <Button size="sm" icon={PROCEDURE_ICON[action.id]}
                 variant={emphasized ? 'solid' : 'outline'} tone={emphasized ? 'accent' : 'neutral'}
                 disabled={reason !== null} tooltip={reason ?? action.tooltip ?? tr(`procedure.defaultTooltip.${action.id}`)}
-                onPress={() => prepare({ kind: 'procedure', change: props.change, procedure: action.id })}>
+                onPress={() => act({ kind: 'procedure', change: props.change, procedure: action.id }, action.label)}>
                 {action.label}
               </Button>
             </Box>
@@ -1153,28 +1286,55 @@ function PullRequestsBlock({ task, pending, tr }: { task: ActiveTaskView; pendin
   )
 }
 
-function DeliveryFeedback({ tr }: { tr: Translate }) {
-  const last = read(submission)
-  if (last?.kind !== 'finished') return null
+function deliveryOutcome(
+  last: Extract<Submission, { kind: 'finished' }>,
+  tr: Translate
+): { text: string; tone: Tone } | null {
   const { target, result } = last
-  const action = read(intent)
   if (result.kind === 'refused') {
-    return action?.kind === 'stale' || result.reason === destinationBlocker(tr)
-      ? null : <Text tone="warning" size="xs">{result.reason}</Text>
+    return read(intent)?.kind === 'stale' || result.reason === destinationBlocker(tr)
+      ? null : { tone: 'warning', text: result.reason }
   }
   if (result.kind === 'uncertain') {
-    return <Text tone="warning" size="xs">
-      {tr(target.kind === 'terminal' ? 'composer.terminalNotConfirmed' : 'orcaChat.deliveryNotConfirmed')}
-    </Text>
+    return {
+      tone: 'warning',
+      text: tr(target.kind === 'terminal' ? 'composer.terminalNotConfirmed' : 'orcaChat.deliveryNotConfirmed')
+    }
   }
   const message = tr(result.delivery === 'terminal' ? 'worker.sentToTerminal'
     : result.delivery === 'queued' ? 'orcaChat.queued' : 'orcaChat.sent')
-  return <Text tone="success" size="xs">{target.kind === 'new' ? `${tr('orcaChat.started')} ${message}` : message}</Text>
+  return { tone: 'success', text: target.kind === 'new' ? `${tr('orcaChat.started')} ${message}` : message }
+}
+
+function DeliveryFeedback({ tr }: { tr: Translate }) {
+  const last = read(submission)
+  if (last?.kind === 'pending') {
+    return last.subject ? <Spinner label={`${last.subject} · ${tr('composer.sending')}`} /> : null
+  }
+  const outcome = last ? deliveryOutcome(last, tr) : null
+  if (!last || !outcome) return null
+  return <Text tone={outcome.tone} size="xs">{last.subject ? `${last.subject} · ${outcome.text}` : outcome.text}</Text>
+}
+
+function sameIntent(first: DraftAction, second: GuidedIntent): boolean {
+  if (first.kind === 'procedure') {
+    return second.kind === 'procedure' && first.procedure === second.procedure && first.change === second.change
+  }
+  return first.kind === 'task' && second.kind === 'task' && first.task === second.task && first.change === second.change
+}
+
+// The outcome of an action sent on the first press, shown beside a control far from the actions card.
+function DirectStatus({ action, tr }: { action: GuidedIntent; tr: Translate }) {
+  const last = read(submission)
+  if (!last?.subject || !sameIntent(last.kind === 'pending' ? last.request.intent : last.intent, action)) return null
+  if (last.kind === 'pending') return <Spinner label={tr('composer.sending')} />
+  const outcome = deliveryOutcome(last, tr)
+  return outcome ? <Text tone={outcome.tone} size="xs">{outcome.text}</Text> : null
 }
 
 function Composer({ snap, action, locale, tr }: { snap: WorkspaceSnapshot; action: DraftAction; locale: Locale; tr: Translate }) {
   const destination = chosenAgent()
-  const target = destination?.target
+  const target = currentTarget()
   const free = action.kind === 'free'
   const pending = isSending()
   const built = action.kind === 'stale'
@@ -1248,6 +1408,13 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
   const emphasized = !action || action.kind === 'stale' ? procedures.find(procedure => procedure.primary) : selected
   const step: PilotStep = task?.step ?? 'start'
   const problem = destinationBlocker(tr)
+  const change = task?.change ?? null
+  const ready = procedures.filter(procedure => !procedure.disabledReason)
+  // The composer is one press away only where a stage action would otherwise leave at once.
+  const annotated = !free && !action && ready.some(procedure =>
+    sendsDirectly(snap, { kind: 'procedure', change, procedure: procedure.id }, tr)
+  ) ? ready.find(procedure => procedure.primary) ?? ready[0] : undefined
+  const held = procedureBlocker(snap, tr)
   return (
     <Card>
       <Stack gap="sm">
@@ -1256,17 +1423,27 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
           <DestinationPicker header={false} tr={tr} />
         </Row>
         <ChatTitle tr={tr} />
+        <NewChatOptions tr={tr} />
         {problem && !isSending() ? <Text tone="warning" size="xs">{problem}</Text> : null}
         {!free ? (
           <ProcedureDeck
             checkpoints={task?.checkpoints ?? []}
             emphasized={emphasized?.id}
-            change={task?.change ?? null}
+            change={change}
             procedures={procedures}
-            blocker={procedureBlocker(snap, tr)}
+            blocker={held}
             superpowersBlocked={Boolean(snap.preflight?.superpowers)}
             tr={tr}
           />
+        ) : null}
+        {annotated ? (
+          <Row justify="end">
+            <Button size="xs" variant="ghost" icon="edit" disabled={held !== null}
+              tooltip={held ?? tr('composer.addInstructionsTooltip')}
+              onPress={() => prepare({ kind: 'procedure', change, procedure: annotated.id })}>
+              {tr('composer.addInstructions')}
+            </Button>
+          </Row>
         ) : null}
         {task?.step === 'start' && !free ? <Text muted size="xs">{tr('composer.firstDocument')}</Text> : null}
         {selected ? <Text size="sm" weight="medium">{tr('composer.selectedAction', { action: selected.label })}</Text> : null}
@@ -1336,6 +1513,7 @@ function PointsToReview(props: {
     else groups.set(point.kind, [point])
   }
   const { tr } = props
+  const reconcile: GuidedIntent = { kind: 'procedure', change: props.ref.change, procedure: 'update' }
   return (
     <Stack gap="sm">
       {Array.from(groups, ([kind, entries]) => (
@@ -1366,11 +1544,14 @@ function PointsToReview(props: {
         </Callout>
       ))}
       {props.checkpoints.some(point => point.fixAction === 'update') ? (
-        <Button size="sm" variant="outline" icon="refresh" disabled={props.procBlocker !== null}
-          tooltip={props.procBlocker ?? tr('review.reconcileTooltip')}
-          onPress={() => prepare({ kind: 'procedure', change: props.ref.change, procedure: 'update' })}>
-          {tr('review.reconcile')}
-        </Button>
+        <Stack gap="xs">
+          <Button size="sm" variant="outline" icon="refresh" disabled={props.procBlocker !== null}
+            tooltip={props.procBlocker ?? tr('review.reconcileTooltip')}
+            onPress={() => act(reconcile, tr('review.reconcile'))}>
+            {tr('review.reconcile')}
+          </Button>
+          <DirectStatus action={reconcile} tr={tr} />
+        </Stack>
       ) : null}
     </Stack>
   )
@@ -1580,6 +1761,9 @@ function TaskRow(props: {
   const shortId = item.id ?? taskName(item.text)
   const metadata = pkg.covers.length + pkg.files.length + pkg.dependsOn.length > 0
   const expanded = read(visibleTaskDetails) === position
+  const snap = read(snapshot)
+  const run: GuidedIntent = { kind: 'task', change: props.ref.change, task: item.text }
+  const direct = !!snap && sendsDirectly(snap, run, tr)
   return (
     <Stack gap="xs">
       <Row gap="xs" align="start" justify="between">
@@ -1597,9 +1781,9 @@ function TaskRow(props: {
           ) : null}
           {props.runnable && !item.done ? (
             <IconButton icon="play" size="xs" variant="ghost" label={tr('tasksTab.runTaskLabel', { id: shortId })}
-              tooltip={props.procBlocker ?? tr('tasksTab.runTaskTooltip')}
+              tooltip={props.procBlocker ?? tr(direct ? 'tasksTab.runTaskNowTooltip' : 'tasksTab.runTaskTooltip')}
               disabled={props.procBlocker !== null}
-              onPress={() => prepare({ kind: 'task', change: props.ref.change, task: item.text })} />
+              onPress={() => act(run, tr('composer.taskSubject', { id: shortId }))} />
           ) : null}
           <IconButton icon="terminal" size="xs" variant="ghost" label={tr('tasksTab.targetTaskLabel', { id: shortId })}
             tooltip={props.chatBlocker ?? tr('tasksTab.targetTaskTooltip')}
@@ -1607,6 +1791,7 @@ function TaskRow(props: {
             onPress={() => targetChat(props.ref, 'tasks.md', item.id ? `task ${item.id}` : shortId)} />
         </Box>
       </Row>
+      <DirectStatus action={run} tr={tr} />
       {metadata && expanded ? (
         <Stack gap="xs">
           {pkg.covers.length ? <Text size="xs" muted>{tr('tasksTab.covers', { items: pkg.covers.join(', ') })}</Text> : null}

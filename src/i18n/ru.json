@@ -342,5 +342,22 @@
   "configProblems.taskTemplate": "task должно быть командой с {task}, например \"/opsx:apply {change} only task {task}\"",
   "configProblems.agentName": "agent должно быть именем агента Orca, например \"claude\" или \"codex\"",
   "configProblems.applyAnywhere": "applyAnywhere должно быть true или false",
-  "configProblems.filesExclude": "files.exclude должен быть списком имён папок"
+  "configProblems.filesExclude": "files.exclude должен быть списком имён папок",
+
+  "worker.pluginUpdating": "OpenSpec Pilot обновляется. Отправьте сообщение после обновления.",
+  "pluginUpdate.check.unsafe": "Адрес репозитория в манифесте плагина — не обычный https-адрес, поэтому панель к нему не обращается.",
+  "pluginUpdate.check.unreachable": "Не удалось прочитать теги версий с {host}: хост не ответил вовремя, запросил учётные данные или нет сети.",
+  "pluginUpdate.blocker.dev": "OpenSpec Pilot загружен из папки разработки. Обновите папку через Git и перезагрузите её в Orca.",
+  "pluginUpdate.blocker.several": "Orca показывает несколько копий OpenSpec Pilot. Выполните {cli} plugin list и обновите установленную копию командой {cli} plugin update <ключ-плагина>.",
+  "pluginUpdate.blocker.unavailable": "Панель не получила список плагинов от Orca и не может обновить OpenSpec Pilot. Выполните {cli} plugin list и обновите плагин командой {cli} plugin update <ключ-плагина>.",
+  "pluginUpdate.outcome.updated": "Обновлено с {from} до {to}.",
+  "pluginUpdate.outcome.unchanged": "Orca не установила ничего нового.",
+  "pluginUpdate.outcome.approval": "Версии {to} нужно больше прав, и её надо одобрить. Выполните эту команду в терминале: Orca покажет новые права и как их одобрить.",
+  "pluginUpdate.outcome.failed": "Обновление не удалось. Установлена по-прежнему {from}.",
+  "pluginUpdate.outcome.unconfirmed": "Orca не подтвердила обновление. Выполните эту команду в терминале, чтобы узнать, что произошло.",
+  "pluginUpdate.outcome.unfinished": "Обновление до {to} не сообщило о результате, установлена по-прежнему {from}. Выполните эту команду в терминале, чтобы повторить.",
+  "pluginUpdate.refused.running": "Обновление уже идёт.",
+  "pluginUpdate.refused.sending": "Дождитесь отправки сообщения, затем обновляйте.",
+  "pluginUpdate.refused.nothingNewer": "Новой версии на Git нет. Проверьте ещё раз.",
+  "pluginUpdate.started": "Обновление до {to}. Когда оно закончится, Orca перезагрузит панель."
 }

@@ -5,7 +5,7 @@ import type { AgentState, ChatContext, ChatTarget, NewChatTarget, OpenSession, S
 import type { Runner } from './pull-requests'
 
 const SESSION_PREFIX = 'orca_session_id:'
-const ORCA = process.env.ORCA_CLI_COMMAND || (process.platform === 'linux' ? 'orca-ide' : 'orca')
+export const ORCA_CLI = process.env.ORCA_CLI_COMMAND || (process.platform === 'linux' ? 'orca-ide' : 'orca')
 
 interface LocalWorkspace {
   id: string
@@ -20,7 +20,7 @@ function scope(workspace: LocalWorkspace): string[] {
 }
 
 async function agentCommand(run: Runner, workspace: LocalWorkspace, args: string[], timeoutMs = 10_000) {
-  const raw = await run(ORCA, ['agent', ...args, '--environment', 'local', '--json'], { cwd: workspace.path, timeoutMs })
+  const raw = await run(ORCA_CLI, ['agent', ...args, '--environment', 'local', '--json'], { cwd: workspace.path, timeoutMs })
   const envelope = parseJsonObject(raw)
   return envelope?.ok === true && isRecord(envelope.result) ? envelope.result : null
 }

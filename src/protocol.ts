@@ -232,6 +232,39 @@ export interface SendResult {
   locked?: boolean
 }
 
+export interface PluginUpdateOutcome {
+  tone: 'success' | 'neutral' | 'warning' | 'danger'
+  message: string
+  /** Orca's own explanation, shown verbatim. */
+  detail: string | null
+  /** A command the user can run in a terminal to review or retry the update. */
+  command: string | null
+}
+
+export interface PluginVersionView {
+  installed: string
+  /** The newest `vX.Y.Z` tag on the plugin's repository, or null when unknown or absent. */
+  latest: string | null
+  /** Where the version on Git stands relative to the installed one. */
+  comparison: 'newer' | 'same' | 'behind' | 'unknown'
+  checkedAt: number | null
+  check: 'ok' | 'failed' | 'unsafe' | 'never'
+  checkProblem: string | null
+  autoCheck: boolean
+  releaseUrl: string | null
+  canUpdate: boolean
+  /** Why Update is not offered although Git is ahead. */
+  updateBlocker: string | null
+  updating: boolean
+  /** The result of the last update, reported once. */
+  outcome: PluginUpdateOutcome | null
+}
+
+export interface PluginVersionInput {
+  fresh?: boolean
+  locale?: Locale
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'workspace.get': { input: WorkspaceQueryInput | undefined; output: WorkspaceSnapshot }
@@ -245,8 +278,11 @@ declare module 'orca' {
     'change.edit': { input: ChangeRef & { path: string; locale?: Locale }; output: { opened: boolean; message: string } }
     'change.spend': { input: ChangeRef; output: { spend: ChangeSpendDetail | null } }
     'spend.history': { input: undefined; output: { history: SpendHistory | null } }
+    'plugin.version': { input: PluginVersionInput | undefined; output: PluginVersionView }
+    'plugin.update': { input: { locale?: Locale } | undefined; output: { started: boolean; message: string } }
   }
   interface PluginPanelEvents {
     'board.changed': { at: number }
+    'plugin.version.changed': { at: number }
   }
 }

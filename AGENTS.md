@@ -2,8 +2,9 @@
 
 An Orca plugin for the focused workspace. The worker reads repository files and
 runs `openspec`, `git`, `gh` and `glab`. It uses the local Orca CLI to discover
-agents and deliver reviewed messages to native chats. `src/worker.ts` starts the
-worker, `src/panel.tsx` draws the panel and `src/protocol.ts` defines their contract.
+agents, deliver reviewed messages to native chats and update the plugin on request.
+`src/worker.ts` starts the worker, `src/panel.tsx` draws the panel and
+`src/protocol.ts` defines their contract.
 
 ## This is a public repository
 
@@ -22,6 +23,8 @@ for go in the git-ignored `.private-refs-patterns`, one regex per line.
 ## Rules for the code
 
 - The worker never writes a file. Editing belongs to the editor and the agent.
+  Updating the plugin belongs to Orca: the worker runs `plugin update` through the
+  local Orca CLI only after the user presses **Update**, and never passes `--approve`.
 - Every value typed into a terminal goes through `src/apply.ts` (`applyText`,
   `buildCommand`, `composeMessage`, `buildTargetPrefix`), which refuses control characters.
 - A path the panel sends is used only after it matches a file the worker listed itself.

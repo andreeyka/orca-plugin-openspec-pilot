@@ -5,6 +5,8 @@ export interface RunOptions {
   cwd?: string
   timeoutMs?: number
   allowNonZeroStdout?: boolean
+  /** Variables added to the inherited environment for this command only. */
+  env?: Record<string, string>
 }
 
 export type Runner = (command: string, args: string[], options?: number | RunOptions) => Promise<string | null>

@@ -44,10 +44,18 @@ export interface ParsedChange {
   packages: TaskPackage[]
 }
 
+export type FindingKind = 'validation-error' | 'validation-note' | 'question' | 'missing-spec' |
+  'uncovered' | 'overlap' | 'uncommitted' | 'stale'
+
+export function reviewBlockers(findings: Checkpoint[], action: 'apply' | 'parallel'): Checkpoint[] {
+  return findings.filter(({ kind }) => kind === 'validation-error' ||
+    (action === 'parallel' && (kind === 'overlap' || kind === 'uncommitted')))
+}
+
 export interface Checkpoint {
   id: string
   tone: 'accent' | 'warning'
-  blockingApply: boolean
+  kind: FindingKind
   title: string
   detail: string
   targetFile: string | null
@@ -836,7 +844,7 @@ function parseDepIndices(dependsOn: string[]): number[] {
 
 // The only reading of `Depends on:`. Review checkpoints and the parallel
 // dispatch action must agree on which packages may run at the same time.
-export function buildDependencyReachability(packages: TaskPackage[]): (from: TaskPackage, to: TaskPackage) => boolean {
+function buildDependencyReachability(packages: TaskPackage[]): (from: TaskPackage, to: TaskPackage) => boolean {
   const graph = new Map<number, number[]>()
   for (const pkg of packages) {
     if (pkg.index !== null) {
@@ -869,6 +877,19 @@ export function buildDependencyReachability(packages: TaskPackage[]): (from: Tas
   }
 }
 
+export function* independentPackages(packages: TaskPackage[]) {
+  const candidates = packages.filter(pkg => pkg.parallel &&
+    (pkg.tasks.length === 0 || pkg.tasks.some(task => !task.done)))
+  const dependsOn = buildDependencyReachability(packages)
+  for (const [i, a] of candidates.entries()) {
+    for (let j = i + 1; j < candidates.length; j++) {
+      const b = candidates[j]
+      if (dependsOn(a, b) || dependsOn(b, a)) continue
+      yield { a, b, pairId: `${a.index ?? `row${i}`}-${b.index ?? `row${j}`}` }
+    }
+  }
+}
+
 function slugId(text: string): string {
   const slug = text
     .toLowerCase()
@@ -880,6 +901,8 @@ function slugId(text: string): string {
 export function collectCheckpoints(input: {
   parsed: ParsedChange
   hasTasksFile: boolean
+  listedFiles: string[]
+  metadataOnly: boolean
   skipSpecs: boolean
   validation: { valid: boolean; issues: ValidationIssue[] } | null
   planDirtyForParallel: boolean
@@ -891,14 +914,15 @@ export function collectCheckpoints(input: {
 
   const validationIssues = input.validation?.issues ?? []
   validationIssues.forEach((issue, index) => {
+    if (input.metadataOnly && issue.kind === 'missing-deltas') return
     const isError = issue.level === 'ERROR'
     checkpoints.push({
       id: `validation-${index}`,
       tone: isError ? 'warning' : 'accent',
-      blockingApply: isError,
+      kind: isError ? 'validation-error' : 'validation-note',
       title: tr(isError ? 'checkpoints.validationErrorTitle' : 'checkpoints.validationNoteTitle'),
       detail: issue.path ? `${issue.path}: ${issue.message}` : issue.message,
-      targetFile: 'specs',
+      targetFile: issue.path || null,
       targetItem: issue.path || null,
       fixAction: 'update'
     })
@@ -908,7 +932,7 @@ export function collectCheckpoints(input: {
     checkpoints.push({
       id: `open-question-${index}`,
       tone: 'accent',
-      blockingApply: false,
+      kind: 'question',
       title: tr('checkpoints.openQuestionTitle'),
       detail: question.text,
       targetFile: question.source,
@@ -924,7 +948,7 @@ export function collectCheckpoints(input: {
         checkpoints.push({
           id: `missing-spec-${slugId(capability)}`,
           tone: 'warning',
-          blockingApply: false,
+          kind: 'missing-spec',
           title: tr('checkpoints.missingSpecTitle'),
           detail: tr('checkpoints.missingSpecDetail', { capability }),
           targetFile: 'proposal.md',
@@ -941,7 +965,7 @@ export function collectCheckpoints(input: {
         checkpoints.push({
           id: `uncovered-req-${slugId(req.capability)}-${slugId(req.name)}-${index}`,
           tone: 'warning',
-          blockingApply: false,
+          kind: 'uncovered',
           title: tr('checkpoints.uncoveredReqTitle'),
           detail: tr('checkpoints.uncoveredReqDetail', { capability: req.capability, name: req.name }),
           targetFile: req.file,
@@ -952,47 +976,35 @@ export function collectCheckpoints(input: {
     })
   }
 
-  const parallelPackages = input.parsed.packages.filter(
-    (pkg) => pkg.index !== null && pkg.files.length > 0 && pkg.parallel
-  )
-  const dependsOn = buildDependencyReachability(input.parsed.packages)
   let hasConcurrentPair = false
-
-  for (let i = 0; i < parallelPackages.length; i += 1) {
-    for (let j = i + 1; j < parallelPackages.length; j += 1) {
-      const a = parallelPackages[i]
-      const b = parallelPackages[j]
-      if (dependsOn(a, b) || dependsOn(b, a)) {
-        continue
-      }
-      hasConcurrentPair = true
-      const overlaps: string[] = []
-      for (const fileA of a.files) {
-        for (const fileB of b.files) {
-          if (pathsOverlap(fileA, fileB)) {
-            const pair = fileA === fileB ? fileA : `${fileA} & ${fileB}`
-            if (!overlaps.includes(pair)) {
-              overlaps.push(pair)
-            }
+  for (const { a, b, pairId } of independentPackages(input.parsed.packages)) {
+    hasConcurrentPair = true
+    const overlaps: string[] = []
+    for (const fileA of a.files) {
+      for (const fileB of b.files) {
+        if (pathsOverlap(fileA, fileB)) {
+          const pair = fileA === fileB ? fileA : `${fileA} & ${fileB}`
+          if (!overlaps.includes(pair)) {
+            overlaps.push(pair)
           }
         }
       }
-      if (overlaps.length > 0) {
-        checkpoints.push({
-          id: `parallel-overlap-${a.index}-${b.index}`,
-          tone: 'warning',
-          blockingApply: false,
-          title: tr('checkpoints.parallelOverlapTitle'),
-          detail: tr('checkpoints.parallelOverlapDetail', {
-            titleA: a.title,
-            titleB: b.title,
-            overlaps: overlaps.join(', ')
-          }),
-          targetFile: 'tasks.md',
-          targetItem: `${a.title} / ${b.title}`,
-          fixAction: 'update'
-        })
-      }
+    }
+    if (overlaps.length > 0) {
+      checkpoints.push({
+        id: `parallel-overlap-${pairId}`,
+        tone: 'warning',
+        kind: 'overlap',
+        title: tr('checkpoints.parallelOverlapTitle'),
+        detail: tr('checkpoints.parallelOverlapDetail', {
+          titleA: a.title,
+          titleB: b.title,
+          overlaps: overlaps.join(', ')
+        }),
+        targetFile: 'tasks.md',
+        targetItem: `${a.title} / ${b.title}`,
+        fixAction: 'update'
+      })
     }
   }
 
@@ -1000,7 +1012,7 @@ export function collectCheckpoints(input: {
     checkpoints.push({
       id: 'parallel-plan-uncommitted',
       tone: 'warning',
-      blockingApply: false,
+      kind: 'uncommitted',
       title: tr('checkpoints.uncommittedPlanTitle'),
       detail: tr('checkpoints.uncommittedPlanDetail'),
       targetFile: 'tasks.md',
@@ -1013,7 +1025,7 @@ export function collectCheckpoints(input: {
     checkpoints.push({
       id: 'tasks-older-than-specs',
       tone: 'accent',
-      blockingApply: false,
+      kind: 'stale',
       title: tr('checkpoints.tasksOlderTitle'),
       detail: tr('checkpoints.tasksOlderDetail'),
       targetFile: 'tasks.md',
@@ -1022,5 +1034,9 @@ export function collectCheckpoints(input: {
     })
   }
 
+  const files = new Set(input.listedFiles)
+  for (const finding of checkpoints) {
+    if (finding.targetFile && !files.has(finding.targetFile)) finding.targetFile = null
+  }
   return checkpoints
 }

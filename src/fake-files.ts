@@ -5,14 +5,13 @@ export function fakeFiles(
   mtimes: Record<string, number> = {}
 ): Files & { listed: string[] } {
   const listed: string[] = []
-  const paths = Object.keys(tree)
   return {
     listed,
     list: async (path) => {
       listed.push(path)
       const prefix = `${path}/`
       const children = new Map<string, Entry>()
-      for (const file of paths) {
+      for (const file of Object.keys(tree)) {
         if (file.startsWith(prefix)) {
           const [name, ...rest] = file.slice(prefix.length).split('/')
           const directory = rest.length > 0

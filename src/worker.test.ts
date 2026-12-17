@@ -1,4 +1,5 @@
-import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
+import * as panel from './panel'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { SUPERPOWERS_BLOCK_REASON } from './changes'
 import { fakeFiles } from './fake-files'
@@ -104,7 +105,8 @@ interface SetupOptions {
   focusedId?: () => string
   agent?: string
   noAgent?: boolean
-  rejectStorage?: boolean
+  rejectStorage?: () => boolean
+  rejectTerminal?: boolean
   agentState?: 'working' | 'blocked' | 'waiting' | 'done'
   terminalId?: string | null
   branch?: string
@@ -177,7 +179,10 @@ function setUp(options: SetupOptions = {}) {
     storage: options.storage,
     settings: options.settings,
     results: {
-      ...(options.rejectStorage ? { 'storage.set': () => { throw new Error('Storage unavailable') } } : {}),
+      ...(options.rejectStorage ? { 'storage.set': () => {
+        if (options.rejectStorage?.()) throw new Error('Storage unavailable')
+        return { ok: true } as const
+      } } : {}),
       'workspace.readContext': () => options.unfocused ? null : ({
         workspaceId: options.focusedId?.() ?? options.workspaceId ?? 'w1',
         branch,
@@ -211,7 +216,7 @@ function setUp(options: SetupOptions = {}) {
           }
         ]
       },
-      'terminal.sendText': { accepted: true },
+      'terminal.sendText': { accepted: !options.rejectTerminal },
       'terminal.focus': { focused: true },
       'editor.open': { opened: true }
     }
@@ -281,7 +286,175 @@ test('resolves the focused workspace task, persists lock, parses specs/design/pa
   const withPrs = await worker.request('workspace.pullRequests', undefined)
   assert.equal(withPrs.pullRequestsPending, false)
   assert.equal(withPrs.task?.pullRequests?.[0]?.number, 14)
-  assert.equal(withPrs.task?.step, 'verify-finish')
+  assert.equal(withPrs.task?.step, 'apply')
+  assert.equal(withPrs.task?.procedures[0].id, 'apply')
+  assert.equal(withPrs.task?.pullRequests?.[0]?.url, 'https://github.com/example-org/app/pull/14')
+  await worker.deactivate()
+})
+
+test('the Russian panel follows worker findings and names the active procedure through verification', async () => {
+  const tree = { ...TREE }
+  const { main, host, runs } = setUp({ tree })
+  const worker = await mountWorker(main, { host })
+  const view = await mount(panel, { locale: 'ru-RU', host: mockHost({ requests: {
+    'chat.context': input => worker.request('chat.context', input),
+    'workspace.get': input => worker.request('workspace.get', input),
+    'workspace.pullRequests': input => worker.request('workspace.pullRequests', input)
+  } }) })
+  try {
+    const inspector = { label: 'Инспектор' }
+    const refresh = () => view.press({ label: 'Обновить' })
+    const ready = { text: 'Все задачи выполнены. Можно переходить к проверке.' }
+    assert.equal(view.find(ready), null)
+    assert.equal(view.find({ type: 'Text', text: 'Реализация' })?.props.tone, 'success')
+    assert.ok(view.find({ type: 'Tab', label: 'Ревью (1)' }))
+    await view.select(inspector, 'review')
+    assert.ok(view.find({ text: /Открытый вопрос/ }))
+    assert.ok(view.find({ text: /Should high-contrast follow OS settings/ }))
+    tree[`${CHANGE}/design.md`] = '# Design'
+    tree[`${CHANGE}/tasks.md`] = TASKS_MD.replace('[ ]', '[x]')
+    await refresh()
+    assert.equal(view.find({ type: 'Text', text: 'Проверка' })?.props.tone, 'success')
+    assert.equal(view.find({ type: 'Tab', label: /Ревью/ }), null)
+    assert.equal(view.valueOf(inspector), 'tasks')
+    assert.ok(view.find(ready))
+    await view.press({ text: 'Завершить и архивировать' })
+    assert.equal(view.find({ text: 'Завершить и архивировать' })?.props.icon, 'flag')
+    assert.equal(view.find({ text: 'Проверить по спекам' })?.props.icon, 'check')
+    assert.ok(view.find({ text: 'Выбрано · Завершить и архивировать' }))
+    const field = { label: 'Дополнительные указания' }
+    await view.type(field, 'Проверь тесты')
+    tree[`${CHANGE}/tasks.md`] = TASKS_MD
+    await refresh()
+    assert.equal(view.find(ready), null)
+    assert.equal(view.find({ text: /Выбрано ·/ }), null)
+    assert.ok(view.find({ text: /Проверьте текст и выберите доступное действие/ }))
+    assert.equal(view.valueOf(field), 'Проверь тесты')
+    assert.equal(host.callsOf('terminal.sendText').length, 0)
+    assert.equal(runs.some(row => row[2] === 'send'), false)
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.refusals, [])
+  } finally {
+    await view.unmount()
+    await worker.deactivate()
+  }
+})
+
+test('a live panel follows a single change from locked Start to the last task with an early PR', async () => {
+  const tree: Record<string, string> = {
+    ...BASE_SKILLS, [`${PATH}/openspec/board.json`]: BOARD_JSON, [`${CHANGE}/.openspec.yaml`]: 'schema: spec-driven'
+  }
+  let valid = false
+  const tasksFile = `${CHANGE}/tasks.md`
+  const { main, host, runs } = setUp({
+    tree,
+    commandResponder(cmd, args) {
+      if (cmd === 'openspec' && args[0] === 'validate' && !valid) {
+        const message = tree[tasksFile] ? 'Scenario lacks THEN step' : 'Change must have at least one delta. No deltas found.'
+        return JSON.stringify({ items: [{ valid: false, issues: [{ level: 'ERROR', path: 'file', message }] }] })
+      }
+      return defaultResponder(cmd, args)
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const view = await mount(panel, { host: mockHost({ requests: {
+    'chat.context': () => worker.request('chat.context', undefined),
+    'workspace.get': input => worker.request('workspace.get', input),
+    'workspace.pullRequests': input => worker.request('workspace.pullRequests', input),
+    'message.send': input => worker.request('message.send', input)
+  } }) })
+  try {
+    const refresh = () => view.press({ label: 'Refresh' })
+    const inspector = { label: 'Inspector' }
+    const field = { label: 'Additional instructions' }
+    const tabs = () => view.findAll({ type: 'Tab' }).map(tab => tab.label)
+    const taskMarks = () => view.findAll({ testId: 'task-state' }).map(mark => mark.text)
+    const readiness = { text: 'All tasks complete. Ready for verification.' }
+    assert.ok(view.find({ text: '🔒 OpenSpec' }))
+    assert.ok(view.find({ text: 'Start actions' }))
+    assert.equal(view.find({ text: 'Start ✓' }), null)
+    assert.deepEqual(tabs(), ['Specs', 'Tasks'])
+    await view.press({ text: 'Next artifact: proposal' })
+    await view.type(field, 'Keep accessible colors')
+    tree[`${CHANGE}/proposal.md`] = PROPOSAL_MD
+    await refresh()
+    assert.ok(view.find({ text: 'Build plan actions' }))
+    assert.ok(view.find({ text: 'Start ✓' }))
+    assert.equal(view.find({ text: 'Send to terminal' })?.disabled, true)
+    assert.equal(view.valueOf(field), 'Keep accessible colors')
+
+    tree[`${CHANGE}/design.md`] = '# Design'
+    tree[`${CHANGE}/specs/dark-theme/spec.md`] = SPEC_MD
+    tree[tasksFile] = TASKS_MD.replace('[x]', '[ ]') + '\n~~~md\n- [ ] example\n~~~\n<!-- - [x] comment -->\n'
+    await refresh()
+    assert.ok(view.find({ text: 'Review plan actions' }))
+    assert.ok(view.find({ text: 'app#14' }))
+    assert.ok(view.find({ text: '0 of 2 tasks' }))
+    assert.equal(view.find({ text: 'Start implementation' })?.disabled, true)
+    assert.deepEqual(tabs(), ['Specs', 'Tasks', 'Review (1)'])
+    await view.press({ text: 'Review 1 blocking issue' })
+    assert.equal(view.valueOf(inspector), 'review')
+    assert.ok(view.find({ text: /Scenario lacks THEN step/ }))
+    valid = true
+    await refresh()
+    assert.deepEqual(tabs(), ['Specs', 'Tasks'])
+    assert.equal(view.valueOf(inspector), 'specs')
+    assert.equal(view.find({ text: 'Send to terminal' })?.disabled, true)
+    await view.press({ text: 'Start implementation' })
+    assert.equal(view.valueOf(field), 'Keep accessible colors')
+    assert.equal(host.callsOf('terminal.sendText').length, 0)
+    await view.press({ text: 'Send to terminal' })
+    assert.ok(view.find({ type: 'Card', text: /Sent to terminal/ }))
+    assert.equal(view.find(field), null)
+    tree[tasksFile] = tree[tasksFile].replace('[ ] 1.1', '[x] 1.1')
+    await refresh()
+    assert.ok(view.find({ text: 'Implement actions' }))
+    assert.ok(view.find({ text: 'app#14' }))
+    assert.equal(view.valueOf(inspector), 'tasks')
+    assert.deepEqual(taskMarks(), ['✓', '☐'])
+    assert.equal(view.find(readiness), null)
+    tree[tasksFile] = tree[tasksFile].replace('[ ] 1.2', '[x] 1.2')
+    await refresh()
+    assert.ok(view.find({ text: 'Verify & MR actions' }))
+    assert.ok(view.find({ text: '2 of 2 tasks' }))
+    assert.deepEqual(taskMarks(), ['✓', '✓'])
+    assert.ok(view.find(readiness))
+    assert.equal(host.callsOf('terminal.sendText').length, 1)
+    assert.equal(runs.filter(row => row[2] === 'send').length, 0)
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.refusals, [])
+  } finally {
+    await view.unmount()
+    await worker.deactivate()
+  }
+})
+
+test('a bound Start can continue only the selected plan, including after an external edit', async () => {
+  let done = false
+  const { main, host } = setUp({
+    tree: { ...BASE_SKILLS, [`${CHANGE}/.openspec.yaml`]: 'schema: spec-driven' },
+    commandResponder: (cmd, args) => {
+      if (cmd === 'openspec' && args[0] === 'status') {
+        return JSON.stringify({ isPlanningComplete: false, artifacts: [
+          { id: 'proposal', status: done ? 'done' : 'ready', requires: [] },
+          { id: 'design', status: done ? 'ready' : 'blocked', requires: ['proposal'] }
+        ] })
+      }
+      return defaultResponder(cmd, args)
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const first = await worker.request('workspace.get', undefined)
+  assert.equal(first.task?.step, 'start')
+  assert.equal(first.sessionLocked, true)
+  assert.equal(first.emptyStart, null)
+  assert.equal(first.task?.procedures[0].label, 'Next artifact: proposal')
+  assert.equal(first.task?.procedures.some(action => action.id === 'new'), false)
+  done = true
+  const second = await worker.request('workspace.get', { fresh: true })
+  assert.equal(second.task?.step, 'build-plan')
+  assert.equal(second.task?.change, first.task?.change)
+  assert.equal(second.task?.procedures[0].label, 'Next artifact: design')
   await worker.deactivate()
 })
 
@@ -313,7 +486,7 @@ test('Step 0 empty workspace starts unlocked, respects openspecByDefault, and lo
     command: '$openspec-new-change proj-42-webhook-retries',
     note: ''
   })
-  assert.equal(sent.sent, true)
+  assert.equal(sent.kind, 'confirmed')
   assert.deepEqual(host.callsOf('terminal.sendText'), [
     { terminalId: 't1', text: '$openspec-new-change proj-42-webhook-retries', enter: true }
   ])
@@ -353,8 +526,9 @@ test('native Orca chat accepts a guided message by Orca ID before locking the se
     command: snap.emptyStart?.procedures.find((action) => action.id === 'explore')?.previewCommand ?? '',
     note: ''
   })
-  assert.equal(explored.sent, true)
-  assert.equal(explored.locked, true)
+  assert.equal(explored.kind, 'confirmed')
+  assert.equal(explored.lock, 'saved')
+  assert.equal(explored.delivery, 'queued')
   const delivery = runs.find((row) => row[2] === 'send')
   assert.equal(delivery?.[4], 'orca_session_id:orca-chat-1')
   assert.match(delivery?.[5] ?? '', /^--text=Use the openspec-explore skill/)
@@ -377,7 +551,7 @@ test('native chat receives the single task while pointers remain unsent and reje
     command: '/openspec-apply-change proj-7-dark-mode only task 1.2 Wire persistence and verify reload test passes',
     note: ''
   })
-  assert.equal(taskPrepared.sent, true)
+  assert.equal(taskPrepared.kind, 'confirmed')
   assert.equal(
     runs.find((row) => row[2] === 'send')?.[5],
     '--text=/openspec-apply-change proj-7-dark-mode only task 1.2 Wire persistence and verify reload test passes'
@@ -427,7 +601,7 @@ test('Superpowers conflict hard-blocks procedures and tasks in the worker withou
     command: '',
     note: ''
   })
-  assert.deepEqual(procResult, { sent: false, message: SUPERPOWERS_BLOCK_REASON })
+  assert.deepEqual(procResult, { kind: 'refused', reason: SUPERPOWERS_BLOCK_REASON })
 
   const taskResult = await worker.request('message.send', {
     workspaceId: 'w1',
@@ -436,8 +610,34 @@ test('Superpowers conflict hard-blocks procedures and tasks in the worker withou
     command: '',
     note: ''
   })
-  assert.deepEqual(taskResult, { sent: false, message: SUPERPOWERS_BLOCK_REASON })
+  assert.deepEqual(taskResult, { kind: 'refused', reason: SUPERPOWERS_BLOCK_REASON })
   assert.deepEqual(host.callsOf('terminal.sendText'), [])
+  await worker.deactivate()
+})
+
+test('a dirty parallel plan and overlaps block dispatch alone, including a fresh worker request', async () => {
+  const tree = { ...TREE, [`${CHANGE}/tasks.md`]: TASKS_MD + '\n## 2. More\nFiles: src/theme.ts\nDepends on: none\n\n- [ ] 2.1 Update view\n' }
+  const { main, host } = setUp({
+    tree, commandResponder: (command, args) => {
+      if (command === 'git' && args[0] === 'status') return ' M openspec/changes/proj-7-dark-mode/tasks.md\n'
+      return defaultResponder(command, args)
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const snap = await worker.request('workspace.get', undefined)
+  assert.equal(snap.task?.procedures.find(action => action.id === 'apply')?.disabledReason, null)
+  const parallel = snap.task?.procedures.find(action => action.id === 'parallel')
+  assert.ok(parallel?.disabledReason)
+  assert.ok(snap.task?.checkpoints.some(f => f.kind === 'overlap'))
+  assert.ok(snap.task?.checkpoints.some(f => f.kind === 'uncommitted'))
+  const refused = await worker.request('message.send', {
+    workspaceId: 'w1', target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
+    intent: { kind: 'procedure', change: 'proj-7-dark-mode', procedure: 'parallel' },
+    command: parallel.previewCommand, note: ''
+  })
+  assert.equal(refused.kind, 'refused')
+  assert.equal(refused.reason, parallel.disabledReason)
+  assert.equal(host.callsOf('terminal.sendText').length, 0)
   await worker.deactivate()
 })
 
@@ -477,7 +677,7 @@ test('validation ERROR holds the review-plan Apply gate; clean validation unlock
     command: '',
     note: ''
   })
-  assert.equal(blockedApply.sent, false)
+  assert.equal(blockedApply.kind, 'refused')
   const blockedTask = await worker.request('message.send', {
     workspaceId: 'w1',
     intent: { kind: 'task', change: 'proj-7-dark-mode', task: '1.2 Wire persistence and verify reload test passes' },
@@ -485,8 +685,8 @@ test('validation ERROR holds the review-plan Apply gate; clean validation unlock
     command: '/openspec-apply-change proj-7-dark-mode only task 1.2 Wire persistence and verify reload test passes',
     note: ''
   })
-  assert.equal(blockedTask.sent, false)
-  assert.equal(blockedTask.message, blockedApply.message)
+  assert.equal(blockedTask.kind, 'refused')
+  assert.equal(blockedTask.reason, blockedApply.reason)
   assert.deepEqual(host.callsOf('terminal.sendText'), [])
 
   valid = true
@@ -500,8 +700,29 @@ test('validation ERROR holds the review-plan Apply gate; clean validation unlock
     target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
     command: unlocked.task?.procedures[0]?.previewCommand ?? '', note: ''
   })
-  assert.equal(rechecked.sent, false)
-  assert.equal(rechecked.message, blockedApply.message)
+  assert.equal(rechecked.kind, 'refused')
+  assert.equal(rechecked.reason, blockedApply.reason)
+  assert.deepEqual(host.callsOf('terminal.sendText'), [])
+  await worker.deactivate()
+})
+
+test('both file actions recheck exact membership and reject generic, excluded or stale paths', async () => {
+  const ref = { workspaceId: 'w1', change: 'proj-7-dark-mode' }
+  const tree = { ...TREE, [`${CHANGE}/specs/other/spec.md`]: SPEC_MD,
+    [`${PATH}/openspec/board.json`]: JSON.stringify({ files: { exclude: ['private'] } }),
+    [`${CHANGE}/private/notes.md`]: 'ignored' }
+  const { host, main } = setUp({ tree })
+  const worker = await mountWorker(main, { host })
+  await worker.request('workspace.get', undefined)
+  const target = { kind: 'chat', sessionId: 'demo', agent: 'claude' } as const
+  for (const file of ['specs', '../tasks.md', 'private/notes.md', 'specs/removed/spec.md']) {
+    assert.equal((await worker.request('change.edit', { ...ref, path: file })).opened, false)
+    assert.equal((await worker.request('chat.target', { ...ref, file, target })).preparedText, undefined)
+  }
+  assert.equal(host.callsOf('editor.open').length, 0)
+  assert.equal((await worker.request('change.edit', { ...ref, path: 'specs/other/spec.md' })).opened, true)
+  const result = await worker.request('chat.target', { ...ref, file: 'specs/other/spec.md', target })
+  assert.ok(result.preparedText?.includes('specs/other/spec.md'))
   assert.deepEqual(host.callsOf('terminal.sendText'), [])
   await worker.deactivate()
 })
@@ -607,8 +828,8 @@ test('full-branch <baseRef>..HEAD archive seals workspace across follow-up commi
     command: '',
     note: ''
   })
-  assert.equal(refusedStart.sent, false)
-  assert.match(refusedStart.message, /already completed/)
+  assert.equal(refusedStart.kind, 'refused')
+  assert.match(refusedStart.reason, /already completed/)
   assert.deepEqual(host.callsOf('terminal.sendText'), [])
 
   // Legacy change.files and change.read are removed
@@ -628,7 +849,8 @@ test('a single open task is translated for the target agent; completed or foreig
     command: '$openspec-apply-change proj-7-dark-mode only task 1.2 Wire persistence and verify reload test passes',
     note: ''
   })
-  assert.equal(ok.sent, true)
+  assert.equal(ok.kind, 'confirmed')
+  assert.equal(ok.delivery, 'terminal')
   assert.deepEqual(host.callsOf('terminal.sendText'), [
     {
       terminalId: 't1',
@@ -643,8 +865,8 @@ test('a single open task is translated for the target agent; completed or foreig
     command: '$openspec-apply-change proj-7-dark-mode only task 1.1 Add token palette and verify unit tests pass',
     note: ''
   })
-  assert.equal(done.sent, false)
-  assert.match(done.message, /not an open task/)
+  assert.equal(done.kind, 'refused')
+  assert.match(done.reason, /not an open task/)
   await worker.deactivate()
 })
 
@@ -720,8 +942,9 @@ test('new chat launches once and sends exactly the preview as one argument to it
     context: { kind: 'start', agents: [{ id: 'pi', name: 'Pi', preferred: true }] }
   })
   const sent = await worker.request('message.send', NEW_PROMPT)
-  assert.equal(sent.sent, true, sent.message)
-  assert.deepEqual(sent.opened, { kind: 'chat', agent: 'pi', sessionId: 'created' })
+  assert.equal(sent.kind, 'confirmed')
+  assert.equal(sent.delivery, 'queued')
+  assert.deepEqual(sent.target, { kind: 'chat', agent: 'pi', sessionId: 'created' })
   assert.deepEqual(runs.filter((row) => row[2] === 'launch' || row[2] === 'send').map((row) => row.slice(1)), [
     ['agent', 'launch', '--worktree', 'path:/work/app', '--agent', 'pi', '--surface', 'chat', '--focus', '--environment', 'local', '--json'],
     ['agent', 'send', '--id', 'orca_session_id:created', `--text=${NEW_PROMPT.command}\n\n${NEW_PROMPT.note}`, '--environment', 'local', '--json']
@@ -731,6 +954,38 @@ test('new chat launches once and sends exactly the preview as one argument to it
   await worker.deactivate()
 })
 
+test('native CLI envelopes retain the destination and distinguish refusal from a lost receipt', async () => {
+  const immediate = response({ status: 'accepted', receipt: {
+    orcaSessionId: 'created', requestId: 'request-2', delivery: 'admitted'
+  } })
+  for (const { reply, expected } of [
+    { reply: immediate, expected: 'confirmed' },
+    { reply: accepted('created'), expected: 'confirmed' },
+    { reply: response({ status: 'refused' }), expected: 'refused' },
+    { reply: JSON.stringify({ ok: false, error: { code: 'invalid_argument' } }), expected: 'refused' },
+    { reply: response({ status: 'accepted' }), expected: 'uncertain' },
+    { reply: accepted('other'), expected: 'uncertain' },
+    { reply: JSON.stringify({ ok: false, error: { code: 'runtime_timeout' } }), expected: 'uncertain' },
+    { reply: 'incomplete JSON', expected: 'uncertain' },
+    { reply: null, expected: 'uncertain' }
+  ]) {
+    const { host, main, runs } = newChatSetup(LAUNCHED, reply)
+    const worker = await mountWorker(main, { host })
+    const result = await worker.request('message.send', NEW_PROMPT)
+    assert.equal(result.kind, expected)
+    if (result.kind === 'confirmed') {
+      assert.equal(result.delivery, reply === immediate ? 'accepted' : 'queued')
+      assert.deepEqual(result.target, { kind: 'chat', sessionId: 'created', agent: 'pi' })
+      assert.equal(result.lock, 'saved')
+    } else {
+      assert.equal(result.opened?.sessionId, 'created')
+    }
+    assert.equal(runs.filter(row => row[2] === 'send').length, 1)
+    assert.equal((await worker.request('workspace.get', undefined)).sessionLocked, expected === 'confirmed')
+    await worker.deactivate()
+  }
+})
+
 test('concurrent submissions for one workspace can only launch and send once', async () => {
   const { host, main, runs } = newChatSetup(LAUNCHED, accepted('created'))
   const worker = await mountWorker(main, { host })
@@ -738,8 +993,8 @@ test('concurrent submissions for one workspace can only launch and send once', a
     worker.request('message.send', NEW_PROMPT),
     worker.request('message.send', NEW_PROMPT)
   ])
-  assert.equal(results.filter((result) => result.sent).length, 1)
-  assert.match(results.find((result) => !result.sent)?.message ?? '', /already being sent/)
+  assert.equal(results.filter(result => result.kind === 'confirmed').length, 1)
+  assert.ok(results.some(result => result.kind === 'refused' && /already being sent/.test(result.reason)))
   assert.deepEqual(runs.filter((row) => row[2] === 'launch' || row[2] === 'send').map((row) => row[2]),
     ['launch', 'send'])
   await worker.deactivate()
@@ -756,7 +1011,7 @@ test('terminal fallback, launch failures, missing or wrong receipts never lock o
     const { host, main, runs } = newChatSetup(launch, delivery)
     const worker = await mountWorker(main, { host })
     const result = await worker.request('message.send', NEW_PROMPT)
-    assert.equal(result.sent, false)
+    assert.ok(result.kind !== 'confirmed')
     assert.equal(result.opened?.sessionId, sends ? 'created' : undefined)
     assert.equal(runs.filter((row) => row[2] === 'send').length, sends)
     assert.equal(runs.filter((row) => row[2] === 'launch').length, 1)
@@ -777,7 +1032,7 @@ test('a different workspace, stale preview, unavailable agent and changed stage 
     { ...NEW_PROMPT, note: 'text\u001b[2J' }
   ] as const) {
     const result = await worker.request('message.send', input)
-    assert.equal(result.sent, false)
+    assert.equal(result.kind, 'refused')
   }
   assert.equal(runs.some((row) => row[2] === 'launch' || row[2] === 'send'), false)
   assert.equal(host.data().storage['workspace-lock:w1'], undefined)
@@ -799,8 +1054,8 @@ test('a change of focus during destination lookup cancels both messages and term
   const message = await worker.request('message.send', {
     workspaceId: 'w1', intent: { kind: 'free' }, target, command: '', note: 'Hello'
   })
-  assert.equal(message.sent, false)
-  assert.match(message.message, /focused workspace changed/)
+  assert.equal(message.kind, 'refused')
+  assert.match(message.reason, /focused workspace changed/)
   focused = 'w1'
   const pointer = await worker.request('chat.target', {
     workspaceId: 'w1', change: 'proj-7-dark-mode', file: 'design.md', target
@@ -833,13 +1088,13 @@ test('multiple chats are addressed by Orca ID, never by position, working state 
     workspaceId: 'w1', target: { kind: 'chat', agent: 'claude', sessionId: 'mine' },
     intent: { kind: 'free' }, command: '', note: '--now hello'
   } as const
-  assert.equal((await worker.request('message.send', input)).sent, true)
+  assert.equal((await worker.request('message.send', input)).kind, 'confirmed')
   open = false
-  assert.equal((await worker.request('message.send', input)).sent, false)
+  assert.equal((await worker.request('message.send', input)).kind, 'refused')
   assert.equal((await worker.request('message.send', {
     ...input, target: { ...input.target, agent: 'codex', sessionId: 'other' }
-  })).sent, false)
-  assert.equal((await worker.request('message.send', NEW_PROMPT)).sent, false)
+  })).kind, 'refused')
+  assert.equal((await worker.request('message.send', NEW_PROMPT)).kind, 'refused')
   assert.deepEqual(runs.filter((row) => row[2] === 'send').map((row) => row.slice(3, 6)),
     [['--id', 'orca_session_id:mine', '--text=--now hello']])
   assert.equal(runs.some((row) => row[2] === 'launch' || row[2] === 'installed'), false)
@@ -860,7 +1115,7 @@ test('Orca workspace identity selects a chat whose CLI worktree ID combines the 
     workspaceId, target: { kind: 'chat', agent: 'codex', sessionId: 'orca-chat-1' },
     intent: { kind: 'free' }, command: '', note: 'Hello'
   })
-  assert.equal(result.sent, true)
+  assert.equal(result.kind, 'confirmed')
   assert.equal(runs.find((row) => row[2] === 'send')?.[4], 'orca_session_id:orca-chat-1')
   await worker.deactivate()
 })
@@ -890,7 +1145,7 @@ test('incomplete, duplicate and foreign native sessions never become message des
       workspaceId: 'w1', target: { kind: 'chat', agent: 'claude', sessionId: 'mine' },
       intent: { kind: 'free' }, command: '', note: 'Hello'
     })
-    assert.equal(result.sent, false)
+    assert.equal(result.kind, 'refused')
     assert.equal(runs.some((row) => row[2] === 'launch' || row[2] === 'send'), false)
     await worker.deactivate()
   }
@@ -904,11 +1159,11 @@ test('Free chat stays available with Superpowers and does not lock OpenSpec', as
   const worker = await mountWorker(main, { host })
   const target = { kind: 'chat', agent: 'claude', sessionId: 'orca-chat-1' } as const
   const blocked = await worker.request('message.send', { ...NEW_PROMPT, target })
-  assert.equal(blocked.message, SUPERPOWERS_BLOCK_REASON)
+  assert.deepEqual(blocked, { kind: 'refused', reason: SUPERPOWERS_BLOCK_REASON })
   const free = await worker.request('message.send', {
     workspaceId: 'w1', target, intent: { kind: 'free' }, command: '', note: 'Explore options'
   })
-  assert.equal(free.sent, true)
+  assert.equal(free.kind, 'confirmed')
   assert.deepEqual(runs.filter((row) => row[2] === 'send').map((row) => row[5]), ['--text=Explore options'])
   assert.equal((await worker.request('workspace.get', { agent: 'claude' })).sessionLocked, false)
   await worker.deactivate()
@@ -935,17 +1190,35 @@ test('editing a specification does not seal the workspace until the branch deliv
   await worker.deactivate()
 })
 
+test('a terminal refusal keeps the workspace unlocked', async () => {
+  const { host, main } = setUp({ tree: FRESH_TREE, agent: 'pi', rejectTerminal: true })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('message.send', {
+    ...NEW_PROMPT, target: { kind: 'terminal', agent: 'pi', terminalId: 't1' }, note: ''
+  })
+  assert.equal(result.kind, 'refused')
+  assert.equal((await worker.request('workspace.get', undefined)).sessionLocked, false)
+  assert.equal(host.callsOf('terminal.sendText').length, 1)
+  await worker.deactivate()
+})
+
 test('a storage error after acceptance keeps the lock in memory without repeated sends', async () => {
-  const { host, main, runs } = setUp({ tree: FRESH_TREE, agent: 'pi', rejectStorage: true })
+  let offline = true
+  const { host, main, runs } = setUp({ tree: FRESH_TREE, agent: 'pi', rejectStorage: () => offline })
   const worker = await mountWorker(main, { host })
   const sent = await worker.request('message.send', {
     ...NEW_PROMPT, target: { kind: 'terminal', agent: 'pi', terminalId: 't1' }, note: ''
   })
-  assert.equal(sent.sent, true)
-  assert.equal(sent.locked, true)
+  assert.equal(sent.kind, 'confirmed')
+  assert.equal(sent.lock, 'pending')
+  assert.equal(sent.delivery, 'terminal')
   const state = await worker.request('workspace.get', { agent: 'pi' })
   assert.equal(state.sessionLocked, true)
-  assert.ok(state.problems.some((message) => message.includes('could not save')))
+  assert.equal(state.lockPending, true)
+  offline = false
+  const retried = await worker.request('workspace.get', { agent: 'pi', fresh: true })
+  assert.equal(retried.lockPending, false)
+  assert.equal(retried.sessionLocked, true)
   assert.equal(host.callsOf('terminal.sendText').length, 1)
   assert.equal(runs.some((row) => row[2] === 'send'), false)
   await worker.deactivate()
@@ -999,8 +1272,9 @@ test('worker localizes snapshot, checkpoints, send, target, edit, and chat error
     note: 'Поправь формулировки',
     locale: 'ru'
   })
-  assert.equal(sent.sent, true)
-  assert.equal(sent.message, 'Сообщение поставлено в очередь чата.')
+  assert.equal(sent.kind, 'confirmed')
+  assert.equal(sent.delivery, 'queued')
+  assert.deepEqual(sent.target, target)
   assert.ok(runs.some((row) => row[2] === 'send' && row[5] === '--text=/openspec-update-change proj-7-dark-mode\n\nПоправь формулировки'))
 
   const pointer = await worker.request('chat.target', {

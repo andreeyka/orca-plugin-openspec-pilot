@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { collectCheckpoints, parseChangeArtifacts, pathsOverlap } from './spec-parser'
+import { collectCheckpoints, parseChangeArtifacts, pathsOverlap, reviewBlockers, independentPackages } from './spec-parser'
 
 const SAMPLE_PROPOSAL = `# Proposal
 
@@ -285,12 +285,14 @@ Depends on: 3
   const checkpoints = collectCheckpoints({
     parsed,
     hasTasksFile: true,
+    metadataOnly: false,
+    listedFiles: ['proposal.md', 'design.md', 'specs/auth/oauth/spec.md', 'tasks.md'],
     skipSpecs: false,
     validation: {
       valid: false,
       issues: [
-        { level: 'ERROR', path: 'specs/auth/oauth/spec.md', message: 'Scenario is required' },
-        { level: 'WARNING', path: 'design.md', message: 'Consider noting rollback steps' }
+        { kind: 'diagnostic', level: 'ERROR', path: 'specs/auth/oauth/spec.md', message: 'Scenario is required' },
+        { kind: 'diagnostic', level: 'WARNING', path: 'design.md', message: 'Consider noting rollback steps' }
       ]
     },
     planDirtyForParallel: true,
@@ -301,14 +303,16 @@ Depends on: 3
 
   const valErr = byId.get('validation-0')
   assert.ok(valErr)
-  assert.equal(valErr.blockingApply, true)
+  assert.equal(valErr.kind, 'validation-error')
+  assert.deepEqual(reviewBlockers(checkpoints, 'apply'), [valErr])
+  assert.equal(reviewBlockers(checkpoints, 'parallel').length, 5)
   assert.equal(valErr.tone, 'warning')
-  assert.equal(valErr.targetFile, 'specs')
+  assert.equal(valErr.targetFile, 'specs/auth/oauth/spec.md')
   assert.equal(valErr.fixAction, 'update')
 
   const valWarn = byId.get('validation-1')
   assert.ok(valWarn)
-  assert.equal(valWarn.blockingApply, false)
+  assert.equal(valWarn.kind, 'validation-note')
   assert.equal(valWarn.tone, 'accent')
 
   const openQuestions = checkpoints.filter((cp) => cp.id.startsWith('open-question-'))
@@ -350,6 +354,46 @@ Depends on: 3
   }
 })
 
+test('independent unnumbered sections keep their file checks and respect numeric dependencies', () => {
+  const parsed = parseChangeArtifacts({
+    proposal: null, design: null, specs: [],
+    tasks: [
+      '## 1. Model', 'Files: src/model', '- [ ] Add model',
+      '## View', 'Files: src/model', 'Depends on: 1', '- [ ] Show data',
+      '## Tests', 'Files: src/model/test.ts', 'Depends on: none', '- [ ] Verify changes',
+      '## Examples', 'Files: src/model', '- [x] Write examples'
+    ].join('\n')
+  })
+  const findings = collectCheckpoints({
+    parsed, metadataOnly: false, hasTasksFile: true, listedFiles: ['tasks.md'],
+    planDirtyForParallel: true, skipSpecs: false, validation: null, tasksOlderThanSpecs: false
+  })
+  assert.deepEqual(findings.map(f => f.kind), ['overlap', 'overlap', 'uncommitted'])
+  assert.ok(findings.filter(f => f.kind === 'overlap').every(f => f.detail.includes('Tests')))
+  assert.equal(new Set(findings.map(f => f.id)).size, 3)
+})
+
+test('empty guidance is selective and validation only targets an exact listed file', () => {
+  const finding = (metadataOnly: boolean, listedFiles: string[]) => collectCheckpoints({
+    parsed: parseChangeArtifacts({ proposal: null, tasks: null, design: null, specs: [] }),
+    metadataOnly, listedFiles, hasTasksFile: false, skipSpecs: false, tasksOlderThanSpecs: false,
+    planDirtyForParallel: false,
+    validation: { valid: false, issues: [
+      { kind: 'missing-deltas', level: 'ERROR', path: 'file', message: 'No deltas' },
+      { kind: 'diagnostic', level: 'ERROR', path: 'file', message: 'Plan unreadable' },
+      { kind: 'diagnostic', level: 'WARNING', path: 'specs', message: 'Warning' },
+      { kind: 'diagnostic', level: 'ERROR', path: 'specs/b/spec.md', message: 'Bad scenario' }
+    ] }
+  })
+  assert.equal(finding(true, [])[0].detail, 'file: Plan unreadable')
+  assert.equal(finding(true, []).length, 3)
+  assert.equal(finding(false, ['proposal.md']).length, 4)
+  for (const files of [[], ['specs/a/spec.md'], ['specs/a/spec.md', 'specs/b/spec.md']]) {
+    assert.deepEqual(finding(false, files).map(f => f.targetFile),
+      [null, null, null, files.length === 2 ? 'specs/b/spec.md' : null])
+  }
+})
+
 test('collectCheckpoints suppresses spec checks when skipSpecs is true and ignores serial/sequential plans for dirty check', () => {
   const parsed = parseChangeArtifacts({
     proposal: SAMPLE_PROPOSAL,
@@ -383,12 +427,15 @@ Depends on: serial
   const checkpoints = collectCheckpoints({
     parsed,
     hasTasksFile: true,
+    metadataOnly: false,
+    listedFiles: ['proposal.md', 'design.md', 'specs/auth/oauth/spec.md', 'tasks.md'],
     skipSpecs: true,
     validation: null,
     planDirtyForParallel: true,
     tasksOlderThanSpecs: false
   })
 
+  assert.equal(independentPackages(parsed.packages).next().done, true)
   assert.equal(checkpoints.some((cp) => cp.id.startsWith('missing-spec-')), false)
   assert.equal(checkpoints.some((cp) => cp.id.startsWith('uncovered-req-')), false)
   assert.equal(checkpoints.some((cp) => cp.id.startsWith('parallel-overlap-')), false)
@@ -416,10 +463,12 @@ test('collectCheckpoints and parseChangeArtifacts localize checkpoint copy in Ru
   const checkpoints = collectCheckpoints({
     parsed,
     hasTasksFile: true,
+    listedFiles: ['proposal.md', 'design.md', 'tasks.md', 'specs/offline-queue/spec.md'],
+    metadataOnly: false,
     skipSpecs: false,
     validation: {
       valid: false,
-      issues: [{ level: 'ERROR', path: 'specs/offline-queue/spec.md', message: 'Requirement must contain SHALL' }]
+      issues: [{ kind: 'diagnostic', level: 'ERROR', path: 'specs/offline-queue/spec.md', message: 'Requirement must contain SHALL' }]
     },
     planDirtyForParallel: true,
     tasksOlderThanSpecs: true,

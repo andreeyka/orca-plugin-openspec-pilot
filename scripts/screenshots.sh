@@ -44,7 +44,7 @@ screenshot() {
     -font "$FONT" -fill "$title" -pointsize 40 -annotate +60+120 'OpenSpec Pilot' \
     -fill "$text" -pointsize 24 \
     -annotate +60+175 'Five-stage guided workflow with' -annotate +60+210 'one-way workspace task lock.' \
-    -annotate +60+280 'Calm pre-code Points to review,' -annotate +60+315 'spec cards and task package metadata' \
+    -annotate +60+280 'A Review tab for findings,' -annotate +60+315 'spec sections and a flat task list' \
     -annotate +60+350 'with one-click To chat pointers.' \
     -annotate +60+420 'Parallel Orca worker statuses and' -annotate +60+455 'GitHub / GitLab branch PR & MR links.' \
     -pointsize 18 -annotate +60+760 'Demo data' \

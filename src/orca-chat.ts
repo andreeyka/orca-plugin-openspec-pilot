@@ -20,9 +20,13 @@ function scope(workspace: LocalWorkspace): string[] {
 }
 
 async function agentCommand(run: Runner, workspace: LocalWorkspace, args: string[], timeoutMs = 10_000) {
-  const raw = await run(ORCA, ['agent', ...args, '--environment', 'local', '--json'], { cwd: workspace.path, timeoutMs })
+  const raw = await run(ORCA, ['agent', ...args, '--environment', 'local', '--json'], {
+    cwd: workspace.path, timeoutMs, allowNonZeroStdout: args[0] === 'send'
+  }).catch(() => null)
   const envelope = parseJsonObject(raw)
-  return envelope?.ok === true && isRecord(envelope.result) ? envelope.result : null
+  if (envelope?.ok === true && isRecord(envelope.result)) return { result: envelope.result }
+  const error = envelope?.ok === false && isRecord(envelope.error) ? envelope.error : null
+  return { errorCode: error?.code }
 }
 
 function isState(value: unknown): value is AgentState {
@@ -36,7 +40,7 @@ export async function chatContext(
   locale?: Locale
 ): Promise<ChatContext> {
   const tr = createTranslator(locale)
-  const [{ agents }, live] = await Promise.all([
+  const [{ agents }, { result: live }] = await Promise.all([
     orca.host.call('agents.list', { workspaceId: workspace.id }),
     agentCommand(run, workspace, ['list', ...scope(workspace)])
   ])
@@ -76,7 +80,7 @@ export async function chatContext(
   }
   if (sessions.length) return { kind: 'current', sessions }
   if (!Array.isArray(live?.agents)) return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
-  const available = await agentCommand(run, workspace, ['installed', ...scope(workspace)])
+  const { result: available } = await agentCommand(run, workspace, ['installed', ...scope(workspace)])
   if (!Array.isArray(available?.agents)) return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
   const installed: Extract<ChatContext, { kind: 'start' }>['agents'] = []
   for (const row of available.agents) {
@@ -96,34 +100,38 @@ export async function sendToChat(
   locale?: Locale
 ): Promise<SendResult> {
   const tr = createTranslator(locale)
-  let opened: ChatTarget | undefined
-  let sessionId: string
+  let chat: ChatTarget
   if (target.kind === 'new') {
     // Orca can fall back to a terminal. Keep user input out of the launch until
     // the host confirms a structured chat handle.
-    const launch = await agentCommand(run, workspace, [
+    const { result: launch } = await agentCommand(run, workspace, [
       'launch', ...scope(workspace), '--agent', target.agent, '--surface', 'chat', '--focus'
     ], 20_000)
     const outcome = launch?.outcome
     if (!isRecord(outcome) || outcome.kind !== 'structured' || typeof outcome.handle !== 'string' ||
         !outcome.handle.startsWith(SESSION_PREFIX) || outcome.handle.length === SESSION_PREFIX.length) {
-      return { sent: false, message: tr('orcaChat.launchNotConfirmed') }
+      return { kind: 'refused', reason: tr('orcaChat.launchNotConfirmed') }
     }
-    sessionId = outcome.handle.slice(SESSION_PREFIX.length)
-    opened = { kind: 'chat', agent: target.agent, sessionId }
+    chat = { kind: 'chat', agent: target.agent, sessionId: outcome.handle.slice(SESSION_PREFIX.length) }
   } else {
-    sessionId = target.sessionId
+    chat = target
   }
-  const result = await agentCommand(run, workspace, [
-    'send', '--id', SESSION_PREFIX + sessionId, `--text=${text}`
+  const { result, errorCode } = await agentCommand(run, workspace, [
+    'send', '--id', SESSION_PREFIX + chat.sessionId, `--text=${text}`
   ], 15_000)
+  const opened = target.kind === 'new' ? chat : undefined
+  // The CLI can return a structured error on non-zero exit. Only positive
+  // refusals prove nothing was sent. Timeouts and unfamiliar errors do not.
+  if (result?.status === 'refused' || result?.status === 'rejected' ||
+      errorCode === 'incompatible_runtime' || errorCode === 'invalid_argument') {
+    return { kind: 'refused', opened, reason: tr('orcaChat.refused') }
+  }
   const receipt = result?.receipt
-  if (result?.status !== 'accepted' || !isRecord(receipt) || receipt.orcaSessionId !== sessionId) {
-    return { sent: false, opened, message: tr('orcaChat.deliveryNotConfirmed') }
+  if (result?.status !== 'accepted' || !isRecord(receipt) || receipt.orcaSessionId !== chat.sessionId) {
+    return { kind: 'uncertain', opened }
   }
   return {
-    sent: true,
-    opened,
-    message: receipt.delivery === 'admitted_queued' ? tr('orcaChat.queued') : opened ? tr('orcaChat.started') : tr('orcaChat.sent')
+    kind: 'confirmed', target: chat, lock: 'none',
+    delivery: receipt.delivery === 'admitted_queued' ? 'queued' : 'accepted'
   }
 }

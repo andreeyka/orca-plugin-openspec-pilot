@@ -33,7 +33,14 @@ archive, and pull or merge request tracking.
 The workspace name appears above the branch. Five segments show the stages
 with the current stage emphasized. The actions card contains the buttons for
 that stage. A single chat’s tab title gets its own line under the action heading.
-Hover over the info icon or press it to read a long title.
+Activate that row with the keyboard or pointer to read the full title supplied
+by Orca. A dot and text identify the agent state. Each procedure keeps its
+icon. **Selected action** above the note names the action being prepared.
+Compact stage labels keep the words intact in a narrow panel.
+
+After locking, the header shows a lock next to **OpenSpec**. Use the branch
+control to expand the workspace name, branch and lock explanation. Refresh
+remains available separately. A locked workspace can still be on **Start**.
 
 1. With no agent open, choose an installed agent and press **Start chat** after
    composing. Orca must return a native chat handle before the panel sends any text.
@@ -45,10 +52,17 @@ Hover over the info icon or press it to read a long title.
    Check the selector when changing tabs. The panel never guesses from activity.
 3. With terminal agents only, select an idle terminal and press **Send to terminal**.
    Terminal input must fit on one line. Native chats accept line breaks.
-4. If delivery is uncertain, inspect the conversation before trying again. The panel
-   keeps the draft and never retries automatically. A closed destination requires
-   a fresh choice for a pending draft. The panel does not monitor messages typed
-   in Orca's own composer.
+4. The actions card reports acceptance, a queued message or a refusal. A new chat
+   needs its own matching session receipt. Opening it alone leaves the draft intact.
+   Acceptance clears the draft. It does not mean that the agent finished the task.
+5. If confirmation is missing, check the chat or terminal before trying again.
+   The panel keeps the note through refresh and never retries delivery automatically.
+   A closed destination requires an explicit choice. If the change, stage or
+   instruction changes, review the saved text and select a current action before
+   submitting. Drafts stay in memory only while this workspace is open in the panel.
+6. A separate storage warning means the lock remains in memory. **Refresh** retries
+   saving the lock without sending the message again. The panel does not monitor
+   messages typed in Orca's own composer.
 
 ## Features
 
@@ -69,19 +83,34 @@ Hover over the info icon or press it to read a long title.
   into the target agent's syntax — `/openspec-*` (Claude Code and default slash agents),
   `$openspec-*` (Codex), `/skill:openspec-*` (Kimi and Pi), or natural-language skill prompts
   (Antigravity, Gemini CLI and Rovo Dev).
-- **Calm `Points to review` before code**: combines `openspec validate --strict --json`
+- **Review (N)** appears next to Specs and Tasks when there are findings. The count
+  includes individual findings grouped by kind. Clearing the last one hides Review
+  and restores the stage default if it was selected. Review plan is a workflow
+  stage and can have zero findings. Selecting a tab does not change stages.
+  An action blocked by findings shows the relevant count and a shortcut to Review.
+  The panel combines `openspec validate --strict --json`
   with static checks across `proposal.md`, `specs/**/*.md`, `design.md`, and `tasks.md`
   — surfacing open questions, capabilities missing delta specs, requirements without a
   covering task, overlapping `Files:` across parallel task packages, uncommitted
   parallel plans, and `tasks.md` timestamp drift. Validation `ERROR` issues hold the
-  implementation button until reconciled.
-- **Specification & Task Package Inspector**:
-  - **Specs**: proposal `Why`, declared capabilities, delta requirement cards (`ADDED`,
+  implementation button until reconciled. When the change contains only `.openspec.yaml`, the expected
+  missing-deltas message becomes first-document guidance. Other errors remain
+  visible. File overlaps and an uncommitted parallel plan block parallel dispatch
+  alone. A finding offers editor and chat actions only for an exact listed file.
+  Reconcile depends on the available workflow action and can work without a pointer.
+- **Specification & Task Package Inspector** groups the change name, task count,
+  tabs and active tab content in one panel. Specs opens by default while planning,
+  Tasks during implementation and verification. Manual selection survives refresh
+  for the same change while that tab remains available.
+  - **Specs** shows the proposal’s `Why`, declared capabilities, requirement sections (`ADDED`,
     `MODIFIED`, `REMOVED`, `RENAMED`) with covering task badges and expandable
     `WHEN`/`THEN` scenarios, plus design decisions and open questions — each with
     **To chat ↗** and **Open in editor** actions.
-  - **Tasks**: collapsible task packages showing `Covers:`, `Files:`, and `Depends on:`
-    metadata, per-task run buttons, chat-target buttons, **Open in editor**, and live
+  - **Tasks** lists all tasks in file order, including checked items, without
+    collapsible groups. Read-only markers show open (☐) and completed (✓) tasks.
+    Edit the checkboxes in `tasks.md` to update them. Use a row’s info button to
+    see its section’s `Covers:`, `Files:` and `Depends on:` metadata. The list
+    retains per-task run buttons, chat pointers, **Open in editor**, and live
     **Parallel Orca workers** status badges (`working`, `permission`, `done`, `active`,
     `inactive`) for child worktrees working on the same change or ticket.
 - **Zero-config GitHub & GitLab PR/MR tracking**: inspects `git remote get-url origin`
@@ -118,21 +147,32 @@ text delivery, and plugin-owned settings and storage. It runs the local Orca CLI
 `agent list`, `agent installed`, `agent launch --surface chat` and `agent send`.
 Text travels as a command-line argument and may be visible to other processes
 on the same machine. Avoid entering secrets. Draft text is held in panel memory.
-If Orca cannot save the OpenSpec lock, it remains active until the worker restarts.
-Use **Refresh** to retry saving it without resending the message.
 
 ## Workflow Stages
 
-A green bar and a green caption mark the current stage. Completed stages show a
-full bar and a check mark (✓). Upcoming stages show an empty bar.
+A green bar and a green caption mark the current stage.
+Centered captions omit the step numbers to keep words intact at 320 px.
+Completed stages show a full bar and a check mark (✓). Upcoming stages show
+an empty bar. With all four inspector tabs visible, the spend tab uses the
+short label **Runs** (**Траты** in Russian).
 
 | Stage | When | Primary Procedures |
 |---|---|---|
-| `1. Start` | Fresh workspace with no bound or completed change (excludes changes claimed by sibling Orca workspaces) | `Initialize OpenSpec`, or `Explore decisions`, `Start step by step`, `Draft full plan` (the first accepted guided send locks OpenSpec) |
-| `2. Build plan` | Change bound; required planning artifacts incomplete | `Next artifact`, `Draft remaining plan`, `Clarify decisions` |
-| `3. Review plan` | Planning artifacts complete; `0` tasks ticked | `Start implementation` (held on validation `ERROR`), `Dispatch parallel workers`, `Check plan coherence` |
-| `4. Implement` | Tasks in progress | `Continue implementation`, `Dispatch parallel workers`, `Reconcile plan` |
-| `5. Verify & MR` | All tasks ticked (`done === total > 0`), open PR/MR, or archived/delivered on `<base>..HEAD` | `Verify against specs`, `Finish & archive`; once archived on the branch, the workspace seals in `5. Verify & MR ✓` and blocks starting a second task |
+| `1. Start` | Fresh workspace or bound change with no `done` planning artifact | `Initialize OpenSpec`, or `Explore decisions`, `Start step by step`, `Draft full plan` on a fresh start. Once bound, continue that change with `Next artifact` or planning actions |
+| `2. Build plan` | First document done, plan still incomplete. No commit needed | `Next artifact`, `Draft remaining plan`, `Clarify decisions` |
+| `3. Review plan` | Planning artifacts complete with `0` tasks ticked | `Start implementation` (held on validation `ERROR`), `Dispatch parallel workers`, `Check plan coherence` |
+| `4. Implement` | Tasks in progress, including with an open or draft PR/MR | `Continue implementation`, `Dispatch parallel workers`, `Reconcile plan` |
+| `5. Verify & MR` | Complete plan with all tasks ticked in a nonempty list or a matching merged PR/MR. Archived or delivered changes stay complete | `Verify against specs` and `Finish & archive`. Archiving seals the workspace and prevents starting a second task |
+
+Binding and an accepted guided send lock the workspace independently of progress.
+A ready or skipped artifact does not finish Start. A PR/MR link appears on discovery
+without moving the stage. A configured ticket search with unknown status can still
+hold verification pending a result. With tracking off or automatic discovery
+unavailable, completion needs no request.
+
+At **Verify & MR**, the panel shows “All tasks complete. Ready for verification.”
+below the progress bar when the list contains at least one task and every task
+is checked. The message disappears after archiving or sealing the workspace.
 
 ## Task Package Metadata
 
@@ -150,6 +190,8 @@ Depends on: none
 ```
 
 Plain markdown task lists without metadata lines continue to work normally.
+The task count and workflow stage use the same checkboxes as the Tasks tab.
+Fenced examples, HTML comments and the Workflow follow-up section are excluded.
 
 ## Config
 
@@ -181,7 +223,7 @@ Plain markdown task lists without metadata lines continue to work normally.
 | `resumeLine` | none | Regular expression matching the `Next:` paragraph in `tasks.md` |
 | `ticket` | none | `pattern` matched against change/branch slug, `key` replacement, optional `url` with `{ticket}` |
 | `pullRequests` | `true` (`auto`) | `true` for zero-config branch lookup (`gh` on GitHub, `glab` on GitLab), `false` to disable, or `{ "provider": "github" \| "gitlab", "owner": "example-org", "search": "{ticket} in:title" }` |
-| `procedures` | OpenSpec 2.4 `/opsx:*` templates | Custom command templates for `init`, `explore`, `new`, `continue`, `propose`, `ff`, `update`, `apply`, `parallel`, `verify`, `finish`, and `task` (`{change}`, `{ticket}`, `{branch}`, `{artifact}`, `{task}`); top-level `apply`, `finish`, and `task` remain supported |
+| `procedures` | OpenSpec 2.4 `/opsx:*` templates | Custom command templates for `init`, `explore`, `newChange`, `continueChange`, `propose`, `ff`, `update`, `apply`, `parallelDispatch`, `verify`, `finish`, and `task` (`{change}`, `{ticket}`, `{branch}`, `{artifact}`, `{task}`). Top-level `apply`, `finish`, and `task` remain supported |
 | `files.exclude` | none | Subfolders inside a change skipped when scanning change markdown artifacts |
 | `runs` | off | `true`, or `{ "file": "agent-runs.jsonl", "folders": ["tmp/agent-runs"] }` |
 
@@ -201,7 +243,7 @@ Reads up to the last 20,000 JSON Lines entries (`at`, `model`, `agentType`, `tas
 `costUsd`, `inputTokens`, `cacheWriteTokens`, `cacheReadTokens`, `outputTokens`,
 `durationMs`, `checkFailures`, `isEscalated`) to display a quiet cost summary on the
 task card, per-task/model/agent tables in the **Agent runs** tab, and monthly totals via
-**Spend**.
+**Spend**. With all four tabs visible, **Agent runs** is labeled **Runs** to fit the sidebar.
 
 ## Develop
 

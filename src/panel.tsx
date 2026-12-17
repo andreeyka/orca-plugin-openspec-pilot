@@ -5,7 +5,6 @@ import {
   Button,
   Callout,
   Card,
-  Checkbox,
   Code,
   CodeView,
   Collapsible,
@@ -14,12 +13,15 @@ import {
   Heading,
   IconButton,
   Link,
+  List,
+  ListItem,
   on,
   plugin,
   Progress,
   read,
   Row,
   Select,
+  Separator,
   set,
   Spinner,
   Stack,
@@ -30,6 +32,7 @@ import {
   Text,
   Textarea,
   type IconName,
+  type OrcaNode,
   type PanelContext,
   type TableRow,
   type Tone
@@ -38,6 +41,9 @@ import { composeMessage, MAX_NOTE_LENGTH } from './apply'
 import { createTranslator, en, resolveLocale, type Locale, type Translate } from './i18n/index'
 import { instructionFor, procedureInstruction } from './message'
 import { PLUGIN_ABOUT } from './plugin-update'
+import { allTasksComplete } from './changes'
+import { reviewBlockers } from './spec-parser'
+import { sameTarget } from './protocol'
 import type {
   ActiveTaskView,
   ArtifactNode,
@@ -52,6 +58,8 @@ import type {
   OpenSession,
   MessageIntent,
   MessageTarget,
+  SendMessage,
+  SendResult,
   PilotStep,
   PluginUpdateOutcome,
   PluginVersionView,
@@ -62,6 +70,7 @@ import type {
   Spend,
   SpendHistory,
   TaskPackage,
+  TaskPackageItem,
   WorkspaceSnapshot
 } from './protocol'
 import {
@@ -76,13 +85,13 @@ import {
 
 const REQUEST = { timeoutMs: 60_000 }
 
-// Keep columns equal when possible and leave room for two-line captions in narrow panels.
-export const PILOT_STEPS: { step: PilotStep; index: number; label: string; minWidth?: number }[] = [
-  { step: 'start', index: 1, label: en['steps.start'] },
-  { step: 'build-plan', index: 2, label: en['steps.build-plan'] },
-  { step: 'review-plan', index: 3, label: en['steps.review-plan'], minWidth: 58 },
-  { step: 'apply', index: 4, label: en['steps.apply'], minWidth: 75 },
-  { step: 'verify-finish', index: 5, label: en['steps.verify-finish'], minWidth: 50 }
+// Reserve each locale's longest word and completion mark. The bar insets leave the full 296 px for captions at 320 px.
+export const PILOT_STEPS: { step: PilotStep; index: number; label: string; minWidth: Record<Locale, number> }[] = [
+  { step: 'start', index: 1, label: en['steps.start'], minWidth: { en: 43, ru: 48 } },
+  { step: 'build-plan', index: 2, label: en['steps.build-plan'], minWidth: { en: 43, ru: 48 } },
+  { step: 'review-plan', index: 3, label: en['steps.review-plan'], minWidth: { en: 53, ru: 52 } },
+  { step: 'apply', index: 4, label: en['steps.apply'], minWidth: { en: 75, ru: 85 } },
+  { step: 'verify-finish', index: 5, label: en['steps.verify-finish'], minWidth: { en: 50, ru: 63 } }
 ]
 
 const PROCEDURE_ICON: Record<ProcedureId, IconName> = {
@@ -137,6 +146,10 @@ export const AGENT_STATE_LABEL: Record<AgentState, string> = {
 const currentLocale = (): Locale => resolveLocale(env.locale)
 const currentTranslator = (): Translate => createTranslator(currentLocale())
 
+const AGENT_TONE: Record<AgentState, Tone> = {
+  working: 'warning', blocked: 'warning', waiting: 'success', done: 'success'
+}
+
 const READY_AGENT_STATES = new Set<AgentState>(['waiting', 'done'])
 
 interface AgentOption {
@@ -147,7 +160,7 @@ interface AgentOption {
   state: AgentState | null
 }
 
-const TABS = ['specs', 'tasks', 'runs'] as const
+const TABS = ['specs', 'tasks', 'review', 'runs'] as const
 type TabId = (typeof TABS)[number]
 
 const snapshot = atom<WorkspaceSnapshot | null>(null)
@@ -159,16 +172,22 @@ const destinationProblem = atom<string | null>(null)
 const destinationsWorkspace = atom<string | null>(null)
 const agentChoice = atom('destination', '', { persist: 'workspace' })
 const previewAgent = atom<string | null>(null)
-const intent = atom<MessageIntent | null>(null)
+type DraftAction = MessageIntent | { kind: 'stale'; reason: string }
+type Submission =
+  | { kind: 'pending'; request: SendMessage }
+  | { kind: 'finished'; target: MessageTarget; result: SendResult }
+
+const intent = atom<DraftAction | null>(null)
 const note = atom('')
-const sending = atom(false)
+const submission = atom<Submission | null>(null)
+const isSending = () => read(submission)?.kind === 'pending'
 const expandedChat = atom<string | null>(null)
+const expandedWorkspace = atom<string | null>(null)
 let revision = 0
 let lastLocale: Locale | null = null
 const openspecToggle = atom('openspecEnabled', '', { persist: 'workspace' })
 const selectedChange = atom('selectedChange', '', { persist: 'workspace' })
-const activeTab = atom<TabId>('specs')
-const manualTabChange = atom<string | null>(null)
+const manualTab = atom<(ChangeRef & { tab: TabId }) | null>(null)
 const spendChangeKey = atom<string | null>(null)
 const spendDetail = atom<ChangeSpendDetail | null>(null)
 const spendShown = atom(false)
@@ -238,23 +257,27 @@ async function loadSpendHistory(): Promise<void> {
   }
 }
 
+function tabAvailable(tab: TabId, task: ActiveTaskView): boolean {
+  if (tab === 'review') return task.checkpoints.length > 0
+  if (tab === 'runs') return task.spend !== null
+  return true
+}
+
 function syncTaskTabAndResources(next: WorkspaceSnapshot, forceReload = false): void {
   const task = next.task
-  if (!task || !next.workspaceId) {
-    return
+  const choice = read(manualTab)
+  if (choice && (!task || next.workspaceId !== choice.workspaceId || task.change !== choice.change ||
+      !tabAvailable(choice.tab, task))) {
+    set(manualTab, null)
   }
-  if (read(manualTabChange) !== task.change) {
-    set(activeTab, defaultTabForStep(task.step))
-  } else if (read(activeTab) === 'runs' && task.spend === null) {
-    set(activeTab, defaultTabForStep(task.step))
-  }
+  if (!task || !next.workspaceId) return
   const ref: ChangeRef = { workspaceId: next.workspaceId, change: task.change }
   const key = `${ref.workspaceId}:${ref.change}`
   if (read(spendChangeKey) && read(spendChangeKey) !== key) {
     set(spendChangeKey, null)
     set(spendDetail, null)
   }
-  if (read(activeTab) === 'runs' && task.spend !== null) {
+  if (read(manualTab)?.tab === 'runs' && task.spend !== null) {
     void loadSpendDetail(ref, forceReload)
   }
 }
@@ -286,7 +309,7 @@ const loadPullRequests = singleFlight(async (fresh) => {
   try {
     const next = await plugin.request('workspace.pullRequests', queryInput(fresh), REQUEST)
     if (request !== revision || next.workspaceId !== read(snapshot)?.workspaceId) return
-    set(snapshot, next)
+    acceptSnapshot(next)
     syncTaskTabAndResources(next)
   } catch {
     const current = read(snapshot)
@@ -303,9 +326,8 @@ const loadWorkspace = singleFlight(async (fresh) => {
   try {
     next = await plugin.request('workspace.get', query, REQUEST)
     if (request !== revision) return
-    if (read(snapshot)?.workspaceId && next.workspaceId !== read(snapshot)?.workspaceId) clearDraft()
+    acceptSnapshot(next, query.agent)
     set(previewAgent, query.agent)
-    set(snapshot, next)
     set(failure, null)
   } catch (error) {
     set(failure, messageOf(error))
@@ -353,7 +375,7 @@ function toggleVersion(): void {
 }
 
 async function updatePlugin(): Promise<void> {
-  if (read(sending) || read(versionView)?.updating) return
+  if (isSending() || read(versionView)?.updating) return
   set(versionOutcome, null)
   set(versionNotice, null)
   try {
@@ -413,11 +435,10 @@ function updateDestinations({ workspaceId, context }: ChatSnapshot): void {
   let options: AgentOption[] = []
   if (context.kind === 'current') {
     options = context.sessions.map(({ target, title, state }) => {
-      const chatTitle = target.kind === 'chat' ? tabTitle(title, tr) : null
       return {
         value: destinationKey(target), target, state,
-        chatTitle,
-        label: target.kind === 'chat' ? chatLabel(target, chatTitle!, context.sessions, tr)
+        chatTitle: target.kind === 'chat' ? title.trim() || null : null,
+        label: target.kind === 'chat' ? chatLabel(target, tabTitle(title, tr), context.sessions, tr)
           : `${agentKindLabel(target.agent, tr)} · ${cleanTitle(title) || tr('destinations.defaultTerminal')} · ${tr(`agentState.${state}`)}`
       }
     })
@@ -439,8 +460,14 @@ function updateDestinations({ workspaceId, context }: ChatSnapshot): void {
   }
 }
 
+function dismissSettledResult(): void {
+  const last = read(submission)
+  if (last?.kind === 'finished' && last.result.kind !== 'uncertain') set(submission, null)
+}
+
 function selectAgent(choice: string): void {
-  if (read(sending)) return
+  if (isSending()) return
+  dismissSettledResult()
   set(agentChoice, choice)
   set(expandedChat, null)
   set(destinationProblem, null)
@@ -451,23 +478,20 @@ function selectAgent(choice: string): void {
 }
 
 function chooseWorkspaceChange(change: string): void {
-  clearDraft()
+  if (isSending()) return
   revision++
   set(selectedChange, change)
-  set(manualTabChange, null)
+  set(manualTab, null)
   void load()
 }
 
 function switchTab(nextValue: string): void {
-  const next = TABS.find((known) => known === nextValue) ?? 'specs'
-  set(activeTab, next)
+  const tab = TABS.find(known => known === nextValue)
   const snap = read(snapshot)
-  if (snap?.task && snap.workspaceId) {
-    set(manualTabChange, snap.task.change)
-    if (next === 'runs' && snap.task.spend !== null) {
-      void loadSpendDetail({ workspaceId: snap.workspaceId, change: snap.task.change })
-    }
-  }
+  if (!tab || !snap?.task || !snap.workspaceId || !tabAvailable(tab, snap.task)) return
+  const ref = { workspaceId: snap.workspaceId, change: snap.task.change }
+  set(manualTab, { ...ref, tab })
+  if (tab === 'runs') void loadSpendDetail(ref)
 }
 
 function recordDispatchResult(result: { message: string; preparedText?: string | null }): void {
@@ -486,56 +510,93 @@ async function editFile(ref: ChangeRef, path: string): Promise<void> {
 function clearDraft(): void {
   set(intent, null)
   set(note, '')
+  set(submission, null)
+}
+
+function acceptSnapshot(next: WorkspaceSnapshot, agent = read(previewAgent)): void {
+  const previous = read(snapshot)
+  const action = read(intent)
+  if (previous?.workspaceId && next.workspaceId !== previous.workspaceId) {
+    clearDraft()
+  } else if (previous && action && action.kind !== 'stale') {
+    // Detach once. A later refresh must not silently reselect a recovered action.
+    const locale = currentLocale()
+    const tr = createTranslator(locale)
+    const before = instructionFor(previous, action, read(previewAgent), locale)
+    const after = instructionFor(next, action, agent, locale)
+    const changed = (previous.task?.step ?? 'start') !== (next.task?.step ?? 'start') ||
+      (agent === read(previewAgent) && 'text' in before && 'text' in after && before.text !== after.text)
+    if ('refused' in after || changed) {
+      const reason = 'refused' in after ? after.refused : tr('composer.stageChanged')
+      set(intent, { kind: 'stale', reason })
+    }
+  } else if (previous && !isOpenspecEnabled(previous) && isOpenspecEnabled(next) && read(note)) {
+    set(intent, { kind: 'stale', reason: currentTranslator()('composer.locked') })
+  }
+  set(snapshot, next)
 }
 
 function toggleWorkflow(enabled: boolean): void {
-  if (read(sending) || read(snapshot)?.sessionLocked) return
+  if (isSending() || read(snapshot)?.sessionLocked) return
   clearDraft()
   set(notice, null)
   set(openspecToggle, enabled ? 'on' : 'off')
 }
 
 function prepare(action: MessageIntent): void {
-  if (read(sending)) return
+  if (isSending()) return
   set(intent, action)
+  dismissSettledResult()
   set(notice, null)
   set(preparedSnippet, null)
 }
 
-async function submit(action: MessageIntent, value: string): Promise<void> {
+async function submit(action: DraftAction, value: string): Promise<void> {
   const locale = currentLocale()
   const tr = createTranslator(locale)
   const snap = read(snapshot)
   const target = chosenAgent()?.target
-  if (!snap?.workspaceId || !target || read(sending) || destinationBlocker(tr)) return
-  if (action.kind !== 'free' && read(previewAgent) !== target.agent) return
+  if (!snap?.workspaceId || !target || destinationBlocker(tr) || action.kind === 'stale') return
+  if (action.kind === 'free') {
+    if (isOpenspecEnabled(snap)) return
+  } else if (read(intent) !== action || procedureBlocker(snap, tr)) return
   const built = instructionFor(snap, action, target.agent, locale)
   if ('refused' in built) return
   const composed = composeMessage(built.text, value, target.kind === 'terminal', locale)
   if ('refused' in composed) return
-  set(note, value)
-  set(sending, true)
-  set(notice, null)
-  try {
-    const result = await plugin.request('message.send', {
-      workspaceId: snap.workspaceId, target, intent: action, command: built.text, note: value, locale
-    }, { timeoutMs: 120_000 })
-    if (read(snapshot)?.workspaceId !== snap.workspaceId) return
-    if (result.opened) set(agentChoice, destinationKey(result.opened))
-    if (result.sent) {
-      clearDraft()
-      if (result.locked) {
-        revision++
-        set(snapshot, { ...(read(snapshot) ?? snap), sessionLocked: true })
-      }
-    }
-    recordDispatchResult(result)
-  } catch {
-    set(notice, tr('composer.deliveryNotConfirmed'))
-  } finally {
-    set(sending, false)
-    void bootstrap(true)
+  const attempt: Submission = {
+    kind: 'pending',
+    request: { workspaceId: snap.workspaceId, target, intent: action, command: built.text, note: value, locale }
   }
+  set(note, value)
+  set(submission, attempt)
+  let result: SendResult
+  try {
+    result = await plugin.request('message.send', attempt.request, { timeoutMs: 120_000 })
+  } catch {
+    result = { kind: 'uncertain' }
+  }
+  // A workspace can be left and revisited before the old request resolves.
+  const current = read(snapshot)
+  if (read(submission) !== attempt || current?.workspaceId !== snap.workspaceId) return
+  if (result.kind === 'confirmed') {
+    const matches = target.kind === 'new'
+      ? result.target.kind === 'chat' && result.target.agent === target.agent
+      : sameTarget(target, result.target)
+    if (!matches) result = { kind: 'uncertain' }
+  }
+  if (result.kind === 'confirmed') {
+    clearDraft()
+    if (target.kind === 'new') set(agentChoice, destinationKey(result.target))
+    if (result.lock !== 'none') {
+      revision++
+      set(snapshot, { ...current, sessionLocked: true, lockPending: result.lock === 'pending' })
+    }
+  } else if (target.kind === 'new' && result.opened?.agent === target.agent) {
+    set(agentChoice, destinationKey(result.opened))
+  }
+  set(submission, { kind: 'finished', target, result })
+  void bootstrap(true)
 }
 
 async function targetChat(ref: ChangeRef, file: string, item?: string | null): Promise<void> {
@@ -590,7 +651,7 @@ export function setup(ctx: PanelContext): void {
         clearDraft()
         set(snapshot, null)
         set(agents, [])
-        set(manualTabChange, null)
+        set(manualTab, null)
         set(spendChangeKey, null)
         set(spendDetail, null)
         set(notice, null)
@@ -603,7 +664,7 @@ export function setup(ctx: PanelContext): void {
 }
 
 function destinationBlocker(tr: Translate): string | null {
-  if (read(sending)) return tr('blockers.sending')
+  if (isSending()) return tr('blockers.sending')
   if (read(versionView)?.updating) return tr('blockers.pluginUpdating')
   if (read(destinationsWorkspace) !== read(snapshot)?.workspaceId) {
     return read(destinationProblem) ?? tr('blockers.checkingWorkspace')
@@ -617,7 +678,7 @@ function destinationBlocker(tr: Translate): string | null {
 function procedureBlocker(snap: WorkspaceSnapshot, tr: Translate): string | null {
   if (snap.workspaceSealed) return tr('blockers.workspaceSealed')
   if (snap.preflight?.superpowers) return tr('blockers.superpowers')
-  if (read(sending)) return tr('blockers.sending')
+  if (isSending()) return tr('blockers.sending')
   if (read(versionView)?.updating) return tr('blockers.pluginUpdating')
   const destination = chosenAgent()
   if (!destination) return null
@@ -711,8 +772,8 @@ function VersionCard({ locale, tr }: { locale: Locale; tr: Translate }) {
               variant="solid"
               tone="accent"
               icon="download"
-              disabled={read(sending) || updating || checking}
-              tooltip={read(sending) ? tr('blockers.sending') : tr('version.updateTooltip', { latest })}
+              disabled={isSending() || updating || checking}
+              tooltip={isSending() ? tr('blockers.sending') : tr('version.updateTooltip', { latest })}
               onPress={updatePlugin}
             >
               {tr('version.update', { latest })}
@@ -730,7 +791,12 @@ function DestinationPicker({ header, tr }: { header: boolean; tr: Translate }) {
   const choice = chosenAgent()
   const multiple = options.length > 1 && options[0].target.kind !== 'new'
   if (!header && choice?.target.kind === 'chat' && choice.state) {
-    return <Text muted size="xs">{`${agentKindLabel(choice.target.agent, tr)} · ${tr(`agentState.${choice.state}`)}`}</Text>
+    return (
+      <Row gap="xs" align="center">
+        <Text tone={AGENT_TONE[choice.state]} size="xs">●</Text>
+        <Text muted size="xs">{`${agentKindLabel(choice.target.agent, tr)} · ${tr(`agentState.${choice.state}`)}`}</Text>
+      </Row>
+    )
   }
   if (header !== multiple || options.length === 0) return null
   if (choice && options.length === 1) return <Text muted size="xs" truncate>{choice.label}</Text>
@@ -746,7 +812,7 @@ function DestinationPicker({ header, tr }: { header: boolean; tr: Translate }) {
       value={choice?.value ?? ''}
       placeholder={placeholder}
       options={options.map(({ value, label }) => ({ value, label }))}
-      disabled={read(sending)}
+      disabled={isSending()}
       onChange={selectAgent}
     />
   )
@@ -757,17 +823,12 @@ function ChatTitle({ tr }: { tr: Translate }) {
   if (read(agents).length !== 1 || !choice?.chatTitle) return null
   const expanded = read(expandedChat) === choice.value
   return (
-    <Row align="center" gap="xs">
-      <IconButton
-        icon={expanded ? 'collapse' : 'info'}
-        variant="ghost"
-        size="xs"
-        label={expanded ? tr('destinations.collapseChatTitle') : tr('destinations.expandChatTitle')}
-        tooltip={choice.chatTitle}
-        onPress={() => set(expandedChat, expanded ? null : choice.value)}
-      />
-      <Text muted size="xs" truncate={!expanded}>{choice.chatTitle}</Text>
-    </Row>
+    <List label={tr('destinations.chatTitle')}>
+      <ListItem icon={expanded ? 'collapse' : 'expand'}
+        onPress={() => set(expandedChat, expanded ? null : choice.value)}>
+        <Text size="sm" truncate={!expanded}>{choice.chatTitle}</Text>
+      </ListItem>
+    </List>
   )
 }
 
@@ -817,7 +878,7 @@ function PreflightBanners({ snap, tr }: { snap: WorkspaceSnapshot; tr: Translate
               <Button
                 size="sm"
                 variant="outline"
-                disabled={read(sending)}
+                disabled={isSending()}
                 tooltip={tr('preflight.turnOffOpenspecTooltip')}
                 onPress={() => toggleWorkflow(false)}
               >
@@ -858,24 +919,26 @@ function PreflightBanners({ snap, tr }: { snap: WorkspaceSnapshot; tr: Translate
   return null
 }
 
-function StepStepper({ current, completed, tr }: { current: PilotStep; completed: boolean; tr: Translate }) {
+function StepStepper({ current, completed, tr, locale }: {
+  current: PilotStep; completed: boolean; tr: Translate; locale: Locale
+}) {
   const activeIndex = PILOT_STEPS.find((entry) => entry.step === current)?.index ?? 1
   return (
-    <Box direction="row" align="start" gap="xs">
+    <Box direction="row" align="start" gap="none">
       {PILOT_STEPS.map((entry) => {
         const label = tr(`steps.${entry.step}`)
         const done = completed || entry.index < activeIndex
         const here = !completed && entry.index === activeIndex
         // Row centers each wrapped line. Keep the check mark attached to the last word.
-        const caption = `${entry.index}. ${label}${done ? '\u00a0✓' : ''}`
+        const caption = `${label}${done ? '\u200a✓' : ''}`
         return (
-          <Box key={entry.step} width={0} minWidth={entry.minWidth} grow gap="xs">
-            <Box height={20} justify="center" align="stretch">
+          <Box key={entry.step} width={0} minWidth={entry.minWidth[locale]} grow align="center" gap="xs">
+            <Box width="94%" height={20} justify="center" align="stretch">
               {here ? (
                 // Same thickness as the Progress bars beside it; only the colour marks the current stage.
                 <Box height={8} radius="full" background="success" border="success" />
               ) : (
-                <Progress label={tr('steps.completion', { label })} labelHidden value={done ? 100 : 0} />
+                <Progress label={tr('steps.completion', { label: `${entry.index}. ${label}` })} labelHidden value={done ? 100 : 0} />
               )}
             </Box>
             <Row justify="center" gap="xs" wrap>
@@ -898,9 +961,25 @@ function StepStepper({ current, completed, tr }: { current: PilotStep; completed
   )
 }
 
+function ReviewLink({ points, action, tr }: { tr: Translate; points: Checkpoint[]; action: 'apply' | 'parallel' }) {
+  const blockers = reviewBlockers(points, action)
+  if (!blockers.length) return null
+  const subject = tr(action === 'apply' ? 'review.applyBlocked' : 'review.parallelBlocked')
+  return (
+    <Row gap="xs" align="center" wrap>
+      <Text size="xs" tone="warning">{`${subject} · ${blockers[0].title}`}</Text>
+      <Button size="xs" variant="outline" tooltip={tr('review.blockersTooltip')} onPress={() => switchTab('review')}>
+        {tr('review.blockers', { count: blockers.length })}
+      </Button>
+    </Row>
+  )
+}
+
 function ProcedureDeck(props: {
+  checkpoints: Checkpoint[]
   change: string | null
   procedures: ProcedureAction[]
+  emphasized: ProcedureId | undefined
   blocker: string | null
   superpowersBlocked: boolean
   tr: Translate
@@ -909,30 +988,32 @@ function ProcedureDeck(props: {
     return null
   }
   const { tr } = props
-  const selected = read(intent)
-  const heldReason = props.procedures.find((action) => action.primary && action.disabledReason)?.disabledReason ?? null
+  const held = props.procedures.find(action => action.primary && action.disabledReason)
   return (
     <Stack gap="xs">
-      <Row gap="xs" wrap>
-        {props.procedures.map((action) => {
+      <Box direction="row" gap="sm" wrap>
+        {props.procedures.map(action => {
           const reason = action.disabledReason ?? props.blocker
+          const emphasized = action.id === props.emphasized
           return (
-            <Button
-              key={action.id}
-              size="sm"
-              icon={PROCEDURE_ICON[action.id]}
-              variant={(selected ? selected.kind === 'procedure' && selected.procedure === action.id : action.primary) ? 'solid' : 'outline'}
-              disabled={reason !== null}
-              tooltip={reason ?? action.tooltip ?? tr(`procedure.defaultTooltip.${action.id}`)}
-              onPress={() => prepare({ kind: 'procedure', change: props.change, procedure: action.id })}
-            >
-              {action.label}
-            </Button>
+            <Box key={action.id} minWidth={164} grow align="stretch">
+              <Button size="sm" icon={PROCEDURE_ICON[action.id]}
+                variant={emphasized ? 'solid' : 'outline'} tone={emphasized ? 'accent' : 'neutral'}
+                disabled={reason !== null} tooltip={reason ?? action.tooltip ?? tr(`procedure.defaultTooltip.${action.id}`)}
+                onPress={() => prepare({ kind: 'procedure', change: props.change, procedure: action.id })}>
+                {action.label}
+              </Button>
+            </Box>
           )
         })}
-      </Row>
-      {heldReason && !props.superpowersBlocked ? (
-        <Text muted size="xs">{heldReason}</Text>
+      </Box>
+      {props.procedures.map(action =>
+        action.disabledReason && (action.id === 'apply' || action.id === 'parallel') ?
+          <ReviewLink key={action.id} action={action.id} points={props.checkpoints} tr={tr} /> : null
+      )}
+      {held?.disabledReason && !props.superpowersBlocked &&
+       !((held.id === 'apply' || held.id === 'parallel') && reviewBlockers(props.checkpoints, held.id).length) ? (
+        <Text muted size="xs">{held.disabledReason}</Text>
       ) : null}
     </Stack>
   )
@@ -977,14 +1058,36 @@ function PullRequestsBlock({ task, pending, tr }: { task: ActiveTaskView; pendin
   )
 }
 
-function Composer({ snap, action, locale, tr }: { snap: WorkspaceSnapshot; action: MessageIntent; locale: Locale; tr: Translate }) {
+function DeliveryFeedback({ tr }: { tr: Translate }) {
+  const last = read(submission)
+  if (last?.kind !== 'finished') return null
+  const { target, result } = last
+  const action = read(intent)
+  if (result.kind === 'refused') {
+    return action?.kind === 'stale' || result.reason === destinationBlocker(tr)
+      ? null : <Text tone="warning" size="xs">{result.reason}</Text>
+  }
+  if (result.kind === 'uncertain') {
+    return <Text tone="warning" size="xs">
+      {tr(target.kind === 'terminal' ? 'composer.terminalNotConfirmed' : 'orcaChat.deliveryNotConfirmed')}
+    </Text>
+  }
+  const message = tr(result.delivery === 'terminal' ? 'worker.sentToTerminal'
+    : result.delivery === 'queued' ? 'orcaChat.queued' : 'orcaChat.sent')
+  return <Text tone="success" size="xs">{target.kind === 'new' ? `${tr('orcaChat.started')} ${message}` : message}</Text>
+}
+
+function Composer({ snap, action, locale, tr }: { snap: WorkspaceSnapshot; action: DraftAction; locale: Locale; tr: Translate }) {
   const destination = chosenAgent()
   const target = destination?.target
   const free = action.kind === 'free'
-  const pending = read(sending)
-  const built = instructionFor(snap, action, target?.agent ?? null, locale)
+  const pending = isSending()
+  const built = action.kind === 'stale'
+    ? { refused: tr('composer.staleNote', { reason: action.reason }) }
+    : instructionFor(snap, action, target?.agent ?? null, locale)
   const preview = 'refused' in built ? built : composeMessage(built.text, read(note), target?.kind === 'terminal', locale)
   const problem = destinationBlocker(tr) ?? (free ? null : procedureBlocker(snap, tr))
+  const disabled = problem !== null || 'refused' in preview
   const label = target?.kind === 'new' ? tr('composer.startChatWith', { agentName: agentKindLabel(target.agent, tr) })
     : target?.kind === 'terminal' ? tr('composer.sendToTerminal') : tr('composer.sendToChat')
   const hint = target?.kind === 'new' ? tr('composer.firstMessageHint')
@@ -998,7 +1101,10 @@ function Composer({ snap, action, locale, tr }: { snap: WorkspaceSnapshot; actio
         labelHidden
         placeholder={tr(free ? 'composer.freePlaceholder' : 'composer.guidedPlaceholder')}
         value={read(note)}
-        onChange={(value) => set(note, value)}
+        onChange={(value) => {
+          dismissSettledResult()
+          set(note, value)
+        }}
         onSubmit={(value) => submit(action, value)}
         rows={3}
         maxLength={MAX_NOTE_LENGTH}
@@ -1018,17 +1124,19 @@ function Composer({ snap, action, locale, tr }: { snap: WorkspaceSnapshot; actio
         <Button
           size="sm"
           variant="solid"
-          disabled={problem !== null || 'refused' in preview}
+          tone="accent"
+          icon="next"
+          disabled={disabled}
           tooltip={problem ?? destination?.label ?? hint}
           onPress={() => submit(action, read(note))}
         >
           {pending ? tr('composer.sending') : label}
         </Button>
       </Row>
-      {hint && !problem ? (
+      {hint && !disabled && !read(submission) ? (
         <Text size="xs" muted truncate>{hint}</Text>
       ) : null}
-      {!free && !snap.sessionLocked ? (
+      {!free && !snap.sessionLocked && !disabled ? (
         <Text size="xs" muted>{tr('composer.lockWarning')}</Text>
       ) : null}
     </Stack>
@@ -1040,6 +1148,9 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
   const task = snap.task
   const procedures = task?.procedures ?? start?.procedures ?? []
   const action = free ? { kind: 'free' } as const : read(intent)
+  const selected = action?.kind === 'procedure' && action.change === (task?.change ?? null)
+    ? procedures.find(procedure => procedure.id === action.procedure) : undefined
+  const emphasized = !action || action.kind === 'stale' ? procedures.find(procedure => procedure.primary) : selected
   const step: PilotStep = task?.step ?? 'start'
   const problem = destinationBlocker(tr)
   return (
@@ -1050,9 +1161,11 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
           <DestinationPicker header={false} tr={tr} />
         </Row>
         <ChatTitle tr={tr} />
-        {problem && !read(sending) ? <Text tone="warning" size="xs">{problem}</Text> : null}
+        {problem && !isSending() ? <Text tone="warning" size="xs">{problem}</Text> : null}
         {!free ? (
           <ProcedureDeck
+            checkpoints={task?.checkpoints ?? []}
+            emphasized={emphasized?.id}
             change={task?.change ?? null}
             procedures={procedures}
             blocker={procedureBlocker(snap, tr)}
@@ -1060,13 +1173,16 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
             tr={tr}
           />
         ) : null}
+        {task?.step === 'start' && !free ? <Text muted size="xs">{tr('composer.firstDocument')}</Text> : null}
+        {selected ? <Text size="sm" weight="medium">{tr('composer.selectedAction', { action: selected.label })}</Text> : null}
         {action ? <Composer snap={snap} action={action} locale={locale} tr={tr} /> : null}
+        <DeliveryFeedback tr={tr} />
         {free ? (
           <Button
             size="sm"
             variant="outline"
             icon="layers"
-            disabled={read(sending)}
+            disabled={isSending()}
             tooltip={tr('composer.enableOpenspecTooltip')}
             onPress={() => toggleWorkflow(true)}
           >
@@ -1085,7 +1201,7 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
                 placeholder={tr('composer.bindExistingPlaceholder')}
                 value={read(selectedChange)}
                 options={snap.availableChanges.map((name) => ({ value: name, label: name }))}
-                disabled={read(sending)}
+                disabled={isSending()}
                 onChange={chooseWorkspaceChange}
               />
             ) : null}
@@ -1103,120 +1219,98 @@ function PointsToReview(props: {
   procBlocker: string | null
   tr: Translate
 }) {
-  if (props.checkpoints.length === 0) {
-    return null
+  const groups = new Map<Checkpoint['kind'], Checkpoint[]>()
+  for (const point of props.checkpoints) {
+    const group = groups.get(point.kind)
+    if (group) group.push(point)
+    else groups.set(point.kind, [point])
   }
   const { tr } = props
   return (
-    <Card
-      title={tr('review.cardTitle', { count: props.checkpoints.length })}
-      description={tr('review.cardDescription')}
-    >
-      <Stack gap="xs">
-        {props.checkpoints.map((checkpoint) => (
-          <Callout key={checkpoint.id} tone={checkpoint.tone} title={checkpoint.title}>
-            <Stack gap="xs">
-              <Text size="xs">{checkpoint.detail}</Text>
-              {checkpoint.targetFile || checkpoint.fixAction ? (
-                <Row gap="xs" wrap>
-                  {checkpoint.targetFile ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      icon="terminal"
-                      disabled={props.chatBlocker !== null}
-                      tooltip={props.chatBlocker ?? tr('review.toChatCheckpointTooltip')}
-                      onPress={() =>
-                        targetChat(props.ref, checkpoint.targetFile!, checkpoint.targetItem ?? checkpoint.title)
-                      }
-                    >
-                      {tr('review.toChat')}
-                    </Button>
+    <Stack gap="sm">
+      {Array.from(groups, ([kind, entries]) => (
+        <Callout key={kind} tone={entries[0].tone} title={`${entries[0].title} (${entries.length})`}>
+          <Stack gap="sm">
+            {entries.map(point => {
+              const file = point.targetFile
+              return (
+                <Stack key={point.id} gap="xs">
+                  <Text size="sm">{point.detail}</Text>
+                  {file ? (
+                    <Row gap="xs" wrap>
+                      <Button size="xs" variant="outline" icon="terminal"
+                        disabled={props.chatBlocker !== null}
+                        tooltip={props.chatBlocker ?? tr('review.toChatCheckpointTooltip')}
+                        onPress={() => targetChat(props.ref, file, point.targetItem ?? point.title)}>
+                        {tr('review.toChat')}
+                      </Button>
+                      <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, file)}>
+                        {tr('review.openInEditor')}
+                      </Button>
+                    </Row>
                   ) : null}
-                  {checkpoint.targetFile ? (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      icon="edit"
-                      tooltip={tr('review.openInEditorTooltip')}
-                      onPress={() => editFile(props.ref, checkpoint.targetFile!)}
-                    >
-                      {tr('review.openInEditor')}
-                    </Button>
-                  ) : null}
-                  {checkpoint.fixAction === 'update' ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      icon="refresh"
-                      disabled={props.procBlocker !== null}
-                      tooltip={props.procBlocker ?? tr('review.reconcileTooltip')}
-                      onPress={() => prepare({ kind: 'procedure', change: props.ref.change, procedure: 'update' })}
-                    >
-                      {tr('review.reconcile')}
-                    </Button>
-                  ) : null}
-                </Row>
-              ) : null}
-            </Stack>
-          </Callout>
-        ))}
-      </Stack>
-    </Card>
+                </Stack>
+              )
+            })}
+          </Stack>
+        </Callout>
+      ))}
+      {props.checkpoints.some(point => point.fixAction === 'update') ? (
+        <Button size="sm" variant="outline" icon="refresh" disabled={props.procBlocker !== null}
+          tooltip={props.procBlocker ?? tr('review.reconcileTooltip')}
+          onPress={() => prepare({ kind: 'procedure', change: props.ref.change, procedure: 'update' })}>
+          {tr('review.reconcile')}
+        </Button>
+      ) : null}
+    </Stack>
   )
 }
 
-function RequirementCard(props: { ref: ChangeRef; req: SpecRequirement; chatBlocker: string | null; tr: Translate }) {
+function RequirementSection(props: { ref: ChangeRef; req: SpecRequirement; chatBlocker: string | null; tr: Translate }) {
   const { req, tr } = props
   return (
-    <Card title={req.name} description={req.capability}>
-      <Stack gap="xs">
-        <Row gap="xs" wrap>
-          <Badge tone={DELTA_TONE[req.delta]}>{req.delta}</Badge>
-          {req.coveringTasks.length > 0 ? (
-            <Badge tone="success">{tr('specsTab.coveredBy', { tasks: req.coveringTasks.join(', ') })}</Badge>
-          ) : (
-            <Badge tone="warning">{tr('specsTab.noTaskYet')}</Badge>
-          )}
-        </Row>
-        {req.summary ? <Text size="xs">{req.summary}</Text> : null}
-        {req.scenarios.length > 0 ? (
-          <Collapsible title={tr('specsTab.scenariosTitle', { count: req.scenarios.length })} defaultOpen={false}>
-            <Stack gap="xs">
-              {req.scenarios.map((scenario) => (
-                <Stack key={scenario.name} gap="none">
-                  <Text size="xs" weight="medium">{scenario.name}</Text>
-                  {scenario.steps.map((step, index) => (
-                    <Text key={index} size="xs" muted>{step}</Text>
-                  ))}
-                </Stack>
-              ))}
-            </Stack>
-          </Collapsible>
-        ) : null}
-        <Row gap="xs" wrap>
-          <Button
-            size="xs"
-            variant="outline"
-            icon="terminal"
-            disabled={props.chatBlocker !== null}
-            tooltip={props.chatBlocker ?? tr('specsTab.toChatRequirementTooltip')}
-            onPress={() => targetChat(props.ref, req.file, `Requirement: ${req.name}`)}
-          >
-            {tr('review.toChat')}
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            icon="edit"
-            tooltip={tr('review.openInEditorTooltip')}
-            onPress={() => editFile(props.ref, req.file)}
-          >
-            {tr('review.openInEditor')}
-          </Button>
-        </Row>
-      </Stack>
-    </Card>
+    <Stack gap="xs">
+      <Text weight="semibold">{req.name}</Text>
+      <Text size="xs" muted>{req.capability}</Text>
+      <Row gap="xs" wrap>
+        <Badge tone={DELTA_TONE[req.delta]}>{req.delta}</Badge>
+        {req.coveringTasks.length > 0 ? (
+          <Badge tone="success">{tr('specsTab.coveredBy', { tasks: req.coveringTasks.join(', ') })}</Badge>
+        ) : (
+          <Badge tone="warning">{tr('specsTab.noTaskYet')}</Badge>
+        )}
+      </Row>
+      {req.summary ? <Text size="xs">{req.summary}</Text> : null}
+      {req.scenarios.length > 0 ? (
+        <Collapsible title={tr('specsTab.scenariosTitle', { count: req.scenarios.length })} defaultOpen={false}>
+          <Stack gap="xs">
+            {req.scenarios.map((scenario) => (
+              <Stack key={scenario.name} gap="none">
+                <Text size="xs" weight="medium">{scenario.name}</Text>
+                {scenario.steps.map((step, index) => (
+                  <Text key={index} size="xs" muted>{step}</Text>
+                ))}
+              </Stack>
+            ))}
+          </Stack>
+        </Collapsible>
+      ) : null}
+      <Row gap="xs" wrap>
+        <Button
+          size="xs"
+          variant="outline"
+          icon="terminal"
+          disabled={props.chatBlocker !== null}
+          tooltip={props.chatBlocker ?? tr('specsTab.toChatRequirementTooltip')}
+          onPress={() => targetChat(props.ref, req.file, `Requirement: ${req.name}`)}
+        >
+          {tr('review.toChat')}
+        </Button>
+        <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, req.file)}>
+          {tr('review.openInEditor')}
+        </Button>
+      </Row>
+    </Stack>
   )
 }
 
@@ -1246,215 +1340,171 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: st
   return (
     <Stack gap="sm">
       {hasProposal ? (
-        <Card title={tr('specsTab.proposalTitle')}>
-          <Stack gap="xs">
-            {parsed.why ? <Text size="xs">{parsed.why}</Text> : null}
-            {parsed.declaredCapabilities.length > 0 ? (
-              <Row gap="xs" wrap>
-                <Text size="xs" muted>{tr('specsTab.capabilitiesLabel')}</Text>
-                {parsed.declaredCapabilities.map((cap) => (
-                  <Badge key={cap} tone="accent">{cap}</Badge>
-                ))}
-              </Row>
-            ) : null}
+        <Stack gap="xs">
+          <Text weight="semibold">{tr('specsTab.proposalTitle')}</Text>
+          {parsed.why ? <Text size="xs">{parsed.why}</Text> : null}
+          {parsed.declaredCapabilities.length > 0 ? (
             <Row gap="xs" wrap>
-              <Button
-                size="xs"
-                variant="outline"
-                icon="terminal"
-                disabled={props.chatBlocker !== null}
-                tooltip={props.chatBlocker ?? tr('specsTab.toChatProposalTooltip')}
-                onPress={() => targetChat(props.ref, 'proposal.md', 'Proposal')}
-              >
-                {tr('review.toChat')}
-              </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                icon="edit"
-                tooltip={tr('review.openInEditorTooltip')}
-                onPress={() => editFile(props.ref, 'proposal.md')}
-              >
-                {tr('review.openInEditor')}
-              </Button>
+              <Text size="xs" muted>{tr('specsTab.capabilitiesLabel')}</Text>
+              {parsed.declaredCapabilities.map((cap) => (
+                <Badge key={cap} tone="accent">{cap}</Badge>
+              ))}
             </Row>
-          </Stack>
-        </Card>
+          ) : null}
+          <Row gap="xs" wrap>
+            <Button
+              size="xs"
+              variant="outline"
+              icon="terminal"
+              disabled={props.chatBlocker !== null}
+              tooltip={props.chatBlocker ?? tr('specsTab.toChatProposalTooltip')}
+              onPress={() => targetChat(props.ref, 'proposal.md', 'Proposal')}
+            >
+              {tr('review.toChat')}
+            </Button>
+            <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, 'proposal.md')}>
+              {tr('review.openInEditor')}
+            </Button>
+          </Row>
+        </Stack>
       ) : null}
 
-      {hasReqs
-        ? parsed.requirements.map((req) => (
-            <RequirementCard
-              key={`${req.file}:${req.name}`}
-              ref={props.ref}
-              req={req}
-              chatBlocker={props.chatBlocker}
-              tr={tr}
-            />
-          ))
-        : null}
+      {parsed.requirements.map((req, index) => (
+        <Stack key={`${req.file}:${req.name}`} gap="sm">
+          {hasProposal || index > 0 ? <Separator /> : null}
+          <RequirementSection ref={props.ref} req={req} chatBlocker={props.chatBlocker} tr={tr} />
+        </Stack>
+      ))}
 
       {hasDesign ? (
-        <Card title={tr('specsTab.designTitle')}>
-          <Stack gap="sm">
-            {parsed.openQuestions.map((question, index) => (
-              <Stack key={`q-${index}`} gap="xs">
-                <Row gap="xs" align="center" wrap>
-                  <Badge tone="warning">{tr('specsTab.openQuestionBadge')}</Badge>
-                  <Text size="xs">{question.text}</Text>
-                </Row>
-                <Row gap="xs">
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    icon="terminal"
-                    disabled={props.chatBlocker !== null}
-                    tooltip={props.chatBlocker ?? tr('specsTab.toChatQuestionTooltip')}
-                    onPress={() => targetChat(props.ref, question.source, question.text)}
-                  >
-                    {tr('review.toChat')}
-                  </Button>
-                </Row>
-              </Stack>
-            ))}
-            {parsed.decisions.map((decision, index) => (
-              <Stack key={`d-${index}`} gap="xs">
-                <Text size="xs">{decision}</Text>
-                <Row gap="xs">
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    icon="terminal"
-                    disabled={props.chatBlocker !== null}
-                    tooltip={props.chatBlocker ?? tr('specsTab.toChatDecisionTooltip')}
-                    onPress={() => targetChat(props.ref, 'design.md', decision)}
-                  >
-                    {tr('review.toChat')}
-                  </Button>
-                </Row>
-              </Stack>
-            ))}
-            <Row gap="xs">
-              <Button
-                size="xs"
-                variant="ghost"
-                icon="edit"
-                tooltip={tr('review.openInEditorTooltip')}
-                onPress={() => editFile(props.ref, 'design.md')}
-              >
-                {tr('review.openInEditor')}
-              </Button>
-            </Row>
-          </Stack>
-        </Card>
+        <Stack gap="sm">
+          {hasProposal || hasReqs ? <Separator /> : null}
+          <Text weight="semibold">{tr('specsTab.designTitle')}</Text>
+          {parsed.openQuestions.map((question, index) => (
+            <Stack key={`q-${index}`} gap="xs">
+              <Row gap="xs" align="center" wrap>
+                <Badge tone="warning">{tr('specsTab.openQuestionBadge')}</Badge>
+                <Text size="xs">{question.text}</Text>
+              </Row>
+              <Row gap="xs">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="terminal"
+                  disabled={props.chatBlocker !== null}
+                  tooltip={props.chatBlocker ?? tr('specsTab.toChatQuestionTooltip')}
+                  onPress={() => targetChat(props.ref, question.source, question.text)}
+                >
+                  {tr('review.toChat')}
+                </Button>
+              </Row>
+            </Stack>
+          ))}
+          {parsed.decisions.map((decision, index) => (
+            <Stack key={`d-${index}`} gap="xs">
+              <Text size="xs">{decision}</Text>
+              <Row gap="xs">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon="terminal"
+                  disabled={props.chatBlocker !== null}
+                  tooltip={props.chatBlocker ?? tr('specsTab.toChatDecisionTooltip')}
+                  onPress={() => targetChat(props.ref, 'design.md', decision)}
+                >
+                  {tr('review.toChat')}
+                </Button>
+              </Row>
+            </Stack>
+          ))}
+          <Row gap="xs">
+            <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, 'design.md')}>
+              {tr('review.openInEditor')}
+            </Button>
+          </Row>
+        </Stack>
       ) : null}
     </Stack>
   )
 }
 
-export const MAX_LABEL = 1024
 const TASK_NUMBER = /^\d+(\.\d+)*/
 const SHORT_NAME = 80
 
 export const taskName = (text: string): string => TASK_NUMBER.exec(text)?.[0] ?? text.slice(0, SHORT_NAME)
 
-export function splitLabel(text: string): { label: string; rest: string } {
-  if (text.length <= MAX_LABEL) {
-    return { label: text, rest: '' }
-  }
-  const cut = text.lastIndexOf(' ', MAX_LABEL - 1)
-  const at = cut > MAX_LABEL / 2 ? cut : MAX_LABEL - 1
-  return { label: `${text.slice(0, at)}…`, rest: `…${text.slice(at).trimStart()}` }
-}
-
-function ChildWorkersCard({ workers, tr }: { workers: ChildWorkerStatus[]; tr: Translate }) {
+function ChildWorkers({ workers, tr }: { workers: ChildWorkerStatus[]; tr: Translate }) {
   if (workers.length === 0) {
     return null
   }
   return (
-    <Card title={tr('tasksTab.childWorkersTitle', { count: workers.length })}>
-      <Stack gap="xs">
-        {workers.map((worker) => (
-          <Row key={worker.id} justify="between" align="center" gap="xs" wrap>
-            <Row gap="xs" align="center" wrap>
-              <Text size="xs" weight="medium">{worker.name}</Text>
-              {worker.branch ? <Code>{worker.branch}</Code> : null}
-            </Row>
-            <Badge tone={WORKER_STATE_TONE[worker.state]}>{tr(`workerState.${worker.state}`)}</Badge>
+    <Stack gap="xs">
+      <Text weight="semibold">{tr('tasksTab.childWorkersTitle', { count: workers.length })}</Text>
+      {workers.map((worker) => (
+        <Row key={worker.id} justify="between" align="center" gap="xs" wrap>
+          <Row gap="xs" align="center" wrap>
+            <Text size="xs" weight="medium">{worker.name}</Text>
+            {worker.branch ? <Code>{worker.branch}</Code> : null}
           </Row>
-        ))}
-      </Stack>
-    </Card>
+          <Badge tone={WORKER_STATE_TONE[worker.state]}>{tr(`workerState.${worker.state}`)}</Badge>
+        </Row>
+      ))}
+      <Separator />
+    </Stack>
   )
 }
 
-function PackageBlock(props: {
+const visibleTaskDetails = atom<string | null>(null)
+
+function TaskRow(props: {
   ref: ChangeRef
+  position: string
   pkg: TaskPackage
+  item: TaskPackageItem
   runnable: boolean
   procBlocker: string | null
   chatBlocker: string | null
   tr: Translate
 }) {
-  const { pkg, tr } = props
-  const done = pkg.tasks.filter((item) => item.done).length
-  const title = pkg.title || tr('tasksTab.defaultPackageTitle')
+  const { item, pkg, position, tr } = props
+  const shortId = item.id ?? taskName(item.text)
+  const metadata = pkg.covers.length + pkg.files.length + pkg.dependsOn.length > 0
+  const expanded = read(visibleTaskDetails) === position
   return (
-    <Collapsible
-      title={title}
-      description={tr('tasksTab.packageProgress', { done, total: pkg.tasks.length })}
-      defaultOpen={done < pkg.tasks.length}
-    >
-      <Stack gap="xs">
-        {pkg.covers.length > 0 ? (
-          <Text size="xs" muted>{tr('tasksTab.covers', { items: pkg.covers.join(', ') })}</Text>
-        ) : null}
-        {pkg.files.length > 0 ? (
-          <Text size="xs" muted>{tr('tasksTab.files', { items: pkg.files.join(', ') })}</Text>
-        ) : null}
-        {pkg.dependsOn.length > 0 ? (
-          <Text size="xs" muted>{tr('tasksTab.dependsOn', { items: pkg.dependsOn.join(', ') })}</Text>
-        ) : null}
-        {pkg.tasks.map((item, idx) => {
-          const { label, rest } = splitLabel(item.text)
-          const shortId = item.id ?? taskName(item.text)
-          return (
-            <Row key={idx} gap="xs" align="start" justify="between">
-              <Stack gap="xs">
-                <Checkbox label={label} checked={item.done} disabled={item.done} />
-                {rest ? (
-                  <Text size="sm" muted>
-                    {rest}
-                  </Text>
-                ) : null}
-              </Stack>
-              <Row gap="xs" align="center">
-                {props.runnable && !item.done ? (
-                  <IconButton
-                    icon="play"
-                    size="sm"
-                    variant="ghost"
-                    label={tr('tasksTab.runTaskLabel', { id: shortId })}
-                    tooltip={props.procBlocker ?? tr('tasksTab.runTaskTooltip')}
-                    disabled={props.procBlocker !== null}
-                    onPress={() => prepare({ kind: 'task', change: props.ref.change, task: item.text })}
-                  />
-                ) : null}
-                <IconButton
-                  icon="terminal"
-                  size="sm"
-                  variant="ghost"
-                  label={tr('tasksTab.targetTaskLabel', { id: shortId })}
-                  tooltip={props.chatBlocker ?? tr('tasksTab.targetTaskTooltip')}
-                  disabled={props.chatBlocker !== null}
-                  onPress={() => targetChat(props.ref, 'tasks.md', item.id ? `task ${item.id}` : shortId)}
-                />
-              </Row>
-            </Row>
-          )
-        })}
-      </Stack>
-    </Collapsible>
+    <Stack gap="xs">
+      <Row gap="xs" align="start" justify="between">
+        <Box width={16} shrink={false} align="center">
+          <Text key="task-state" tone="success" size="md" weight="semibold">{item.done ? '✓' : '☐'}</Text>
+        </Box>
+        <Box grow minWidth={0}>
+          <Text size="sm">{item.text}</Text>
+        </Box>
+        <Box direction="row" gap="xs" shrink={false}>
+          {metadata ? (
+            <IconButton icon={expanded ? 'collapse' : 'info'} variant="ghost" size="xs"
+              label={tr('tasksTab.detailsLabel', { id: shortId })} tooltip={tr('tasksTab.detailsTooltip')}
+              onPress={() => set(visibleTaskDetails, expanded ? null : position)} />
+          ) : null}
+          {props.runnable && !item.done ? (
+            <IconButton icon="play" size="xs" variant="ghost" label={tr('tasksTab.runTaskLabel', { id: shortId })}
+              tooltip={props.procBlocker ?? tr('tasksTab.runTaskTooltip')}
+              disabled={props.procBlocker !== null}
+              onPress={() => prepare({ kind: 'task', change: props.ref.change, task: item.text })} />
+          ) : null}
+          <IconButton icon="terminal" size="xs" variant="ghost" label={tr('tasksTab.targetTaskLabel', { id: shortId })}
+            tooltip={props.chatBlocker ?? tr('tasksTab.targetTaskTooltip')}
+            disabled={props.chatBlocker !== null}
+            onPress={() => targetChat(props.ref, 'tasks.md', item.id ? `task ${item.id}` : shortId)} />
+        </Box>
+      </Row>
+      {metadata && expanded ? (
+        <Stack gap="xs">
+          {pkg.covers.length ? <Text size="xs" muted>{tr('tasksTab.covers', { items: pkg.covers.join(', ') })}</Text> : null}
+          {pkg.files.length ? <Text size="xs" muted>{tr('tasksTab.files', { items: pkg.files.join(', ') })}</Text> : null}
+          {pkg.dependsOn.length ? <Text size="xs" muted>{tr('tasksTab.dependsOn', { items: pkg.dependsOn.join(', ') })}</Text> : null}
+        </Stack>
+      ) : null}
+    </Stack>
   )
 }
 
@@ -1466,11 +1516,16 @@ function TasksTab(props: {
   tr: Translate
 }) {
   const { tr } = props
-  const packages = props.task.parsed.packages
+  const rows = props.task.parsed.packages.flatMap((pkg, section) =>
+    pkg.tasks.map((item, index) => ({
+      pkg, item, position: `${props.ref.workspaceId}:${props.ref.change}:${section}:${index}`
+    }))
+  )
   return (
     <Stack gap="sm">
-      <ChildWorkersCard workers={props.task.childWorkers} tr={tr} />
-      {packages.length === 0 ? (
+      <ChildWorkers workers={props.task.childWorkers} tr={tr} />
+      <ReviewLink action="apply" points={props.task.checkpoints} tr={tr} />
+      {rows.length === 0 ? (
         props.task.archived ? (
           <EmptyState
             icon="check"
@@ -1493,9 +1548,11 @@ function TasksTab(props: {
               {tr('review.openInEditor')}
             </Button>
           </Row>
-          {packages.map((pkg) => (
-            <PackageBlock
-              key={`${pkg.index}-${pkg.title}`}
+          {rows.map(({ pkg, item, position }) => (
+            <TaskRow
+              key={position}
+              item={item}
+              position={position}
               ref={props.ref}
               pkg={pkg}
               runnable={!props.task.archived}
@@ -1629,6 +1686,17 @@ function SpendHistoryBlock({ locale, tr }: { locale: Locale; tr: Translate }) {
   )
 }
 
+function InspectorTab({ value, label, children }: { value: TabId; label: string; children: OrcaNode }) {
+  return (
+    <Tab value={value} label={label}>
+      <Box paddingX="sm" gap="sm">
+        <Separator />
+        {children}
+      </Box>
+    </Tab>
+  )
+}
+
 function ActiveTaskCockpit({
   snap,
   task,
@@ -1648,10 +1716,10 @@ function ActiveTaskCockpit({
   }
   const chatBlocker = destinationBlocker(tr)
   const progress = task.tasks.total > 0 ? Math.round((task.tasks.done / task.tasks.total) * 100) : 0
-  const showing = read(activeTab)
-  const tasksTabLabel = task.tasks.total > 0
-    ? tr('taskCard.tasksTabWithCount', { done: task.tasks.done, total: task.tasks.total })
-    : tr('taskCard.tasksTab')
+  const readyForVerification = task.step === 'verify-finish' && !task.archived &&
+    !snap.workspaceSealed && allTasksComplete(task.tasks)
+  const showing = read(manualTab)?.tab ?? defaultTabForStep(task.step)
+  const hasReview = tabAvailable('review', task)
 
   return (
     <Stack gap="md">
@@ -1667,8 +1735,14 @@ function ActiveTaskCockpit({
         </Callout>
       ) : null}
 
-      <Card title={task.change}>
-        <Stack gap="xs">
+      <Box key="change-inspector" border background="card" radius="lg" paddingY="md" gap="sm">
+        <Box paddingX="sm" gap="xs">
+          <Row justify="between" align="center" gap="xs" wrap>
+            <Text weight="semibold">{task.change}</Text>
+            {task.tasks.total > 0 ? (
+              <Text muted size="xs">{tr('taskCard.tasksProgress', { done: task.tasks.done, total: task.tasks.total, count: task.tasks.total })}</Text>
+            ) : !task.archived ? <Text muted size="xs">{tr('taskCard.noTasksYet')}</Text> : null}
+          </Row>
           <Row gap="xs" wrap>
             {task.archived ? <Badge tone="success">{tr('taskCard.archivedBadge')}</Badge> : null}
             {task.artifacts.map((artifact) => (
@@ -1683,44 +1757,33 @@ function ActiveTaskCockpit({
             {task.childWorkers.length > 0 ? (
               <Badge tone="accent">{tr('taskCard.workersBadge', { count: task.childWorkers.length })}</Badge>
             ) : null}
-            {task.tasks.total > 0 ? (
-              <Text muted size="xs">
-                {tr('taskCard.tasksProgress', { done: task.tasks.done, total: task.tasks.total, count: task.tasks.total })}
-              </Text>
-            ) : !task.archived ? (
-              <Text muted size="xs">{tr('taskCard.noTasksYet')}</Text>
-            ) : null}
           </Row>
-          {task.tasks.total > 0 ? (
-            <Progress label={tr('taskCard.tasksProgressLabel', { change: task.change })} labelHidden value={progress} />
-          ) : null}
+          {task.tasks.total > 0 ? <Progress label={tr('taskCard.tasksProgressLabel', { change: task.change })} labelHidden value={progress} /> : null}
+          {readyForVerification ? <Text muted size="xs">{tr('taskCard.readyForVerification')}</Text> : null}
           {task.resume ? <Text size="sm">{tr('taskCard.resumePrefix', { resume: task.resume })}</Text> : null}
           <PullRequestsBlock task={task} pending={snap.pullRequestsPending} tr={tr} />
           {task.spend ? <Text muted size="xs">{spendLine(task.spend, locale)}</Text> : null}
-        </Stack>
-      </Card>
-
-      <PointsToReview
-        ref={ref}
-        checkpoints={task.checkpoints}
-        chatBlocker={chatBlocker}
-        procBlocker={inspectorBlocker('update')}
-        tr={tr}
-      />
-
-      <Tabs label={tr('taskCard.inspectorLabel')} value={showing} onChange={switchTab}>
-        <Tab value="specs" label={tr('taskCard.specsTab')} icon="book">
-          <SpecsTab ref={ref} task={task} chatBlocker={chatBlocker} tr={tr} />
-        </Tab>
-        <Tab value="tasks" label={tasksTabLabel} icon="check">
-          <TasksTab ref={ref} task={task} procBlocker={inspectorBlocker('apply')} chatBlocker={chatBlocker} tr={tr} />
-        </Tab>
-        {task.spend !== null ? (
-          <Tab value="runs" label={tr('taskCard.runsTab')} icon="bar-chart-3">
-            <ChangeRuns locale={locale} tr={tr} />
-          </Tab>
-        ) : null}
-      </Tabs>
+        </Box>
+        <Tabs label={tr('taskCard.inspectorLabel')} value={showing} onChange={switchTab}>
+          <InspectorTab value="specs" label={tr('taskCard.specsTab')}>
+            <SpecsTab ref={ref} task={task} chatBlocker={chatBlocker} tr={tr} />
+          </InspectorTab>
+          <InspectorTab value="tasks" label={tr('taskCard.tasksTab')}>
+            <TasksTab ref={ref} task={task} procBlocker={inspectorBlocker('apply')} chatBlocker={chatBlocker} tr={tr} />
+          </InspectorTab>
+          {hasReview ? (
+            <InspectorTab value="review" label={tr('taskCard.reviewTab', { count: task.checkpoints.length })}>
+              <PointsToReview ref={ref} checkpoints={task.checkpoints} chatBlocker={chatBlocker} tr={tr}
+                procBlocker={inspectorBlocker('update')} />
+            </InspectorTab>
+          ) : null}
+          {tabAvailable('runs', task) ? (
+            <InspectorTab value="runs" label={tr(hasReview ? 'taskCard.shortRunsTab' : 'taskCard.runsTab')}>
+              <ChangeRuns locale={locale} tr={tr} />
+            </InspectorTab>
+          ) : null}
+        </Tabs>
+      </Box>
     </Stack>
   )
 }
@@ -1742,58 +1805,63 @@ export default function Panel() {
   const enabled = isOpenspecEnabled(snap)
   const ticket = snap?.task?.ticket ?? snap?.emptyStart?.ticket ?? null
   const heading = snap?.workspaceName ?? 'OpenSpec'
+  const expanded = !!snap?.workspaceId && read(expandedWorkspace) === snap.workspaceId
   const shown = read(spendShown)
 
   return (
     <Stack gap="md">
       {snap?.workspaceId ? <DestinationPicker header tr={tr} /> : null}
-      <Row justify="between" align="center" gap="xs" wrap>
-        <Stack gap="none">
-          <Heading level={1}>{heading}</Heading>
-          <Row gap="xs" align="center" wrap>
-            {snap?.branch ? <Text muted size="xs" truncate>{snap.branch}</Text> : null}
-            {ticket && ticket.key !== heading ? (
-              ticket.url ? <Link href={ticket.url}>{ticket.key}</Link> : <Badge tone="accent">{ticket.key}</Badge>
+      <Stack gap="xs">
+        <Box direction="row" gap="xs" align="center" justify="between">
+          <Box grow minWidth={0} gap="none">
+            <Text weight="semibold" size="md" truncate={!expanded}>{heading}</Text>
+            {snap?.workspaceId ? (
+              <Box direction="row" gap="xs" align="center">
+                <IconButton icon={snap.branch ? 'branch' : 'info'} size="xs" variant="ghost"
+                  label={tr(expanded ? 'header.collapseDetails' : 'header.showDetails')}
+                  tooltip={snap.branch ? `${heading} · ${snap.branch}` : heading}
+                  onPress={() => set(expandedWorkspace, expanded ? null : snap.workspaceId)} />
+                {snap.branch ? <Text muted size="xs" truncate={!expanded}>{snap.branch}</Text> : null}
+              </Box>
             ) : null}
+          </Box>
+          <Box direction="row" gap="xs" align="center" shrink={false}>
+            {snap?.workspaceId ? (
+              snap.sessionLocked ? (
+                <Stack gap="none">
+                  <Text weight="semibold" size="sm">🔒 OpenSpec</Text>
+                  <Text muted size="xs">{tr('header.locked')}</Text>
+                </Stack>
+              ) : (
+                <Switch label="OpenSpec" checked={enabled} disabled={isSending()} onChange={toggleWorkflow} />
+              )
+            ) : null}
+            <IconButton icon="refresh" size="sm" variant="ghost" label={tr('header.refreshLabel')}
+              tooltip={tr('header.refreshTooltip')} onPress={refresh} />
+          </Box>
+        </Box>
+        {expanded && snap?.sessionLocked ? (
+          <Text muted size="xs">{tr('header.lockDetails')}</Text>
+        ) : null}
+        <Row gap="xs" wrap align="center" justify="between">
+          {ticket && ticket.key !== heading ? (
+            ticket.url ? <Link href={ticket.url}>{ticket.key}</Link> : <Badge tone="accent">{ticket.key}</Badge>
+          ) : null}
+          <Row gap="xs" wrap align="center">
+            {snap?.spendEnabled ? (
+              <Button size="sm" variant={shown ? 'solid' : 'outline'} icon="bar-chart-3" tooltip={tr('header.spendTooltip')} onPress={toggleSpend}>
+                {tr('header.spendButton')}
+              </Button>
+            ) : null}
+            <VersionButton tr={tr} />
           </Row>
-        </Stack>
-        <Row gap="xs" align="center" wrap>
-          {snap?.workspaceId ? (
-            snap.sessionLocked ? (
-              <Badge tone={snap.workspaceSealed ? 'success' : 'accent'}>OpenSpec</Badge>
-            ) : (
-              <Switch
-                label="OpenSpec"
-                checked={enabled}
-                disabled={read(sending)}
-                onChange={toggleWorkflow}
-              />
-            )
-          ) : null}
-          {snap?.spendEnabled ? (
-            <Button
-              size="sm"
-              variant={shown ? 'solid' : 'outline'}
-              icon="bar-chart-3"
-              tooltip={tr('header.spendTooltip')}
-              onPress={toggleSpend}
-            >
-              {tr('header.spendButton')}
-            </Button>
-          ) : null}
-          <VersionButton tr={tr} />
-          <IconButton
-            icon="refresh"
-            size="sm"
-            variant="ghost"
-            label={tr('header.refreshLabel')}
-            tooltip={tr('header.refreshTooltip')}
-            onPress={refresh}
-          />
         </Row>
-      </Row>
+      </Stack>
 
       {read(failure) ? <Text tone="danger">{read(failure)}</Text> : null}
+      {snap?.lockPending ? (
+        <Callout tone="warning">{tr('worker.lockSaveWarning')}</Callout>
+      ) : null}
       {snap?.problems.map((problem) => (
         <Callout key={problem} tone="warning">
           {problem}
@@ -1818,11 +1886,16 @@ export default function Panel() {
         <ActionCard snap={snap} free locale={locale} tr={tr} />
       ) : (
         <Stack gap="sm">
-          <StepStepper current={snap.task?.step ?? 'start'} completed={snap.workspaceSealed} tr={tr} />
-          {snap.preflight?.superpowers ? <PreflightBanners snap={snap} tr={tr} /> : null}
-          {!snap.workspaceSealed ? <ActionCard snap={snap} locale={locale} tr={tr} /> : null}
-          {!snap.preflight?.superpowers ? <PreflightBanners snap={snap} tr={tr} /> : null}
-          {snap.task ? <ActiveTaskCockpit snap={snap} task={snap.task} locale={locale} tr={tr} /> : null}
+          <StepStepper locale={locale} tr={tr} current={snap.task?.step ?? 'start'} completed={snap.workspaceSealed} />
+          {snap.preflight?.superpowers ? <PreflightBanners tr={tr} snap={snap} /> : null}
+          {!snap.workspaceSealed ? <ActionCard tr={tr} locale={locale} snap={snap} /> : (
+            <Stack gap="xs">
+              {read(note) ? <Textarea label={tr('composer.previousDraft')} value={read(note)} rows={3} /> : null}
+              <DeliveryFeedback tr={tr} />
+            </Stack>
+          )}
+          {!snap.preflight?.superpowers ? <PreflightBanners tr={tr} snap={snap} /> : null}
+          {snap.task ? <ActiveTaskCockpit locale={locale} tr={tr} snap={snap} task={snap.task} /> : null}
         </Stack>
       )}
     </Stack>

@@ -15,6 +15,7 @@ export interface CliChangeStatus {
 }
 
 export interface ValidationIssue {
+  kind: 'missing-deltas' | 'diagnostic'
   level: 'ERROR' | 'WARNING' | 'INFO'
   path: string
   message: string
@@ -233,7 +234,11 @@ function parseValidationIssue(raw: unknown): ValidationIssue | null {
     return null
   }
   const path = typeof raw.path === 'string' ? raw.path.trim() : ''
+  // OpenSpec 2.4 exposes no diagnostic code. Only classify its explicit no-delta error.
+  const missingDeltas = levelRaw === 'ERROR' && path === 'file' &&
+    message.startsWith('Change must have at least one delta. No deltas found.')
   return {
+    kind: missingDeltas ? 'missing-deltas' : 'diagnostic',
     level: levelRaw as ValidationIssue['level'],
     path,
     message
@@ -269,16 +274,18 @@ export async function readCliValidation(
   if (!isRecord(first) || typeof first.valid !== 'boolean') {
     return null
   }
-  const rawIssues = first.issues === undefined ? [] : first.issues
-  if (!Array.isArray(rawIssues)) {
-    return null
-  }
+  const rawIssues = Array.isArray(first.issues) ? first.issues : []
   const issues: ValidationIssue[] = []
   for (const item of rawIssues) {
     const issue = parseValidationIssue(item)
-    if (issue) {
-      issues.push(issue)
-    }
+    if (issue) issues.push(issue)
+  }
+  // A reported failure must survive even if the CLI changes its diagnostic shape.
+  if (issues.length !== rawIssues.length || (!first.valid && rawIssues.length === 0)) {
+    issues.push({
+      kind: 'diagnostic', level: first.valid ? 'WARNING' : 'ERROR', path: '',
+      message: 'OpenSpec returned an unreadable diagnostic. Check the strict validation report.'
+    })
   }
   return {
     valid: first.valid,

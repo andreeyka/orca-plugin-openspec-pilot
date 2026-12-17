@@ -54,7 +54,7 @@ Depends on: 1, 2, 3, 4
 
 ## Verification scope
 
-The local checks cover TypeScript, the manifest, the worker and panel tests (178), all panel check scenarios including `updateAvailable`, `updateNeedsApproval` and `upToDate`, strict OpenSpec validation and the repository privacy scan. They ran on a headless Orca runtime with the Orca 1.4.309 plugin test kit. The worker-level tests for groups 2 and 3 live in `src/plugin-update.test.ts`, which mounts both the update module and the full worker. `src/worker.test.ts` is unchanged.
+The local checks cover TypeScript, the manifest, the worker and panel tests (203 after merging the updated `main`), all panel check scenarios including `updateAvailable`, `updateNeedsApproval` and `upToDate`, strict OpenSpec validation and the repository privacy scan. They ran on a headless Orca runtime with the Orca 1.4.309 plugin test kit. The worker-level tests for groups 2 and 3 live in `src/plugin-update.test.ts`, which mounts both the update module and the full worker. `src/worker.test.ts` is unchanged.
 
 The tag query was run once against the real repository and returned its newest tag. A missing repository and an `http` address failed without prompting. During `orca plugin check`, logging stand-ins for `git` and the Orca CLI showed that the scenarios no longer reach the real worker's network calls. The release script ran against a local bare remote only.
 

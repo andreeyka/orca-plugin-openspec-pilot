@@ -423,7 +423,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     location?: Located
   ): Promise<WorkspaceSnapshot> {
     const locale = resolveLocale(query?.locale)
-    const tr = createTranslator(locale)
     const located = location ?? await locate(locale)
     if (typeof located === 'string') {
       current = null
@@ -433,6 +432,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         branch: null,
         openspecByDefault: true,
         sessionLocked: false,
+        lockPending: false,
         workspaceSealed: false,
         sealedNotice: null,
         preflight: null,
@@ -456,8 +456,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       readWorkspaceLock(located.workspace.id)
     ])
 
-    const lockWarning = tr('worker.lockSaveWarning')
-    if (unsavedLocks.has(located.workspace.id)) located.problems.push(lockWarning)
     const hasOpenspecRoot = rootEntries !== null || activeList !== null
     const activeChanges = activeList ?? []
     if (hasOpenspecRoot) {
@@ -508,6 +506,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         branch: located.workspace.branch,
         openspecByDefault: located.openspecByDefault,
         sessionLocked: resolved.sessionLocked,
+        lockPending: unsavedLocks.has(located.workspace.id),
         workspaceSealed: false,
         sealedNotice: null,
         preflight,
@@ -536,7 +535,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       boundChange: existingLock?.boundChange ?? resolved.change,
       completedChange: archived ? resolved.change : (existingLock?.completedChange ?? null)
     })
-    if (!saved && !located.problems.includes(lockWarning)) located.problems.push(lockWarning)
 
     const fullDir = onDiskDirectory ? `${located.root}/${onDiskDirectory}` : null
     const [listedFiles, metaText, proposalText, designText, tasksText, runsText] = fullDir
@@ -548,7 +546,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
           io.text(`${fullDir}/tasks.md`),
           located.config.runs ? io.text(`${fullDir}/${located.config.runs.file}`) : null
         ])
-      : [{ files: [] as string[], truncated: false }, null, null, null, null, null]
+      : [{ files: [] as string[], truncated: false, metadataOnly: false }, null, null, null, null, null]
 
     const specPaths = fullDir
       ? listedFiles.files.filter((file) => file.startsWith('specs/') && file.endsWith('.md'))
@@ -620,6 +618,9 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       : collectCheckpoints({
           parsed,
           hasTasksFile: tasksText !== null,
+          listedFiles: listedFiles.files,
+          metadataOnly: listedFiles.metadataOnly && metaText !== null &&
+            !status.artifacts.some(artifact => artifact.status === 'done') && !skipSpecs,
           skipSpecs,
           validation,
           planDirtyForParallel: planDirty,
@@ -630,7 +631,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     const tasks = countTasks(parsed.packages)
     const step = pilotStepOf({
       archived,
-      isPlanningComplete: status.isPlanningComplete,
+      status,
       tasks,
       pullRequests,
       pullRequestsUnknown
@@ -643,7 +644,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       tasks,
       checkpoints,
       parsed,
-      planDirty,
       ticket,
       branch: located.workspace.branch,
       config: located.config,
@@ -679,6 +679,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       branch: located.workspace.branch,
       openspecByDefault: located.openspecByDefault,
       sessionLocked: true,
+      lockPending: !saved,
       workspaceSealed: resolved.workspaceSealed,
       sealedNotice: resolved.sealedNotice,
       preflight,
@@ -741,12 +742,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     const { files } = await listDirectoryMarkdownFiles(io, fullDir, found.located.config.exclude)
     if (files.includes(path)) {
       return { located: found.located, directory, relativePath: `${directory}/${path}` }
-    }
-    if (path === 'specs') {
-      const firstSpec = files.find((candidate) => candidate.startsWith('specs/'))
-      if (firstSpec) {
-        return { located: found.located, directory, relativePath: `${directory}/${firstSpec}` }
-      }
     }
     return null
   }
@@ -817,16 +812,16 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     const tr = createTranslator(locale)
     const located = await locate(locale)
     if (typeof located === 'string' || located.workspace.id !== workspaceId) {
-      return { sent: false, message: tr('worker.focusedWorkspaceChangedRefresh') }
+      return { kind: 'refused', reason: tr('worker.focusedWorkspaceChangedRefresh') }
     }
 
     let boundChange: string | null = null
     let command = ''
     if (intent.kind !== 'free') {
       const fresh = await snapshot({ agent: target.agent, fresh: true, locale }, null, located)
-      if (fresh.workspaceId !== workspaceId) return { sent: false, message: tr('worker.focusedWorkspaceChanged') }
+      if (fresh.workspaceId !== workspaceId) return { kind: 'refused', reason: tr('worker.focusedWorkspaceChanged') }
       const built = instructionFor(fresh, intent, target.agent, locale)
-      if ('refused' in built) return { sent: false, message: built.refused }
+      if ('refused' in built) return { kind: 'refused', reason: built.refused }
       command = built.text
       boundChange = fresh.task?.change ?? null
       if (intent.kind === 'procedure' && (intent.procedure === 'new' || intent.procedure === 'propose')) {
@@ -834,30 +829,35 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       }
     }
     if (command !== input.command) {
-      return { sent: false, message: tr('worker.instructionChanged') }
+      return { kind: 'refused', reason: tr('worker.instructionChanged') }
     }
     const composed = composeMessage(command, note, target.kind === 'terminal', locale)
-    if ('refused' in composed) return { sent: false, message: composed.refused }
+    if ('refused' in composed) return { kind: 'refused', reason: composed.refused }
     const problem = await confirmTarget(located.workspace, target, locale)
-    if (problem) return { sent: false, message: problem }
+    if (problem) return { kind: 'refused', reason: problem }
 
     let result: SendResult
     if (target.kind === 'terminal') {
-      const { accepted } = await orca.host.call('terminal.sendText', {
-        terminalId: target.terminalId, text: composed.text, enter: true
-      })
-      result = { sent: accepted, message: tr(accepted ? 'worker.sentToTerminal' : 'worker.textNotAcceptedPeriod') }
+      try {
+        const { accepted } = await orca.host.call('terminal.sendText', {
+          terminalId: target.terminalId, text: composed.text, enter: true
+        })
+        if (!accepted) return { kind: 'refused', reason: tr('worker.textNotAcceptedPeriod') }
+        result = { kind: 'confirmed', target, delivery: 'terminal', lock: 'none' }
+      } catch {
+        return { kind: 'uncertain' }
+      }
     } else {
       result = await sendToChat(io.run, located.workspace, target, composed.text, locale)
     }
-    if (!result.sent || intent.kind === 'free') return result
+    if (result.kind !== 'confirmed' || intent.kind === 'free') return result
 
     let lock: WorkspaceLockRecord | null
     try {
       lock = await readWorkspaceLock(workspaceId)
     } catch {
       unsavedLocks.set(workspaceId, { lockedAt: Date.now(), boundChange, completedChange: null })
-      return { ...result, locked: true, message: tr('worker.sentStorageUnavailable') }
+      return { ...result, lock: 'pending' }
     }
     const saved = await saveWorkspaceLock(workspaceId, lock, {
       lockedAt: lock?.lockedAt ?? Date.now(),
@@ -865,12 +865,12 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       completedChange: lock?.completedChange ?? null
     })
     if (!lock) orca.panels.post('board.changed', { at: Date.now() })
-    return { ...result, locked: true, message: saved ? result.message : tr('worker.sentLockPending') }
+    return { ...result, lock: saved ? 'saved' : 'pending' }
   }
 
-  orca.panels.handle('message.send', async (input) => {
-    if (sending.has(input.workspaceId)) return { sent: false, message: t(input.locale, 'worker.alreadySending') }
-    if (updates.updating()) return { sent: false, message: t(input.locale, 'worker.pluginUpdating') }
+  orca.panels.handle('message.send', async (input): Promise<SendResult> => {
+    if (sending.has(input.workspaceId)) return { kind: 'refused', reason: t(input.locale, 'worker.alreadySending') }
+    if (updates.updating()) return { kind: 'refused', reason: t(input.locale, 'worker.pluginUpdating') }
     sending.add(input.workspaceId)
     try {
       return await sendMessage(input)

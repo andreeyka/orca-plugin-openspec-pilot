@@ -567,8 +567,8 @@ test('the full worker serves plugin.version without a focused workspace and refu
   const send = await worker.request('message.send', {
     workspaceId: 'w1', target: { kind: 'chat', agent: 'claude', sessionId: 's1' }, intent: { kind: 'free' }, command: '', note: 'hi'
   })
-  assert.equal(send.sent, false)
-  assert.match(send.message, /updating/)
+  assert.equal(send.kind, 'refused')
+  assert.match(send.kind === 'refused' ? send.reason : '', /updating/)
   gate.resolve(null)
   await waitFor(() => worker.posts.filter((post) => post.event === 'plugin.version.changed').length === 2)
   assert.ok(calls.every((call) => call[0] !== 'orca-ide' || !call.includes('--approve')))

@@ -144,6 +144,23 @@ test('fallbackChangeStatus supports custom required artifacts and minimal sets',
   assert.equal(custom.isPlanningComplete, false)
 })
 
+test('only the known no-delta diagnostic is classified without changing strict validity', async () => {
+  const diagnostic = { level: 'ERROR', path: 'file', message: 'Change must have at least one delta. No deltas found. More help' }
+  const issues = [diagnostic, { ...diagnostic, path: 'proposal.md' }, { ...diagnostic, message: 'Cannot read plan' }]
+  const result = await readCliValidation(async () => JSON.stringify({ items: [{ valid: false, issues }] }), '/repo', 'demo')
+  assert.equal(result?.valid, false)
+  assert.deepEqual(result?.issues.map(issue => issue.kind), ['missing-deltas', 'diagnostic', 'diagnostic'])
+})
+
+test('an unreadable strict failure remains visible beside an expected empty-change error', async () => {
+  const missing = { level: 'ERROR', path: 'file', message: 'Change must have at least one delta. No deltas found.' }
+  for (const issues of [[], [missing, { level: 'UNKNOWN' }], [missing, { level: 'ERROR', message: '' }]]) {
+    const result = await readCliValidation(async () => JSON.stringify({ items: [{ valid: false, issues }] }), '/repo', 'demo')
+    assert.equal(result?.valid, false)
+    assert.ok(result?.issues.some(issue => issue.kind === 'diagnostic' && issue.level === 'ERROR'))
+  }
+})
+
 test('readCliValidation passes allowNonZeroStdout and parses valid and failing strict reports', async () => {
   const calls: { command: string; args: string[]; options?: number | RunOptions }[] = []
   const runFailing: Runner = async (command, args, options) => {
@@ -175,9 +192,9 @@ test('readCliValidation passes allowNonZeroStdout and parses valid and failing s
   assert.deepEqual(failed, {
     valid: false,
     issues: [
-      { level: 'ERROR', path: 'specs/webhooks/spec.md', message: 'Requirement must include a scenario' },
-      { level: 'WARNING', path: 'proposal.md', message: 'Impact section is concise' },
-      { level: 'INFO', path: '', message: 'Validated 1 spec file' }
+      { kind: 'diagnostic', level: 'ERROR', path: 'specs/webhooks/spec.md', message: 'Requirement must include a scenario' },
+      { kind: 'diagnostic', level: 'WARNING', path: 'proposal.md', message: 'Impact section is concise' },
+      { kind: 'diagnostic', level: 'INFO', path: '', message: 'Validated 1 spec file' }
     ]
   })
 

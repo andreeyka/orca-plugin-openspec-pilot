@@ -1,6 +1,7 @@
 import { assert, test } from 'orca/testing'
 import {
   activeTaskProcedures,
+  allTasksComplete,
   countTasks,
   emptyStartProcedures,
   isSkipSpecs,
@@ -11,7 +12,6 @@ import {
   pilotStepOf,
   resumeLine,
   SUPERPOWERS_BLOCK_REASON,
-  taskSections,
   ticketOf
 } from './changes'
 import { DEFAULT_CONFIG, parseConfig } from './config'
@@ -81,11 +81,16 @@ test('the resume line reads its whole paragraph, up to a blank line or a list', 
 test('tasks.md splits into sections by heading, skipping Workflow follow-up and keeping only sections with tasks', () => {
   const markdown =
     'Next: wire it\n\n## 1. Backend\n\n- [x] 1.1 store the flag\n- [ ] 1.2 read it\n\n## Workflow follow-up\n\n- Archive later\n\n## 2. Web\n* [X] 2.1 toggle\n'
-  assert.deepEqual(taskSections(markdown), [
+  const { packages } = parseChangeArtifacts({
+    proposal: null, design: null, specs: [],
+    tasks: markdown + '\n<!--\n- [x] hidden\n-->\n~~~md\n- [ ] sample\n~~~\n## Workflow follow-up\n- [ ] archive'
+  })
+  assert.deepEqual(packages.map(({ title, tasks }) => ({
+    title, tasks: tasks.map(({ text, done }) => ({ text, done }))
+  })), [
     { title: '1. Backend', tasks: [{ text: '1.1 store the flag', done: true }, { text: '1.2 read it', done: false }] },
     { title: '2. Web', tasks: [{ text: '2.1 toggle', done: true }] }
   ])
-  const { packages } = parseChangeArtifacts({ proposal: null, design: null, tasks: markdown, specs: [] })
   assert.deepEqual(countTasks(packages), { done: 2, total: 3 })
 })
 
@@ -108,7 +113,7 @@ test('the task count follows the task list: fenced examples, comments and Workfl
   assert.deepEqual(tasks, { done: 2, total: 2 })
   assert.equal(tasks.total, packages.flatMap((pkg) => pkg.tasks).length)
   assert.equal(
-    pilotStepOf({ archived: false, isPlanningComplete: true, tasks, pullRequests: null, pullRequestsUnknown: false }),
+    pilotStepOf({ archived: false, status: fallbackChangeStatus(['tasks.md'], ['tasks.md'], false), tasks, pullRequests: null, pullRequestsUnknown: false }),
     'verify-finish'
   )
   assert.deepEqual(countTasks([]), { done: 0, total: 0 })
@@ -135,7 +140,6 @@ test('parallel dispatch reads Depends on the way the overlap checkpoint does', (
       tasks: countTasks(parsed.packages),
       checkpoints: [],
       parsed,
-      planDirty: false,
       ticket: null,
       branch: 'feat/add-dark-mode',
       config: DEFAULT_CONFIG,
@@ -152,57 +156,38 @@ test('parallel dispatch reads Depends on the way the overlap checkpoint does', (
   assert.equal(offered('none', 'package 1', 'none'), true)
 })
 
-test('pilotStepOf derives build-plan, review-plan, apply, and verify-finish accurately', () => {
-  assert.equal(
+test('the first done document starts planning regardless of schema or skipped nodes', () => {
+  const stage = (files: string[], required = DEFAULT_CONFIG.requiredArtifacts, skip = false) =>
     pilotStepOf({
-      archived: false,
-      isPlanningComplete: false,
-      tasks: { done: 0, total: 0 },
-      pullRequests: null,
-      pullRequestsUnknown: false
-    }),
-    'build-plan'
-  )
-  assert.equal(
-    pilotStepOf({
-      archived: false,
-      isPlanningComplete: true,
-      tasks: { done: 0, total: 4 },
-      pullRequests: null,
-      pullRequestsUnknown: false
-    }),
-    'review-plan'
-  )
-  assert.equal(
-    pilotStepOf({
-      archived: false,
-      isPlanningComplete: true,
-      tasks: { done: 2, total: 4 },
-      pullRequests: null,
-      pullRequestsUnknown: false
-    }),
-    'apply'
-  )
-  assert.equal(
-    pilotStepOf({
-      archived: false,
-      isPlanningComplete: true,
-      tasks: { done: 2, total: 4 },
-      pullRequests: [pr('open')],
-      pullRequestsUnknown: false
-    }),
-    'verify-finish'
-  )
-  assert.equal(
-    pilotStepOf({
-      archived: true,
-      isPlanningComplete: true,
-      tasks: { done: 4, total: 4 },
-      pullRequests: null,
-      pullRequestsUnknown: false
-    }),
-    'verify-finish'
-  )
+      archived: false, status: fallbackChangeStatus(files, required, skip),
+      tasks: { done: 0, total: 0 }, pullRequests: null, pullRequestsUnknown: false
+    })
+  assert.equal(stage([]), 'start')
+  assert.equal(stage(['.openspec.yaml'], ['specs', 'plan.md'], true), 'start')
+  assert.equal(stage([], ['specs'], true), 'start')
+  assert.equal(stage(['proposal.md']), 'build-plan')
+  assert.equal(stage(['outline.md'], ['outline.md', 'review.md']), 'build-plan')
+})
+
+test('only completion or a merge advances a finished plan to verification', () => {
+  assert.equal(allTasksComplete({ done: 0, total: 0 }), false)
+  assert.equal(allTasksComplete({ done: 3, total: 10 }), false)
+  assert.equal(allTasksComplete({ done: 10, total: 10 }), true)
+  const status = fallbackChangeStatus(['plan.md'], ['plan.md'], false)
+  const stage = (done: number, total: number, requests: PullRequest[] | null, unknown = false) =>
+    pilotStepOf({ archived: false, status, tasks: { done, total }, pullRequests: requests, pullRequestsUnknown: unknown })
+  for (const requests of [null, [], [pr('open')], [{ ...pr('open'), draft: true }], [pr('closed')]]) {
+    assert.equal(stage(0, 0, requests), 'review-plan')
+    assert.equal(stage(0, 10, requests), 'review-plan')
+    assert.equal(stage(3, 10, requests), 'apply')
+    assert.equal(stage(10, 10, requests), 'verify-finish')
+  }
+  assert.equal(stage(10, 10, null, true), 'apply')
+  assert.equal(stage(3, 10, [pr('open'), pr('merged')]), 'verify-finish')
+  assert.equal(pilotStepOf({
+    archived: true, status: fallbackChangeStatus([], ['proposal.md'], false),
+    tasks: { done: 0, total: 0 }, pullRequests: null, pullRequestsUnknown: true
+  }), 'verify-finish')
 })
 
 test('procedures adapt across extended vs core profiles, validation gates, parallel packages, and agent syntax', () => {
@@ -227,7 +212,6 @@ test('procedures adapt across extended vs core profiles, validation gates, paral
     tasks: { done: 0, total: 0 },
     checkpoints: [],
     parsed: parseChangeArtifacts({ proposal: '# P', design: null, tasks: null, specs: [] }),
-    planDirty: false,
     ticket: null,
     branch: 'feat/proj-42',
     config: DEFAULT_CONFIG,
@@ -251,7 +235,6 @@ test('procedures adapt across extended vs core profiles, validation gates, paral
     tasks: { done: 0, total: 0 },
     checkpoints: [],
     parsed: parseChangeArtifacts({ proposal: '# P', design: null, tasks: null, specs: [] }),
-    planDirty: false,
     ticket: null,
     branch: 'feat/proj-42',
     config: DEFAULT_CONFIG,
@@ -273,7 +256,6 @@ test('procedures adapt across extended vs core profiles, validation gates, paral
     tasks: { done: 0, total: 0 },
     checkpoints: [],
     parsed: parseChangeArtifacts({ proposal: '# P', design: null, tasks: null, specs: [] }),
-    planDirty: false,
     ticket: null,
     branch: 'feat/proj-42',
     config: DEFAULT_CONFIG,
@@ -296,9 +278,20 @@ test('change files: every markdown file, main ones first, excluded folders never
   const result = await listChangeFiles(files, ROOT, 'proj-7-dark-mode', ['research'])
   assert.deepEqual(result, {
     files: ['proposal.md', 'tasks.md', 'evidence.md', 'specs/theme/spec.md'],
-    truncated: false
+    truncated: false,
+    metadataOnly: false
   })
   assert.ok(!files.listed.some((path) => path.includes('research')))
+})
+
+test('only a verified metadata-only directory can suppress the no-delta error', async () => {
+  const metadata = { [`${ROOT}/changes/demo/.openspec.yaml`]: 'schema: spec-driven' }
+  const inspect = async (tree: Record<string, string>) => (await listChangeFiles(fakeFiles(tree), ROOT, 'demo', ['specs'])).metadataOnly
+  assert.equal(await inspect(metadata), true)
+  assert.equal(await inspect({ ...metadata, [`${ROOT}/changes/demo/.DS_Store`]: '' }), true)
+  assert.equal(await inspect({}), false)
+  assert.equal(await inspect({ ...metadata, [`${ROOT}/changes/demo/plan.txt`]: 'Plan' }), false)
+  assert.equal(await inspect({ ...metadata, [`${ROOT}/changes/demo/specs/theme/spec.md`]: 'Spec' }), false)
 })
 
 test('change files stop at the cap', async () => {
@@ -348,7 +341,6 @@ test('procedures localize labels, tooltips, and blockers in Russian while keepin
     tasks: { done: 0, total: 0 },
     checkpoints: [],
     parsed: parseChangeArtifacts({ proposal: '# P', design: null, tasks: null, specs: [] }),
-    planDirty: false,
     ticket: null,
     branch: 'feat/add-dark-mode',
     config: DEFAULT_CONFIG,

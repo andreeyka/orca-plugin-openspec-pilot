@@ -48,7 +48,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
       {
         id: 'open-question-0',
         tone: 'warning',
-        blockingApply: false,
+        kind: 'question',
         title: 'Open question to settle',
         detail: 'Should dark mode follow prefers-color-scheme on first launch?',
         targetFile: 'design.md',
@@ -58,7 +58,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
       {
         id: 'uncovered-req-0',
         tone: 'accent',
-        blockingApply: false,
+        kind: 'uncovered',
         title: 'Requirement has no covering task yet',
         detail: 'High Contrast Mode is not covered by a task package.',
         targetFile: 'specs/dark-theme/spec.md',
@@ -140,6 +140,7 @@ function makeSnapshot(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnap
     branch: 'feat/proj-7-dark-mode',
     openspecByDefault: true,
     sessionLocked: true,
+    lockPending: false,
     workspaceSealed: false,
     sealedNotice: null,
     preflight: CLEAN_PREFLIGHT,
@@ -201,7 +202,8 @@ interface HostSetup {
   snapshot?: WorkspaceSnapshot | ((input?: WorkspaceQueryInput) => WorkspaceSnapshot)
   pullRequests?: (input?: WorkspaceQueryInput) => WorkspaceSnapshot
   context?: () => ChatContext
-  onSend?: (input: SendMessage) => SendResult
+  onSend?: (input: SendMessage) => SendResult | Promise<SendResult>
+  focusedId?: () => string
   version?: (input?: PluginVersionInput) => PluginVersionView
   update?: () => { started: boolean; message: string }
 }
@@ -218,7 +220,7 @@ function hostWith(options: HostSetup = {}) {
   return mockHost({
     requests: {
       'chat.context': () => ({
-        workspaceId: 'w1',
+        workspaceId: options.focusedId?.() ?? 'w1',
         context: options.context?.() ?? {
           kind: 'current',
           sessions: [{
@@ -237,9 +239,15 @@ function hostWith(options: HostSetup = {}) {
       },
       'change.spend': () => ({ spend: DETAIL }),
       'spend.history': () => ({ history: HISTORY }),
-      'message.send': (input) => {
+      'message.send': (input): SendResult | Promise<SendResult> => {
         dispatched.push({ kind: input.intent.kind, input })
-        return options.onSend?.(input) ?? { sent: true, message: 'Sent' }
+        if (options.onSend) return options.onSend(input)
+        const { target } = input
+        const lock = input.intent.kind === 'free' ? 'none' : 'saved'
+        if (target.kind === 'new') throw new Error('Provide a launch response')
+        return target.kind === 'terminal'
+          ? { kind: 'confirmed', target, delivery: 'terminal', lock }
+          : { kind: 'confirmed', target, delivery: 'accepted', lock }
       },
       'chat.target': (input) => {
         dispatched.push({ kind: 'target', input })
@@ -313,6 +321,10 @@ test('the green bar follows the current stage from Start through Verify & MR', a
   let snapshot = makeSnapshot({ sessionLocked: false, task: null })
   const view = await mount(panel, { host: hostWith({ snapshot: () => snapshot }) })
 
+  for (const locale of ['en', 'ru'] as const) {
+    const required = panel.PILOT_STEPS.reduce((width, step) => width + step.minWidth[locale], 0)
+    assert.ok(required <= 320 - 24)
+  }
   for (const { step, index, label } of panel.PILOT_STEPS) {
     if (step !== 'start') {
       snapshot = makeSnapshot({ task: makeTask({ step }) })
@@ -322,36 +334,41 @@ test('the green bar follows the current stage from Start through Verify & MR', a
     assert.equal(bars.length, 1)
     assert.equal(bars[0].props.height, 8)
     assert.equal(view.find({ text: 'Now' }), null)
-    assert.equal(view.find({ type: 'Row', text: `${index}. ${label}` })?.props.justify, 'center')
-    assert.equal(view.find({ type: 'Text', text: `${index}.` })?.props.tone, 'success')
+    assert.equal(view.find({ type: 'Row', text: label })?.props.justify, 'center')
+    assert.equal(view.find({ type: 'Text', text: label.split(' ')[0] })?.props.tone, 'success')
     assert.equal(view.findAll({ type: 'Progress', label: / completion$/ }).length, 4)
-    assert.equal(view.find({ type: 'Progress', label: `${label} completion` }), null)
+    assert.equal(view.find({ type: 'Progress', label: `${index}. ${label} completion` }), null)
   }
   await view.unmount()
 })
 
-test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Points to review, Specs tab without Files tab, and zero text inputs', async () => {
+test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, Points to review, Specs tab without Files tab, and zero text inputs', async () => {
   const dispatched: unknown[] = []
   const view = await mount(panel, { host: hostWith({ dispatched }) })
   assertZeroTextInputsAndNoFilesTab(view)
 
-  // Locked session hides Switch and shows locked OpenSpec badge
+  // Locked session hides Switch and shows OpenSpec lock indicator
   assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
-  assert.ok(view.find({ type: 'Badge', text: 'OpenSpec' }))
+  assert.ok(view.find({ type: 'Text', text: '🔒 OpenSpec' }))
   assert.equal(view.find({ label: 'Active change in this workspace' }), null)
 
   for (const { step, index, label } of panel.PILOT_STEPS) {
     const column = view.find({ type: 'Box', testId: step })
     assert.equal(column?.props.grow, true)
     assert.equal(column?.props.width, 0)
-    const caption = view.find({ type: 'Row', text: `${index}. ${label}${index < 3 ? ' ✓' : ''}` })
+    const caption = view.find({ type: 'Row', text: `${label}${index < 3 ? ' ✓' : ''}` })
     assert.equal(caption?.props.justify, 'center')
     assert.equal(caption?.props.wrap, true)
   }
   assert.equal(view.find({ type: 'Text', text: 'plan ✓' })?.props.tone, 'neutral')
-  assert.equal(view.find({ type: 'Progress', label: 'Build plan completion' })?.props.value, 100)
+  assert.equal(view.find({ type: 'Progress', label: '2. Build plan completion' })?.props.value, 100)
   assert.equal(view.find({ type: 'Text', text: 'Implement' })?.props.muted, true)
-  assert.equal(view.find({ type: 'Progress', label: 'Implement completion' })?.props.value, 0)
+  assert.equal(view.find({ type: 'Progress', label: '4. Implement completion' })?.props.value, 0)
+  assert.ok(view.find({ text: 'Locked to workspace' }))
+  await view.press({ label: 'Show workspace details' })
+  assert.ok(view.find({ text: /OpenSpec is permanent/ }))
+  assert.equal(view.find({ text: 'feat/proj-7-dark-mode' })?.props.truncate, false)
+  await view.press({ label: 'Collapse workspace details' })
   assert.ok(view.find({ text: 'Next: wire the toggle' }))
   assert.ok(view.find({ text: 'PROJ-7' }))
   assert.ok(view.find({ text: 'app#14' }))
@@ -360,11 +377,13 @@ test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Po
   assert.equal(view.find({ label: 'Workspace chat' }), null)
   assert.ok(view.find({ type: 'Text', text: 'feat/proj-7-dark-mode' }))
 
-  assert.ok(view.find({ text: /Open question to settle/ }))
+  assert.equal(view.find({ text: /Open question to settle/ }), null)
   assert.ok(view.find({ text: 'Covered by 1.1, 1.2' }))
   assert.ok(view.find({ text: 'No task yet' }))
   assert.ok(view.find({ text: 'Store theme token set in CSS custom properties' }))
 
+  await view.select({ label: 'Inspector' }, 'review')
+  assert.ok(view.find({ text: /Open question to settle/ }))
   await view.press({ text: 'Reconcile' })
   assert.deepEqual(dispatched, [])
   await view.press({ text: 'Send to terminal' })
@@ -378,7 +397,7 @@ test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Po
   })
 
   const toChatButtons = view.findAll({ text: 'To chat ↗' })
-  assert.ok(toChatButtons.length >= 4)
+  assert.equal(toChatButtons.length, 2)
   await view.press(toChatButtons[0])
   assert.deepEqual(dispatched[1], {
     kind: 'target',
@@ -393,6 +412,90 @@ test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Po
   })
   assert.ok(view.find({ text: 'Prepared design.md in chat' }))
 
+  await view.unmount()
+})
+
+test('the summary, tab strip and selected sections share a single inspector surface', async () => {
+  const view = await mount(panel, { host: hostWith({ snapshot: makeSnapshot({
+    task: makeTask({ spend: { total: spend('total', 9, 12.4), byModel: MODELS } })
+  }) }) })
+  const inspector = { type: 'Box', testId: 'change-inspector' }
+  const tabs = { type: 'Tabs', label: 'Inspector' }
+  const content = {
+    specs: 'Proposal', tasks: '1.1 store the flag', review: 'Should dark mode follow prefers-color-scheme on first launch?',
+    runs: 'Agent runs: $12.40 in 9 runs'
+  }
+  for (const [tab, expected] of Object.entries(content)) {
+    await view.select(tabs, tab)
+    const surface = view.find(inspector)
+    assert.ok(surface)
+    assert.equal(surface.props.background, 'card')
+    assert.equal(surface.props.border, true)
+    assert.ok(surface.text.includes('proj-7-dark-mode'))
+    assert.ok(surface.text.includes('1 of 2 tasks'))
+    const strip = view.find(tabs)
+    assert.ok(strip && strip.path.startsWith(surface.path))
+    assert.equal(strip.props.value, tab)
+    assert.ok(view.find({ type: 'Text', text: expected })?.path.startsWith(strip.path), expected)
+    assert.ok(view.find({ type: 'Separator' })?.path.startsWith(strip.path))
+    assert.ok(view.findAll({ type: 'Card' }).every(card => !card.path.startsWith(surface.path)))
+  }
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('Review follows findings without stealing a manual selection or leaving an empty tab', async () => {
+  let task = makeTask({ checkpoints: [] })
+  let workspaceId = 'w1'
+  const view = await mount(panel, { host: hostWith({ snapshot: () => makeSnapshot({ task, workspaceId }) }) })
+  const tabs = { label: 'Inspector' }
+  const selected = () => view.find(tabs)?.props.value
+  assert.equal(selected(), 'specs')
+  assert.equal(view.find({ type: 'Tab', label: /Review/ }), null)
+  await view.select(tabs, 'tasks')
+  const point = makeTask().checkpoints[1]
+  task = makeTask({ checkpoints: [
+    ...Array.from({ length: 7 }, (_, i) => ({ ...point, id: String(i), detail: 'Uncovered ' + i })),
+    { ...point, id: 'old', kind: 'stale', title: 'Older tasks', detail: 'Check the date', targetFile: null }
+  ] })
+  await view.press({ label: 'Refresh' })
+  assert.equal(selected(), 'tasks')
+  assert.equal(view.find({ text: 'Uncovered 0' }), null)
+  assert.ok(view.find({ label: 'Review (8)' }))
+  await view.select(tabs, 'review')
+  assert.equal(view.findAll({ type: 'Callout' }).length, 2)
+  assert.equal(view.findAll({ text: /^Uncovered / }).length, 7)
+  assert.equal(view.findAll({ text: 'Open in editor' }).length, 7)
+  assert.equal(view.findAll({ text: 'Reconcile' }).length, 1)
+  task = makeTask({ step: 'apply', checkpoints: [] })
+  await view.press({ label: 'Refresh' })
+  assert.equal(selected(), 'tasks')
+  task = makeTask()
+  await view.press({ label: 'Refresh' })
+  assert.equal(selected(), 'specs')
+  await view.select(tabs, 'review')
+  workspaceId = 'w2'
+  await view.press({ label: 'Refresh' })
+  assert.equal(selected(), 'specs')
+  await view.unmount()
+})
+
+test('blockers lead to Review with the right count and no ambiguous file action', async () => {
+  const task = makeTask()
+  const issue = { ...task.checkpoints[1], targetFile: null, title: 'Invalid plan' }
+  task.checkpoints = [
+    { ...issue, kind: 'validation-error', id: 'error' },
+    { ...issue, kind: 'overlap', id: 'overlap', title: 'Shared files' }
+  ]
+  task.procedures[0].disabledReason = 'Invalid plan'
+  task.procedures.push({ ...task.procedures[0], id: 'parallel', primary: false, label: 'Dispatch parallel workers' })
+  const view = await mount(panel, { host: hostWith({ snapshot: makeSnapshot({ task }) }) })
+  assert.ok(view.find({ text: 'Review 1 blocking issue' }))
+  await view.press({ text: 'Review 2 blocking issues' })
+  assert.equal(view.find({ label: 'Inspector' })?.props.value, 'review')
+  assert.equal(view.find({ text: 'Open in editor' }), null)
+  assert.equal(view.find({ text: 'To chat ↗' }), null)
+  assert.equal(view.find({ text: 'Reconcile' })?.disabled, false)
   await view.unmount()
 })
 
@@ -431,9 +534,10 @@ test('Pre-start Step 0 allows toggling OpenSpec off/on, and locks irreversibly h
     host: hostWith({
       dispatched,
       snapshot: () => makeStep0(),
-      onSend: () => {
+      onSend: ({ target }) => {
+        assert.equal(target.kind, 'terminal')
         locked = true
-        return { sent: true, locked: true, message: 'Sent' }
+        return { kind: 'confirmed', target, delivery: 'terminal', lock: 'saved' }
       }
     })
   })
@@ -473,7 +577,7 @@ test('Pre-start Step 0 allows toggling OpenSpec off/on, and locks irreversibly h
     } }
   ])
   assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
-  assert.ok(view.find({ type: 'Badge', text: 'OpenSpec' }))
+  assert.ok(view.find({ type: 'Text', text: '🔒 OpenSpec' }))
   assert.equal(view.find({ label: 'Bind an existing active change' }), null)
 
   await view.unmount()
@@ -492,8 +596,13 @@ test('native chat is selected by Orca ID, accepts a note and leaves To chat as a
   assertZeroTextInputsAndNoFilesTab(view)
 
   assert.ok(view.find({ text: 'Antigravity · busy' }))
-  assert.equal(view.find({ label: 'Show full chat title' })?.props.tooltip, '⚪ app: working')
+  assert.equal(view.find({ text: '●' })?.props.tone, 'warning')
+  assert.equal(view.find({ type: 'Text', text: '⚪ app: working' })?.props.truncate, true)
   await view.press({ text: 'Start implementation' })
+  assert.equal(view.find({ text: 'Start implementation' })?.props.icon, 'play')
+  assert.ok(view.find({ text: 'Selected action · Start implementation' }))
+  assert.equal(view.find({ text: 'Send to chat' })?.props.tone, 'accent')
+  assert.equal(view.find({ text: 'Cancel action' })?.props.variant, 'ghost')
   await view.type({ label: 'Additional instructions' }, 'Keep the tests')
   assert.deepEqual(dispatched, [])
   await view.toggle({ label: 'What the agent will receive' })
@@ -575,6 +684,48 @@ test('Superpowers conflict offers Turn off OpenSpec before lock, and hides escap
   await lockedView.unmount()
 })
 
+function verificationTask(): ActiveTaskView {
+  const task = makeTask({
+    step: 'verify-finish', tasks: { done: 2, total: 2 }, resume: null, checkpoints: [],
+    procedures: [
+      { id: 'verify', label: 'Verify against specs', primary: true, disabledReason: null,
+        previewCommand: '/openspec-verify-change proj-7-dark-mode' },
+      { id: 'finish', label: 'Finish & archive', primary: false, disabledReason: null,
+        previewCommand: '/openspec-archive-change proj-7-dark-mode' }
+    ]
+  })
+  for (const group of task.parsed.packages) for (const item of group.tasks) item.done = true
+  return task
+}
+
+test('Verify and Finish keep their own icons and the composer names just the selected action', async () => {
+  for (const theme of ['light', 'dark'] as const) {
+    const dispatched: unknown[] = []
+    const view = await mount(panel, { theme, host: hostWith({
+      snapshot: makeSnapshot({ task: verificationTask() }), dispatched
+    }) })
+    const verify = { type: 'Button', text: 'Verify against specs' }
+    const finish = { type: 'Button', text: 'Finish & archive' }
+    const checkSelection = (selection?: string) => {
+      assert.equal(view.find(verify)?.props.icon, 'check')
+      assert.equal(view.find(finish)?.props.icon, 'flag')
+      assert.equal(view.find(verify)?.props.variant, selection === finish.text ? 'outline' : 'solid')
+      assert.equal(view.find(finish)?.props.variant, selection === finish.text ? 'solid' : 'outline')
+      assert.deepEqual(view.findAll({ type: 'Text', text: /^Selected action/ }).map(node => node.text),
+        selection ? [`Selected action · ${selection}`] : [])
+    }
+    checkSelection()
+    await view.press(verify)
+    checkSelection(verify.text)
+    await view.press(finish)
+    checkSelection(finish.text)
+    await view.press({ text: 'Cancel action' })
+    checkSelection()
+    assert.deepEqual(dispatched, [])
+    await view.unmount()
+  }
+})
+
 test('Implement stage opens Tasks tab with package metadata, child workers, single-task run, and long labels', async () => {
   const dispatched: unknown[] = []
   const applySnap = makeSnapshot({
@@ -593,15 +744,13 @@ test('Implement stage opens Tasks tab with package metadata, child workers, sing
 
   assert.ok(view.find({ text: 'Workers: 1' }))
   assert.ok(view.find({ text: 'proj-7-pkg1' }))
+  assert.equal(view.find({ text: 'Covers: dark-theme/Theme Persistence' }), null)
+  await view.press({ label: 'Details for task 1.2' })
   assert.ok(view.find({ text: 'Covers: dark-theme/Theme Persistence' }))
   assert.ok(view.find({ text: 'Files: src/theme.ts, src/toggle.tsx' }))
 
-  const boxes = view.findAll({ type: 'Checkbox' })
-  assert.equal(boxes.length, 2)
-  const shown = `${boxes[1].label ?? ''} ${view.find({ text: /^…/ })?.text ?? ''}`
-    .replaceAll('…', '')
-    .replace(/\s+/g, ' ')
-  assert.equal(shown, LONG_TASK.replace(/\s+/g, ' ').trim())
+  assert.equal(view.find({ type: 'Text', text: /^2\.5 merged/ })?.text.trim(), LONG_TASK.trim())
+  assert.deepEqual(view.errors, [])
 
   assert.equal(view.find({ label: 'Run task 1.1' }), null)
   await view.press({ label: 'Run task 1.2' })
@@ -632,6 +781,53 @@ test('Implement stage opens Tasks tab with package metadata, child workers, sing
   await view.unmount()
 })
 
+test('open and completed tasks use distinct read-only marks that follow the file in both themes', async () => {
+  for (const theme of ['light', 'dark'] as const) {
+    const task = makeTask({ step: 'apply' })
+    const dispatched: unknown[] = []
+    const view = await mount(panel, { theme, host: hostWith({
+      snapshot: () => makeSnapshot({ task }), dispatched
+    }) })
+    const marks = () => view.findAll({ testId: 'task-state' })
+    assert.deepEqual(marks().map(mark => mark.text), ['✓', '☐'])
+    assert.ok(marks().every(mark => mark.props.tone === 'success' && !mark.props.muted && !mark.disabled))
+    assert.equal(view.find({ type: 'Checkbox' }), null)
+    task.parsed.packages[0].tasks[1].done = true
+    task.tasks.done = task.tasks.total
+    await view.press({ label: 'Refresh' })
+    assert.deepEqual(marks().map(mark => mark.text), ['✓', '✓'])
+    assert.equal(view.find({ label: 'Run task 1.2' }), null)
+    assert.deepEqual(dispatched, [])
+    await view.unmount()
+  }
+})
+
+test('flat tasks keep file order, repeated labels and completed sections visible on archive', async () => {
+  const task = makeTask({ step: 'apply' })
+  const section = task.parsed.packages[0]
+  const done = { id: null, text: 'Repeated label', done: true, hasVerification: false }
+  task.parsed.packages = [
+    { ...section, title: 'Already finished', tasks: [done] }, section,
+    { ...section, tasks: [{ ...done, done: false }] }
+  ]
+  const view = await mount(panel, { host: hostWith({ snapshot: () => makeSnapshot({ task }) }) })
+  const expected = [done.text, ...section.tasks.map(item => item.text), done.text]
+  const labels = () => view.findAll({ type: 'Text' }).map(node => node.text).filter(text => expected.includes(text))
+  assert.deepEqual(labels(), expected)
+  assert.equal(view.find({ text: 'Already finished' }), null)
+  assert.equal(view.findAll({ type: 'Collapsible' }).length, 0)
+  assert.deepEqual(view.findAll({ testId: 'task-state' }).map(node => node.text), ['✓', '✓', '☐', '☐'])
+  task.archived = true
+  task.step = 'verify-finish'
+  await view.press({ label: 'Refresh' })
+  assert.deepEqual(labels(), expected)
+  assert.equal(view.findAll({ label: /^Run task / }).length, 0)
+  task.parsed.packages = [{ ...section, tasks: [] }]
+  await view.press({ label: 'Refresh' })
+  assert.ok(view.find({ text: /All tasks completed/ }))
+  await view.unmount()
+})
+
 test('busy or blocked PTY terminal agents disable procedure and single-task buttons', async () => {
   for (const agentState of ['working', 'blocked'] as const) {
     const view = await mount(panel, {
@@ -642,6 +838,34 @@ test('busy or blocked PTY terminal agents disable procedure and single-task butt
     assert.ok(view.find({ text: /wait until it stops/ }), agentState)
     await view.unmount()
   }
+})
+
+test('verification readiness follows the active stage, completion count and workspace state', async () => {
+  const ready = verificationTask()
+  let snapshot = makeSnapshot({ task: ready })
+  const view = await mount(panel, { host: hostWith({ snapshot: () => snapshot }) })
+  const caption = { type: 'Text', text: 'All tasks complete. Ready for verification.' }
+  const notice = view.find(caption)
+  assert.ok(notice)
+  assert.ok(view.find({ testId: 'change-inspector' })?.text.includes(caption.text))
+  await view.select({ label: 'Inspector' }, 'specs')
+  assert.equal(view.findAll(caption).length, 1)
+  const merged = { ...ready, pullRequests: ready.pullRequests?.map(pr => ({ ...pr, state: 'merged' as const })) ?? [] }
+  for (const hidden of [
+    makeSnapshot({ task: { ...ready, step: 'apply', pullRequests: null, pullRequestsUnknown: true } }),
+    makeSnapshot({ task: { ...merged, tasks: { done: 0, total: 0 } } }),
+    makeSnapshot({ task: { ...merged, tasks: { done: 1, total: 2 } } }),
+    makeSnapshot({ task: { ...ready, archived: true } }),
+    makeSnapshot({ task: ready, workspaceSealed: true })
+  ]) {
+    snapshot = hidden
+    await view.press({ label: 'Refresh' })
+    assert.equal(view.find(caption), null)
+  }
+  snapshot = makeSnapshot({ task: { ...ready, pullRequests: null } })
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.findAll(caption).length, 1)
+  await view.unmount()
 })
 
 test('sealed completed workspace marks all 5 stages done, blocks second change, and renders GitLab !ref links without Files tab', async () => {
@@ -678,9 +902,9 @@ test('sealed completed workspace marks all 5 stages done, blocks second change, 
   assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
   assert.equal(view.findAll({ type: 'Box' }).filter((box) => box.props.background === 'success').length, 0)
   for (const { index, label } of panel.PILOT_STEPS) {
-    assert.ok(view.find({ type: 'Row', text: `${index}. ${label} ✓` }))
-    assert.equal(view.find({ type: 'Text', text: `${index}.` })?.props.tone, 'neutral')
-    assert.equal(view.find({ type: 'Progress', label: `${label} completion` })?.props.value, 100)
+    assert.ok(view.find({ type: 'Row', text: `${label} ✓` }))
+    assert.equal(view.find({ type: 'Text', text: `${label.split(' ').at(-1)} ✓` })?.props.tone, 'neutral')
+    assert.equal(view.find({ type: 'Progress', label: `${index}. ${label} completion` })?.props.value, 100)
   }
   assert.ok(view.find({ text: /Workspace task completed \(proj-7-dark-mode\)/ }))
   assert.ok(view.find({ text: /Second change blocked in completed workspace/ }))
@@ -730,6 +954,7 @@ test('Agent runs tab and Spend history render tables when enabled and stay hidde
 
   assert.ok(view.find({ text: 'Agent runs: $12.40 · sonnet-5-5 $7.10 · fable-5-2 $4.90 · haiku-5-5 $0.40' }))
 
+  assert.deepEqual(view.findAll({ type: 'Tab' }).map(tab => tab.label), ['Specs', 'Tasks', 'Review (2)', 'Runs'])
   await view.select({ label: 'Inspector' }, 'runs')
   const byTask = view.find({ type: 'Table', label: 'Agent runs by task' })
   assert.equal((byTask?.props.rows as unknown[]).length, 3)
@@ -786,7 +1011,7 @@ test('before the first chat, the composer starts with the default agent and targ
     onSend: () => {
       context = chats(FIRST_CHAT)
       locked = true
-      return { sent: true, message: 'Chat started.', opened: FIRST_CHAT, locked }
+      return { kind: 'confirmed', delivery: 'queued', target: FIRST_CHAT, lock: 'saved' }
     }
   }) })
   assert.equal(view.valueOf({ label: 'Agent for new chat' }), 'new:codex')
@@ -804,6 +1029,9 @@ test('before the first chat, the composer starts with the default agent and targ
   }])
   assert.equal(view.find({ label: 'OpenSpec', type: 'Switch' }), null)
   assert.equal(view.find({ label: 'Agent for new chat' }), null)
+  assert.ok(view.find({ type: 'Card', text: /Chat started\. Message queued in chat\./ }))
+  assert.equal(view.find({ text: /^Selected action/ }), null)
+  assert.equal(view.find({ label: 'Additional instructions' }), null)
   await view.press({ text: 'Draft full plan' })
   assert.ok(view.find({ text: 'Send to chat' }))
   assert.equal(view.persisted.workspace.destination, 'chat:chat-first')
@@ -830,7 +1058,7 @@ test('matching chat names require a choice and a closed chat never silently redi
   let context = chats(FIRST_CHAT, SECOND_CHAT)
   const view = await mount(panel, { host: hostWith({
     dispatched, snapshot: FIRST_STEP, context: () => context,
-    onSend: () => ({ sent: false, message: 'Delivery not confirmed.' })
+    onSend: () => ({ kind: 'uncertain' })
   }) })
   const picker = { label: 'Workspace chat' }
   assert.equal(view.valueOf(picker), '')
@@ -855,6 +1083,8 @@ test('matching chat names require a choice and a closed chat never silently redi
   assert.equal(view.valueOf({ label: 'Additional instructions' }), 'No new settings')
   assert.equal(view.find({ text: 'Send to chat' })?.disabled, true)
   assert.ok(view.find({ text: /previous destination closed/ }))
+  assert.ok(view.find({ text: /Check the chat before sending again/ }))
+  assert.equal(view.find({ text: /will queue/ }), null)
   await view.select(picker, 'chat:chat-first')
   assert.equal(view.find({ text: 'Send to chat' })?.disabled, false)
   assert.equal(dispatched.length, 1)
@@ -913,6 +1143,7 @@ test('preparing a reference preserves a draft and a removed action prevents subm
   await view.press({ label: 'Refresh' })
   assert.ok(view.find({ text: /no longer available at this stage/ }))
   assert.equal(view.find({ text: 'Send to chat' })?.disabled, true)
+  await view.select({ label: 'Inspector' }, 'review')
   assert.equal(view.find({ text: 'Reconcile' })?.disabled, true)
   assert.equal(view.valueOf(field), 'Use the existing tokens')
   await view.submit(field)
@@ -931,7 +1162,169 @@ test('a blocked Apply also disables individual task runs while allowing reconcil
   const runTask = view.find({ label: 'Run task 1.2' })
   assert.equal(runTask?.disabled, true)
   assert.equal(runTask?.props.tooltip, 'Fix the plan first')
+  await view.select({ label: 'Inspector' }, 'review')
   assert.equal(view.find({ text: 'Reconcile' })?.disabled, false)
+  await view.unmount()
+})
+
+test('a busy chat offers a queue hint only before an eligible submission', async () => {
+  let lockPending = false
+  const dispatched: unknown[] = []
+  const view = await mount(panel, { host: hostWith({
+    dispatched, snapshot: () => makeSnapshot({ lockPending }), context: () => chats(FIRST_CHAT),
+    onSend: () => {
+      lockPending = true
+      return { kind: 'confirmed', target: FIRST_CHAT, delivery: 'accepted', lock: 'pending' }
+    }
+  }) })
+  await view.press({ text: 'Start implementation' })
+  const field = { label: 'Additional instructions' }
+  await view.type(field, 'Keep the shortcuts')
+  assert.ok(view.find({ text: /will queue/ }))
+  await view.press({ text: 'Send to chat' })
+  assert.equal(view.find(field), null)
+  assert.equal(view.find({ text: /will queue/ }), null)
+  assert.equal(view.findAll({ type: 'Text', text: 'Sent to chat.' }).length, 1)
+  assert.ok(view.find({ type: 'Card', text: /Sent to chat/ }))
+  assert.equal(view.findAll({ type: 'Callout', text: /retry saving/ }).length, 1)
+  await view.press({ text: 'Open in editor' })
+  assert.ok(view.find({ text: /Opened proposal/ }))
+  assert.ok(view.find({ text: 'Sent to chat.' }))
+  lockPending = false
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.find({ text: /retry saving/ }), null)
+  assert.equal(dispatched.length, 2)
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('the panel preserves drafts across explicit refusals, lost replies and mismatched confirmations', async () => {
+  for (const failure of ['refusal', 'timeout', 'foreign'] as const) {
+    const dispatched: unknown[] = []
+    const view = await mount(panel, { host: hostWith({
+      dispatched, snapshot: FIRST_STEP, context: () => chats(FIRST_CHAT),
+      onSend: () => {
+        if (failure === 'refusal') return { kind: 'refused', reason: 'Review the destination.' }
+        if (failure === 'timeout') throw new Error('Request timed out')
+        return { kind: 'confirmed', delivery: 'queued', target: SECOND_CHAT, lock: 'saved' }
+      }
+    }) })
+    await view.press({ text: 'Draft full plan' })
+    const field = { label: 'Additional instructions' }
+    await view.type(field, 'Do this once')
+    await view.submit(field)
+    await view.press({ label: 'Refresh' })
+    assert.equal(view.valueOf(field), 'Do this once')
+    assert.equal(view.find({ text: /will queue|Message queued/ }), null)
+    assert.ok(view.find({ type: 'Switch', label: 'OpenSpec' }))
+    const warning = failure === 'refusal' ? /Review the destination/ : /Check the chat before sending again/
+    assert.equal(view.findAll({ type: 'Text', text: warning }).length, 1)
+    assert.ok(view.find({ type: 'Card', text: warning }))
+    assert.equal(view.persisted.workspace.destination, 'chat:chat-first')
+    assert.equal(dispatched.length, 1)
+    await view.unmount()
+  }
+})
+
+test('changing an instruction detaches the draft until a fresh action is selected', async () => {
+  let task = makeTask()
+  const dispatched: unknown[] = []
+  const view = await mount(panel, { host: hostWith({
+    dispatched, snapshot: () => makeSnapshot({ task }), context: () => chats(FIRST_CHAT)
+  }) })
+  const action = { text: 'Start implementation' }
+  const field = { label: 'Additional instructions' }
+  await view.press(action)
+  await view.type(field, 'Keep this text')
+  task = makeTask({ procedures: task.procedures.map(a => ({ ...a, previewCommand: a.previewCommand + ' changed' })) })
+  await view.press({ label: 'Refresh' })
+  task = makeTask()
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.find({ text: 'Send to chat' })?.disabled, true)
+  assert.equal(view.find(action)?.props.icon, 'play')
+  assert.equal(view.find({ text: /^Selected action/ }), null)
+  assert.equal(view.find({ text: /will queue/ }), null)
+  assert.ok(view.find({ text: /Review your note/ }))
+  await view.submit(field)
+  assert.equal(view.valueOf(field), 'Keep this text')
+  await view.press(action)
+  assert.equal(view.valueOf(field), 'Keep this text')
+  assert.equal(view.find({ text: 'Send to chat' })?.disabled, false)
+  assert.deepEqual(dispatched, [])
+  await view.unmount()
+})
+
+function pendingReply() {
+  let resolve!: (result: SendResult) => void
+  const reply = new Promise<SendResult>(done => { resolve = done })
+  return { reply, resolve }
+}
+
+test('binding while sending keeps only unconfirmed notes, without a second dispatch', async () => {
+  for (const { theme, confirmed } of [{ theme: 'light', confirmed: true }, { theme: 'dark', confirmed: false }] as const) {
+    let snap = FIRST_STEP
+    const dispatched: unknown[] = []
+    const pending = pendingReply()
+    const view = await mount(panel, { theme, host: hostWith({
+      dispatched, snapshot: () => snap, context: () => chats(FIRST_CHAT), onSend: () => pending.reply
+    }) })
+    const field = { label: 'Additional instructions' }
+    await view.press({ text: 'Draft full plan' })
+    await view.type(field, 'Keep until confirmed')
+    const sending = view.press({ text: 'Send to chat' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(view.find({ text: 'Sending…' })?.disabled, true)
+    assert.equal(view.find({ text: 'Cancel action' })?.disabled, true)
+    assert.equal(view.find({ text: /will queue/ }), null)
+    snap = makeSnapshot()
+    const binding = view.post('board.changed', { at: 1 })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.ok(view.find({ text: 'Review plan actions' }))
+    pending.resolve(confirmed ? { kind: 'confirmed', target: FIRST_CHAT, delivery: 'queued', lock: 'saved' }
+      : { kind: 'uncertain' })
+    await Promise.all([sending, binding])
+    if (confirmed) {
+      assert.equal(view.find(field), null)
+      assert.ok(view.find({ text: 'Message queued in chat.' }))
+    } else {
+      assert.equal(view.valueOf(field), 'Keep until confirmed')
+      assert.equal(view.find({ text: 'Send to chat' })?.disabled, true)
+      assert.ok(view.find({ text: /Check the chat before sending again/ }))
+      assert.ok(view.find({ text: /Review your note/ }))
+      assert.equal(view.find({ text: /will queue/ }), null)
+    }
+    assert.equal(dispatched.length, 1)
+    assert.deepEqual(view.errors, [])
+    await view.unmount()
+  }
+})
+
+test('a late confirmation cannot clear another workspace draft or lock its switch', async () => {
+  let workspaceId = 'w1'
+  const pending = pendingReply()
+  const view = await mount(panel, { host: hostWith({
+    focusedId: () => workspaceId, snapshot: () => ({ ...FIRST_STEP, workspaceId }),
+    context: () => chats(workspaceId === 'w1' ? FIRST_CHAT : SECOND_CHAT), onSend: () => pending.reply
+  }) })
+  await view.press({ text: 'Draft full plan' })
+  const sending = view.press({ text: 'Send to chat' })
+  await new Promise(resolve => setImmediate(resolve))
+  workspaceId = 'w2'
+  const switching = view.emit('workspace.changed', {
+    context: { workspaceId, displayName: 'Another workspace', branch: 'feat/theme', terminals: [] }
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  const preparing = view.press({ text: 'Draft full plan' })
+  await new Promise(resolve => setImmediate(resolve))
+  const field = { label: 'Additional instructions' }
+  const typing = view.type(field, 'New workspace note')
+  pending.resolve({ kind: 'confirmed', target: FIRST_CHAT, delivery: 'accepted', lock: 'saved' })
+  await Promise.all([sending, switching, preparing, typing])
+  assert.ok(view.find({ type: 'Switch', label: 'OpenSpec' }))
+  assert.equal(view.find({ text: 'Sent to chat.' }), null)
+  assert.equal(view.valueOf(field), 'New workspace note')
+  assert.equal(view.persisted.workspace.destination, 'chat:chat-second')
+  assert.deepEqual(view.errors, [])
   await view.unmount()
 })
 
@@ -941,13 +1334,20 @@ test('Free chat sends plain text and switching on OpenSpec later keeps the same 
     dispatched, snapshot: { ...FIRST_STEP, openspecByDefault: false }, context: () => chats(FIRST_CHAT)
   }) })
   assert.equal(view.find({ text: 'Send to chat' })?.disabled, true)
+  assert.equal(view.find({ text: /will queue/ }), null)
   await view.type({ label: 'Message' }, 'What can we do here?')
+  assert.ok(view.find({ text: /will queue/ }))
   await view.press({ text: 'Send to chat' })
   assert.deepEqual(dispatched, [{
     kind: 'free', input: {
       workspaceId: 'w1', target: FIRST_CHAT, intent: { kind: 'free' }, command: '', note: 'What can we do here?', locale: 'en'
     }
   }])
+  assert.equal(view.valueOf({ label: 'Message' }), '')
+  assert.ok(view.find({ text: 'Sent to chat.' }))
+  await view.type({ label: 'Message' }, 'A second draft')
+  assert.equal(view.find({ text: 'Sent to chat.' }), null)
+  assert.ok(view.find({ text: /will queue/ }))
   await view.toggle({ label: 'OpenSpec' })
   await view.press({ text: 'Draft full plan' })
   assert.equal(view.valueOf({ label: 'Additional instructions' }), '')
@@ -962,14 +1362,18 @@ test('the title from the chat tab gets its own expandable line and follows renam
     snapshot: FIRST_STEP,
     context: () => ({ kind: 'current', sessions: [{ target: FIRST_CHAT, title, state: 'waiting' }] })
   }) })
-  assert.equal(view.find({ label: 'Show full chat title' })?.props.tooltip, title)
   assert.equal(view.find({ type: 'Text', text: title })?.props.truncate, true)
-  await view.press({ label: 'Show full chat title' })
+  assert.equal(view.find({ type: 'Text', text: '●' })?.props.tone, 'success')
+  await view.press({ type: 'ListItem' })
   assert.equal(view.find({ type: 'Text', text: title })?.props.truncate, false)
-  await view.press({ label: 'Collapse chat title' })
+  await view.press({ type: 'ListItem' })
   title = 'Updated tab name'
   await view.press({ label: 'Refresh' })
-  assert.ok(view.find({ type: 'Text', text: title }))
+  assert.equal(view.find({ type: 'Text', text: title })?.props.truncate, true)
+  title = ''
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.find({ type: 'List', label: 'Chat title' }), null)
+  assert.equal(view.find({ text: 'Untitled chat' }), null)
   assert.equal(view.persisted.workspace.destination, 'chat:chat-first')
   assert.deepEqual(view.refusals, [])
   await view.unmount()
@@ -1006,6 +1410,10 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
       terminalId: null,
       agentKind: 'antigravity',
       agentState: 'working',
+      onSend: ({ target }) => {
+        assert.equal(target.kind, 'chat')
+        return { kind: 'confirmed', target, delivery: 'queued', lock: 'saved' }
+      },
       snapshot: (input) => {
         seenLocales.push(input?.locale)
         return ruSnap
@@ -1015,11 +1423,11 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
 
   assert.equal(seenLocales[0], 'ru')
   assert.equal(view.findAll({ type: 'Box' }).filter((box) => box.props.background === 'success').length, 1)
-  assert.ok(view.find({ text: '1. Старт ✓' }))
-  assert.ok(view.find({ text: '2. План ✓' }))
-  assert.ok(view.find({ text: '3. Ревью' }))
-  assert.ok(view.find({ text: '4. Реализация' }))
-  assert.ok(view.find({ text: '5. Проверка и MR' }))
+  assert.ok(view.find({ text: 'Старт ✓' }))
+  assert.ok(view.find({ text: 'План ✓' }))
+  assert.ok(view.find({ text: 'Ревью' }))
+  assert.ok(view.find({ text: 'Реализация' }))
+  assert.ok(view.find({ text: 'Проверка и MR' }))
   assert.ok(view.find({ text: 'Действия: ревью' }))
   assert.ok(view.find({ text: 'Antigravity · занят' }))
 
@@ -1028,7 +1436,7 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
   assert.ok(view.find({ type: 'Badge', text: 'specs ✓' }))
   assert.ok(view.find({ type: 'Badge', text: 'ADDED' }))
   assert.ok(view.find({ type: 'Badge', text: 'MODIFIED' }))
-  assert.ok(view.find({ type: 'Card', label: 'Что проверить (2)' }))
+  assert.deepEqual(view.findAll({ type: 'Tab' }).map(tab => tab.label), ['Спеки', 'Задачи', 'Ревью (2)', 'Траты'])
   assert.ok(view.find({ text: 'Покрыто: 1.1, 1.2' }))
   assert.ok(view.find({ text: 'Пока без задачи' }))
 
@@ -1041,10 +1449,13 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
 
   // Composer combines English command with Russian note verbatim
   await view.press({ text: 'Начать реализацию' })
+  assert.ok(view.find({ text: 'Выбрано · Начать реализацию' }))
   await view.type({ label: 'Дополнительные указания' }, 'Начни с тестов')
   await view.toggle({ label: 'Что получит агент' })
   assert.equal(view.find({ type: 'CodeView' })?.props.code, '/openspec-apply-change proj-7-dark-mode\n\nНачни с тестов')
   await view.press({ text: 'Отправить в чат' })
+  assert.ok(view.find({ text: 'Сообщение поставлено в очередь чата.' }))
+  assert.equal(view.find({ text: /Выбрано ·/ }), null)
   assert.deepEqual(dispatched[0], {
     kind: 'procedure',
     input: {
@@ -1058,6 +1469,8 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
   })
 
   // "В чат ↗" keeps English pointer and shows Russian snippet chrome
+  await view.select({ type: 'Tabs', label: 'Инспектор' }, 'review')
+  assert.match(String(view.find({ text: 'В чат ↗' })?.props.tooltip), /замечание/)
   await view.press(view.findAll({ text: 'В чат ↗' })[0])
   assert.ok(view.find({ text: /Готово для вставки в чат Orca/ }))
   assert.equal(view.find({ type: 'CodeView' })?.props.code, 'Regarding design.md: ')
@@ -1065,6 +1478,7 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
 
   // Tasks tab localizes metadata prefixes
   await view.select({ type: 'Tabs', label: 'Инспектор' }, 'tasks')
+  await view.press({ label: 'Сведения о задаче 1.1' })
   assert.ok(view.find({ text: 'Покрывает: dark-theme/Theme Persistence' }))
   assert.ok(view.find({ text: 'Файлы: src/theme.ts, src/toggle.tsx' }))
 
@@ -1120,8 +1534,8 @@ test('unsupported Orca locale falls back cleanly to English with explanatory too
     })
   })
   assert.equal(seenLocales[0], 'en')
-  assert.ok(view.find({ text: '1. Start ✓' }))
-  assert.ok(view.find({ text: '5. Verify & MR' }))
+  assert.ok(view.find({ text: 'Start ✓' }))
+  assert.ok(view.find({ text: 'Verify & MR' }))
   const applyBtn = view.find({ text: 'Start implementation' })
   assert.ok(applyBtn)
   assert.equal(String(applyBtn.props.tooltip ?? '').startsWith('Preview '), false)

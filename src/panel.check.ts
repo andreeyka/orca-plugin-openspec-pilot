@@ -1,6 +1,7 @@
 import { defineCheck } from 'orca/testing'
 import { activeTaskProcedures, emptyStartProcedures } from './changes'
 import { DEFAULT_CONFIG } from './config'
+import { changeSpend, parseRuns } from './spend'
 import type {
   ActiveTaskView,
   ChatContext,
@@ -102,7 +103,7 @@ const DEMO_TASK: ActiveTaskView = {
     {
       id: 'open-question-0',
       tone: 'warning',
-      blockingApply: false,
+      kind: 'question',
       title: 'Open question to settle',
       detail: 'Should large image attachments wait on Wi-Fi by default?',
       targetFile: 'design.md',
@@ -112,7 +113,7 @@ const DEMO_TASK: ActiveTaskView = {
     {
       id: 'uncovered-req-conflict',
       tone: 'accent',
-      blockingApply: false,
+      kind: 'uncovered',
       title: 'Requirement has no covering task yet',
       detail: 'Conflict Copy Preservation is not listed in a task package Covers line.',
       targetFile: 'specs/conflict-copy/spec.md',
@@ -216,10 +217,10 @@ function scenarioWith(
     }
     if (!task) return snapshot
     const procedures = activeTaskProcedures({
-      ...task, ...common, planDirty: false,
+      ...task, ...common,
       status: {
         schemaName: task.schemaName, artifacts: task.artifacts,
-        applyRequires: ['tasks'], isPlanningComplete: task.step !== 'build-plan'
+        applyRequires: ['tasks'], isPlanningComplete: task.artifacts.every(a => a.status === 'done' || a.status === 'skipped')
       }
     })
     return { ...snapshot, task: { ...task, procedures } }
@@ -241,6 +242,7 @@ const STEP0_SNAPSHOT: WorkspaceSnapshot = {
   branch: 'feat/note-42-offline-sync',
   openspecByDefault: true,
   sessionLocked: false,
+  lockPending: false,
   workspaceSealed: false,
   sealedNotice: null,
   preflight: CLEAN_PREFLIGHT,
@@ -264,6 +266,7 @@ const REVIEW_PLAN_SNAPSHOT: WorkspaceSnapshot = {
   branch: 'feat/note-42-offline-sync',
   openspecByDefault: true,
   sessionLocked: true,
+  lockPending: false,
   workspaceSealed: false,
   sealedNotice: null,
   preflight: CLEAN_PREFLIGHT,
@@ -301,11 +304,25 @@ const BUILD_PLAN_SNAPSHOT: WorkspaceSnapshot = {
   }
 }
 
+const BOUND_START_SNAPSHOT: WorkspaceSnapshot = {
+  ...REVIEW_PLAN_SNAPSHOT,
+  task: {
+    ...DEMO_TASK,
+    step: 'start',
+    tasks: { done: 0, total: 0 },
+    resume: null,
+    checkpoints: [],
+    artifacts: ALL_DONE_ARTIFACTS.map(a => ({ ...a, status: a.id === 'proposal' ? 'ready' : 'blocked' })),
+    parsed: { why: null, declaredCapabilities: [], requirements: [], decisions: [], openQuestions: [], packages: [] }
+  }
+}
+
 const IMPLEMENTING_SNAPSHOT: WorkspaceSnapshot = {
   ...REVIEW_PLAN_SNAPSHOT,
   task: {
     ...DEMO_TASK,
     step: 'apply',
+    pullRequests: [pr(123, 'open', 'NOTE-42: offline sync', true)],
     tasks: { done: 2, total: 4 },
     resume: '2.1 show queued edit count in the toolbar',
     checkpoints: [],
@@ -323,33 +340,30 @@ const IMPLEMENTING_SNAPSHOT: WorkspaceSnapshot = {
   }
 }
 
-const VERIFY_SNAPSHOT = {
-  ...REVIEW_PLAN_SNAPSHOT,
-  task: {
-    ...DEMO_TASK,
-    step: 'verify-finish',
-    tasks: { done: 4, total: 4 },
-    resume: null,
-    pullRequests: [pr(124, 'open', 'NOTE-42: offline edit queue and conflict copies')],
-    checkpoints: [],
-    parsed: {
-      ...DEMO_TASK.parsed,
-      openQuestions: [],
-      packages: DEMO_TASK.parsed.packages.map((pkg) => ({
-        ...pkg,
-        tasks: pkg.tasks.map((item) => ({ ...item, done: true }))
-      }))
-    }
+const COMPLETED_TASKS: ActiveTaskView = {
+  ...DEMO_TASK,
+  step: 'verify-finish',
+  tasks: { done: 4, total: 4 },
+  resume: null,
+  pullRequests: [pr(123, 'open', 'NOTE-42: offline sync', true)],
+  checkpoints: [],
+  parsed: {
+    ...DEMO_TASK.parsed,
+    openQuestions: [],
+    packages: DEMO_TASK.parsed.packages.map(pkg => ({
+      ...pkg, tasks: pkg.tasks.map(item => ({ ...item, done: true }))
+    }))
   }
-} satisfies WorkspaceSnapshot
+}
 
 const SEALED_SNAPSHOT: WorkspaceSnapshot = {
-  ...VERIFY_SNAPSHOT,
+  ...REVIEW_PLAN_SNAPSHOT,
   workspaceSealed: true,
   task: {
-    ...VERIFY_SNAPSHOT.task,
+    ...COMPLETED_TASKS,
     archived: true,
-    directory: 'changes/archive/2026-04-17-note-42-offline-sync'
+    directory: 'changes/archive/2026-04-17-note-42-offline-sync',
+    pullRequests: [pr(124, 'open', 'NOTE-42: offline edit queue and conflict copies')]
   }
 }
 
@@ -360,10 +374,41 @@ export default defineCheck({
   superpowersConflict: scenarioWith(SUPERPOWERS_SNAPSHOT, {
     persisted: { workspace: { destination: 'new:claude' } }
   }),
+  boundStart: scenarioWith(BOUND_START_SNAPSHOT),
+  longWorkspace: scenarioWith({
+    ...BOUND_START_SNAPSHOT,
+    workspaceName: 'Offline sync across multiple devices',
+    branch: 'feat/note-42-offline-sync-and-automatic-conflict-resolution',
+    spendEnabled: true
+  }),
   buildingPlan: scenarioWith(BUILD_PLAN_SNAPSHOT),
   reviewPlanWithSpecs: scenarioWith(REVIEW_PLAN_SNAPSHOT),
+  reviewWithoutFindings: scenarioWith({
+    ...REVIEW_PLAN_SNAPSHOT,
+    task: { ...DEMO_TASK, checkpoints: [], parsed: { ...DEMO_TASK.parsed, openQuestions: [] } }
+  }),
+  reviewBlocked: scenarioWith({
+    ...REVIEW_PLAN_SNAPSHOT,
+    task: { ...DEMO_TASK, checkpoints: [{
+      id: 'validation-0', kind: 'validation-error', tone: 'warning',
+      title: 'Spec validation needs attention', detail: 'Add a scenario to the queue requirement.',
+      targetFile: null, targetItem: null, fixAction: 'update'
+    }] }
+  }),
+  parallelReviewWithRuns: scenarioWith({
+    ...REVIEW_PLAN_SNAPSHOT,
+    spendEnabled: true,
+    task: {
+      ...DEMO_TASK,
+      spend: changeSpend(parseRuns('{"model":"example","costUsd":2.5}')),
+      parsed: {
+        ...DEMO_TASK.parsed,
+        packages: DEMO_TASK.parsed.packages.map(pkg => ({ ...pkg, dependsOn: [], parallel: true }))
+      }
+    }
+  }),
   implementingWithWorkers: scenarioWith(IMPLEMENTING_SNAPSHOT),
-  verifyingBeforeArchive: scenarioWith(VERIFY_SNAPSHOT),
+  verifyingBeforeArchive: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, task: COMPLETED_TASKS }),
   sealedCompletedWorkspace: scenarioWith(SEALED_SNAPSHOT),
   nativeChatAgent: scenarioWith(STEP0_SNAPSHOT, { chat: CURRENT_CHAT }),
   multipleChats: scenarioWith(REVIEW_PLAN_SNAPSHOT, { chat: MULTIPLE_CHATS }),

@@ -277,6 +277,27 @@ test('status glyphs and a trailing state are cut from an agent title', () => {
   assert.equal(panel.cleanTitle(null), '')
 })
 
+test('the green Now marker follows the current stage from Start through Verify & MR', async () => {
+  let snapshot = makeSnapshot({ sessionLocked: false, task: null })
+  const view = await mount(panel, { host: hostWith({ snapshot: () => snapshot }) })
+
+  for (const { step, index, label } of panel.PILOT_STEPS) {
+    if (step !== 'start') {
+      snapshot = makeSnapshot({ task: makeTask({ step }) })
+      await view.press({ label: 'Refresh' })
+    }
+    const markers = view.findAll({ type: 'Text', text: 'Now' })
+    assert.equal(markers.length, 1)
+    assert.equal(markers[0].props.tone, 'success')
+    assert.equal(view.find({ type: 'Box', text: 'Now' })?.props.background, 'success')
+    assert.ok(view.find({ testId: step, text: /Now/ }))
+    assert.equal(view.find({ type: 'Text', text: `${index}. ${label}` })?.props.tone, 'success')
+    assert.equal(view.findAll({ type: 'Progress', label: / completion$/ }).length, 4)
+    assert.equal(view.find({ type: 'Progress', label: `${label} completion` }), null)
+  }
+  await view.unmount()
+})
+
 test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Points to review, Specs tab without Files tab, and zero text inputs', async () => {
   const dispatched: unknown[] = []
   const view = await mount(panel, { host: hostWith({ dispatched }) })
@@ -288,14 +309,10 @@ test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Po
   assert.equal(view.find({ label: 'Active change in this workspace' }), null)
 
   assert.ok(view.find({ text: '1. Start ✓' }))
-  assert.ok(view.find({ text: '2. Build plan ✓' }))
-  assert.ok(view.find({ text: '3. Review plan' }))
-  assert.equal(view.find({ type: 'Grid' })?.props.columns, 5)
-  for (const stage of panel.PILOT_STEPS) {
-    const segment = view.find({ type: 'Progress', label: `${stage.label} reached` })
-    assert.equal(segment?.props.value, stage.index <= 3 ? 100 : 0)
-  }
-  assert.ok(view.find({ text: '4. Implement' }))
+  assert.equal(view.find({ type: 'Text', text: '2. Build plan ✓' })?.props.tone, 'neutral')
+  assert.equal(view.find({ type: 'Progress', label: 'Build plan completion' })?.props.value, 100)
+  assert.equal(view.find({ type: 'Text', text: '4. Implement' })?.props.muted, true)
+  assert.equal(view.find({ type: 'Progress', label: 'Implement completion' })?.props.value, 0)
   assert.ok(view.find({ text: '5. Verify & MR' }))
   assert.ok(view.find({ text: 'Next: wire the toggle' }))
   assert.ok(view.find({ text: 'PROJ-7' }))
@@ -619,7 +636,11 @@ test('sealed completed workspace marks all 5 stages done, blocks second change, 
   assertZeroTextInputsAndNoFilesTab(view)
 
   assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
-  assert.ok(view.find({ text: '5. Verify & MR ✓' }))
+  assert.equal(view.find({ text: 'Now' }), null)
+  for (const { index, label } of panel.PILOT_STEPS) {
+    assert.equal(view.find({ type: 'Text', text: `${index}. ${label} ✓` })?.props.tone, 'neutral')
+    assert.equal(view.find({ type: 'Progress', label: `${label} completion` })?.props.value, 100)
+  }
   assert.ok(view.find({ text: /Workspace task completed \(proj-7-dark-mode\)/ }))
   assert.ok(view.find({ text: /Second change blocked in completed workspace/ }))
   assert.ok(view.find({ text: 'Archived on branch' }))

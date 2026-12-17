@@ -282,13 +282,10 @@ const IMPLEMENTING_SNAPSHOT: WorkspaceSnapshot = {
   }
 }
 
-const SEALED_SNAPSHOT: WorkspaceSnapshot = {
+const VERIFY_SNAPSHOT = {
   ...REVIEW_PLAN_SNAPSHOT,
-  workspaceSealed: true,
   task: {
     ...DEMO_TASK,
-    archived: true,
-    directory: 'changes/archive/2026-04-17-note-42-offline-sync',
     step: 'verify-finish',
     tasks: { done: 4, total: 4 },
     resume: null,
@@ -303,6 +300,16 @@ const SEALED_SNAPSHOT: WorkspaceSnapshot = {
       }))
     }
   }
+} satisfies WorkspaceSnapshot
+
+const SEALED_SNAPSHOT: WorkspaceSnapshot = {
+  ...VERIFY_SNAPSHOT,
+  workspaceSealed: true,
+  task: {
+    ...VERIFY_SNAPSHOT.task,
+    archived: true,
+    directory: 'changes/archive/2026-04-17-note-42-offline-sync'
+  }
 }
 
 export default defineCheck({
@@ -315,6 +322,7 @@ export default defineCheck({
   buildingPlan: scenarioWith(BUILD_PLAN_SNAPSHOT),
   reviewPlanWithSpecs: scenarioWith(REVIEW_PLAN_SNAPSHOT),
   implementingWithWorkers: scenarioWith(IMPLEMENTING_SNAPSHOT),
+  verifyingBeforeArchive: scenarioWith(VERIFY_SNAPSHOT),
   sealedCompletedWorkspace: scenarioWith(SEALED_SNAPSHOT),
   nativeChatAgent: scenarioWith(STEP0_SNAPSHOT, { chat: CURRENT_CHAT }),
   multipleChats: scenarioWith(REVIEW_PLAN_SNAPSHOT, { chat: MULTIPLE_CHATS })

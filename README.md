@@ -110,6 +110,9 @@ Use **Refresh** to retry saving it without resending the message.
 
 ## Workflow Stages
 
+A green **Now** badge marks the current stage. Completed stages show a full bar
+and a check mark (✓). Upcoming stages show an empty bar.
+
 | Stage | When | Primary Procedures |
 |---|---|---|
 | `1. Start` | Fresh workspace with no bound or completed change (excludes changes claimed by sibling Orca workspaces) | `Initialize OpenSpec`, or `Explore decisions`, `Start step by step`, `Draft full plan` (the first accepted guided send locks OpenSpec) |

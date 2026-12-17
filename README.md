@@ -195,8 +195,8 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
 - **Automatic UI localization (English & Russian)**: follows Orca's UI language
   (`env.locale` — `ru` / `ru-*` renders Russian, all other locales fall back to English)
   across panel controls, explanatory tooltips, review checkpoints, preflight notices,
-  and status messages using zero-dependency JSON catalogs (`src/i18n/en.json`,
-  `src/i18n/ru.json`) with `Intl.PluralRules`. Guided commands, built-in prompts, and
+  and status messages using zero-dependency JSON catalogs (`src/shared/i18n/en.json`,
+  `src/shared/i18n/ru.json`) with `Intl.PluralRules`. Guided commands, built-in prompts, and
   **To chat ↗** (`Regarding openspec/...: `) pointers remain in English while user notes
   are sent verbatim in any language. Panel and setting titles in `orca-plugin.json`
   remain English because Orca 1.4.312 does not localize plugin manifest strings.
@@ -383,7 +383,7 @@ Without Orca, `scripts/orca-types.sh` writes the same typings from a pinned Orca
 release. **CI** runs the private-reference scan, the type-check and the strict
 OpenSpec validation on every pull request and every push to `main`.
 On macOS with ImageMagick installed, create the `docs/` directory before running
-`scripts/screenshots.sh` to regenerate images from `src/panel.check.ts` demo states.
+`scripts/screenshots.sh` to regenerate images from `src/panel/index.check.ts` demo states.
 The script temporarily hides the Orca window. See [AGENTS.md](AGENTS.md) for repository rules.
 
 ### Releasing

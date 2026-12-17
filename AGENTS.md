@@ -4,8 +4,20 @@ An Orca plugin for the focused workspace. The worker reads repository files and
 runs `openspec`, `git`, `gh` and `glab`. It uses the local Orca CLI to discover
 agents and their models, deliver messages to native chats, show a file at a line in Orca's
 editor and update the plugin on request.
-`src/worker.ts` starts the worker, `src/panel.tsx` draws the panel and
-`src/protocol.ts` defines their contract.
+`src/worker/main.ts` starts the worker, `src/panel/index.tsx` draws the panel and
+`src/shared/protocol.ts` defines their contract.
+
+## Layout
+
+- `src/panel/`: the panel, drawn with Orca's components. Its check scenarios stay beside
+  the entry as `index.check.ts`, where `orca plugin check` looks for them.
+- `src/worker/`: the Node side: request handlers, disk and process access, the Orca CLI.
+- `src/openspec/`: reading OpenSpec changes, specs, tasks and stages.
+- `src/shared/`: what both sides use: the protocol, terminal text, messages and `i18n/`.
+- `tests/`: one folder per `src/` folder, and `tests/support/` for test doubles.
+
+Only `src/worker/` imports `node:*` and `orca/worker`, and only `src/panel/` imports
+`orca`. The panel loads `src/openspec/` and `src/shared/` too, so they use neither.
 
 ## This is a public repository
 
@@ -26,7 +38,7 @@ for go in the git-ignored `.private-refs-patterns`, one regex per line.
 - The worker never writes a file. Editing belongs to the editor and the agent.
   Updating the plugin belongs to Orca: the worker runs `plugin update` through the
   local Orca CLI only after the user presses **Update**, and never passes `--approve`.
-- Every value typed into a terminal goes through `src/apply.ts` (`applyText`,
+- Every value typed into a terminal goes through `src/shared/apply.ts` (`applyText`,
   `buildCommand`, `composeMessage`, `buildTargetPrefix`), which refuses control characters.
 - A path the panel sends is used only after it matches a file the worker listed itself.
   A model or reasoning effort for a new chat is used only after it matches the worker's

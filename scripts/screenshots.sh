@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Redraws the images in docs/ from the made-up demo scenarios in src/panel.check.ts.
+# Redraws the images in docs/ from the made-up demo scenarios in src/panel/index.check.ts.
 # Orca renders a scenario inside its own window, so the window must be hidden: the script
 # brings Finder to the front, hides Orca, captures, then shows Orca again.
 # Needs ImageMagick (`magick`) to lay out the cover and the screenshots.

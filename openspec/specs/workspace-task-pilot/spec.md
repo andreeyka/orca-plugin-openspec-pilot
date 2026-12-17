@@ -7,15 +7,27 @@ Resolves the focused Orca workspace to a single OpenSpec change lifecycle, manag
 ## Requirements
 
 ### Requirement: Single-workspace task resolution
-The system SHALL resolve the focused local Orca workspace to at most one OpenSpec change across its entire lifetime using plugin-private workspace binding storage, full feature-branch Git history (`<base>..HEAD` over `openspec/changes` and `openspec/specs`), branch/workspace name matching, and active changes not already claimed by sibling local Orca workspaces, removing any mid-flight multi-change switcher once bound.
+The system SHALL resolve the focused local Orca workspace to at most one OpenSpec change at a time using plugin-private workspace binding storage, full feature-branch Git history (`<base>..HEAD` over `openspec/changes` and `openspec/specs`), branch/workspace name matching, and active changes not already claimed by sibling local Orca workspaces. A change SHALL become bound only when the user binds it or Orca accepts a guided action for it. Until then a change matched by the branch, workspace or ticket name, or the only active change the feature branch touched, SHALL be shown as a match awaiting confirmation, and reading the workspace SHALL NOT store a binding. No mid-flight multi-change switcher is rendered once a change is shown.
 
 #### Scenario: Active change matches the workspace branch
 - **WHEN** the focused workspace is on branch `feat/proj-42-webhooks` and `openspec/changes/proj-42-webhooks` exists alongside other active folders
-- **THEN** the panel binds permanently to `proj-42-webhooks` without rendering a multi-change Kanban list or change-switching dropdown
+- **THEN** the panel shows `proj-42-webhooks` as not bound yet with `Bind` and `Not this change`, keeps the `OpenSpec` switch, stores nothing, and renders no multi-change Kanban list or change-switching dropdown
+
+#### Scenario: Confirming a matched change
+- **WHEN** the user presses `Bind` on a matched change, or Orca accepts a guided action for it
+- **THEN** the worker stores the binding, the match notice disappears and the panel shows the locked `OpenSpec` indicator
 
 #### Scenario: Fresh feature workspace has no matching change yet
 - **WHEN** the focused workspace is on branch `feat/proj-42-webhooks` and no active or branch-archived change matches, while `proj-39-auth` matches another open local Orca workspace and `legacy-cleanup` is unclaimed
-- **THEN** the panel renders the `1. Start` state with `proj-42-webhooks` and ticket `PROJ-42` pre-recognized and offers a pre-lock picker listing only unclaimed `legacy-cleanup`
+- **THEN** the panel renders the `1. Start` state with `proj-42-webhooks` and ticket `PROJ-42` pre-recognized and offers to bind only the unclaimed `legacy-cleanup`
+
+#### Scenario: Untouched change is offered, never assumed
+- **WHEN** a feature workspace's branch touched no change folder and `add-dark-mode` is the only unclaimed active change
+- **THEN** the panel stays on `1. Start` and offers `add-dark-mode` with a `Bind` button instead of showing it as the workspace task
+
+#### Scenario: Binding a change the worker did not offer
+- **WHEN** a bind request names a change that is claimed elsewhere, missing, or different from the change the workspace is already bound to
+- **THEN** the worker refuses it and the stored binding is unchanged
 
 #### Scenario: Archived change remains visible on its feature branch
 - **WHEN** `proj-42-webhooks` has been archived on the current feature branch (`<base>..HEAD`) before the branch is merged, regardless of whether `HEAD` itself touched `openspec/changes`
@@ -126,16 +138,20 @@ The system SHALL translate canonical `/opsx:<command>` references in the guided 
 - **WHEN** `env.locale` is `ru-RU` and the user prepares a guided procedure with a Russian note
 - **THEN** the translated command remains in English for the selected provider while the refusal and preview UI chrome render in Russian
 
-### Requirement: Pre-start OpenSpec workflow toggle and one-way session lock
-The plugin SHALL default `openspecByDefault` to true and allow switching between OpenSpec and Free chat until a change binds, the workspace completes or Orca accepts a guided message submitted through the panel. Once locked, the workspace SHALL show a non-interactive lock symbol next to OpenSpec in place of the switch, with an accessible explanation of the permanent workspace binding.
+### Requirement: Pre-start OpenSpec workflow toggle and session lock
+The plugin SHALL default `openspecByDefault` to true and allow switching between OpenSpec and Free chat until the user binds a change, the workspace completes or Orca accepts a guided message submitted through the panel. Once locked, the workspace SHALL show a non-interactive lock symbol next to OpenSpec in place of the switch, with an accessible explanation of the workspace lock and a reset control beside it.
 
 #### Scenario: Toggling OpenSpec off before starting a task
 - **WHEN** a fresh workspace has no started OpenSpec procedure and no bound change, and the user toggles the header `OpenSpec` switch off
 - **THEN** the panel hides guided procedure controls and displays a Free chat composer that sends plain text and allows re-enabling OpenSpec in the same conversation
 
-#### Scenario: One-way lock engages on first procedure or bound change
-- **WHEN** Orca accepts a guided action such as `Explore decisions`, `Start step by step` or `Draft full plan`, or a change binds to the workspace
-- **THEN** the system persists the workspace lock in plugin storage, hides the `OpenSpec` toggle switch permanently for that workspace, and prevents turning OpenSpec off
+#### Scenario: Lock engages on first procedure or bound change
+- **WHEN** Orca accepts a guided action such as `Explore decisions`, `Start step by step` or `Draft full plan`, or the user binds a change to the workspace
+- **THEN** the system persists the workspace lock in plugin storage, replaces the `OpenSpec` toggle switch with the lock symbol, and prevents turning OpenSpec off until the workspace is reset
+
+#### Scenario: A match alone does not lock
+- **WHEN** a change is matched by name in a workspace with no accepted guided action and no bound change
+- **THEN** the `OpenSpec` switch stays available and the user can turn it off to use Free chat
 
 #### Scenario: No confirmed delivery
 - **WHEN** an unbound workspace has a draft and the user cancels or Orca fails to confirm a guided submission
@@ -148,11 +164,11 @@ The plugin SHALL default `openspecByDefault` to true and allow switching between
 - **AND** the lock does not mark Start complete or imply the workspace is sealed
 
 ### Requirement: Sealed workspace completion guard
-Once a workspace's bound OpenSpec change is archived or its specifications are delivered in the feature branch's Git history (`<base>..HEAD`), the system SHALL seal the workspace in the completed final stage and block starting or binding any second OpenSpec change in that workspace in both the panel and the worker.
+Once a workspace's bound OpenSpec change is archived or its specifications are delivered in the feature branch's Git history (`<base>..HEAD`), the system SHALL seal the workspace in the completed final stage and block starting or binding any second OpenSpec change in that workspace in both the panel and the worker, until the user resets the workspace. The system SHALL store a completion only for a change the workspace was bound to.
 
 #### Scenario: Follow-up commits or archive cleanup after archiving on a feature branch
 - **WHEN** `proj-42-webhooks` was archived on branch `feat/proj-42` in an earlier branch commit, and later commits modify code or delete the `openspec/changes/archive/` directory
-- **THEN** the workspace remains sealed on `proj-42-webhooks` in `5. Verify & MR` and never reverts to `1. Start`
+- **THEN** the workspace remains sealed on `proj-42-webhooks` in `5. Verify & MR` and does not revert to `1. Start` on its own
 
 #### Scenario: Attempting to start a second OpenSpec task in a completed workspace
 - **WHEN** a workspace has already completed `proj-42-webhooks` and a guided start request or a second change folder `proj-43-billing` appears
@@ -161,6 +177,25 @@ Once a workspace's bound OpenSpec change is archived or its specifications are d
 #### Scenario: Uncommitted edits to a main specification
 - **WHEN** an otherwise fresh workspace contains a local edit to a main specification without a delivery commit
 - **THEN** the workspace remains unsealed
+
+### Requirement: Workspace binding reset
+The system SHALL let the user reset a locked, matched or sealed workspace, asking for confirmation whenever the workspace is locked. A reset SHALL clear the stored lock, binding and completion without changing any file, return the panel to `1. Start` with the `OpenSpec` switch, and stop inference for that workspace: afterwards only an explicit bind or an accepted guided action binds a change, and only an archive of the bound change that did not exist when it was bound completes it. The worker SHALL refuse a bind or reset for a workspace that is not focused or while a message is being sent to it.
+
+#### Scenario: Resetting a wrongly sealed workspace
+- **WHEN** a workspace is sealed on `proj-42-webhooks` because the branch history contains its archive, and the user presses the reset control and confirms
+- **THEN** the panel returns to `1. Start`, and neither the branch history nor the branch name seals or matches the workspace again
+
+#### Scenario: Declining the confirmation
+- **WHEN** the user opens the reset confirmation in a locked workspace and chooses `Keep`
+- **THEN** the binding, the lock and the panel state are unchanged
+
+#### Scenario: Rejecting a match before the lock
+- **WHEN** an unlocked workspace shows a matched change and the user chooses `Not this change`
+- **THEN** the workspace is reset without a further question, the match is not shown again and unclaimed changes are offered for binding on `1. Start`
+
+#### Scenario: New change reuses the name of an archived one
+- **WHEN** after a reset the user starts `proj-42-webhooks` again while `archive/2026-12-01-proj-42-webhooks` already exists
+- **THEN** the earlier archive does not complete the new change, and a later archive of it seals the workspace
 
 ### Requirement: Native Orca chat-pane agent support
 The panel SHALL use native chats in the focused local workspace and address each by its Orca session ID. It SHALL use the selected agent's preflight and invocation syntax. If no agent is running, it SHALL offer installed agents for starting a chat. It SHALL never deliver a chat message to a fallback terminal. A single chat SHALL expose a visible status marker with text and an expandable title.

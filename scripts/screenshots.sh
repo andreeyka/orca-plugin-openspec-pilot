@@ -43,7 +43,7 @@ screenshot() {
   magick -size 1280x800 xc:"$background" \
     -font "$FONT" -fill "$title" -pointsize 40 -annotate +60+120 'OpenSpec Pilot' \
     -fill "$text" -pointsize 24 \
-    -annotate +60+175 'Five-stage guided workflow with' -annotate +60+210 'one-way workspace task lock.' \
+    -annotate +60+175 'Five-stage guided workflow with' -annotate +60+210 'one task bound per workspace.' \
     -annotate +60+280 'A Review tab for findings,' -annotate +60+315 'spec sections and a flat task list' \
     -annotate +60+350 'with one-click To chat pointers.' \
     -annotate +60+420 'Parallel Orca worker statuses and' -annotate +60+455 'GitHub / GitLab branch PR & MR links.' \

@@ -21,8 +21,8 @@ const ticket = (key: string) => ({ key, url: `${TRACKER}${key}` })
 // Every scenario answers plugin.version itself: otherwise check would run the real
 // worker, which reads version tags over the network.
 const UP_TO_DATE: PluginVersionView = {
-  installed: '1.5.0',
-  latest: 'v1.5.0',
+  installed: '1.6.0',
+  latest: 'v1.6.0',
   comparison: 'same',
   checkedAt: Date.UTC(2026, 3, 17, 9, 30),
   check: 'ok',
@@ -37,9 +37,9 @@ const UP_TO_DATE: PluginVersionView = {
 
 const UPDATE_AVAILABLE: PluginVersionView = {
   ...UP_TO_DATE,
-  latest: 'v1.6.0',
+  latest: 'v1.7.0',
   comparison: 'newer',
-  releaseUrl: 'https://github.com/example-org/orca-plugin-openspec-pilot/releases/tag/v1.6.0',
+  releaseUrl: 'https://github.com/example-org/orca-plugin-openspec-pilot/releases/tag/v1.7.0',
   canUpdate: true
 }
 
@@ -47,8 +47,8 @@ const UPDATE_NEEDS_APPROVAL: PluginVersionView = {
   ...UPDATE_AVAILABLE,
   outcome: {
     tone: 'warning',
-    message: 'Version v1.6.0 asks for more access and needs your approval. Run this command in a terminal: Orca lists the new access and how to approve it.',
-    detail: 'OpenSpec Pilot 1.6.0 needs your approval before Orca runs it.',
+    message: 'Version 1.7.0 asks for more access and needs your approval. Run this command in a terminal: Orca lists the new access and how to approve it.',
+    detail: 'OpenSpec Pilot 1.7.0 needs your approval before Orca runs it.',
     command: 'orca plugin update example-org.openspec-pilot'
   }
 }
@@ -243,6 +243,7 @@ const STEP0_SNAPSHOT: WorkspaceSnapshot = {
   openspecByDefault: true,
   sessionLocked: false,
   lockPending: false,
+  matchedBy: null,
   workspaceSealed: false,
   sealedNotice: null,
   preflight: CLEAN_PREFLIGHT,
@@ -267,6 +268,7 @@ const REVIEW_PLAN_SNAPSHOT: WorkspaceSnapshot = {
   openspecByDefault: true,
   sessionLocked: true,
   lockPending: false,
+  matchedBy: null,
   workspaceSealed: false,
   sealedNotice: null,
   preflight: CLEAN_PREFLIGHT,
@@ -382,6 +384,7 @@ export default defineCheck({
     spendEnabled: true
   }),
   buildingPlan: scenarioWith(BUILD_PLAN_SNAPSHOT),
+  matchedNotBound: scenarioWith({ ...BUILD_PLAN_SNAPSHOT, sessionLocked: false, matchedBy: 'name' }),
   reviewPlanWithSpecs: scenarioWith(REVIEW_PLAN_SNAPSHOT),
   reviewWithoutFindings: scenarioWith({
     ...REVIEW_PLAN_SNAPSHOT,

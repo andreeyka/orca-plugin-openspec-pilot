@@ -16,7 +16,7 @@ Depends on: none
 - [x] 2.1 Add version parsing, numeric comparison, tag-list parsing and repository URL checks to `src/plugin-update.ts`. Verify with unit tests for `v1.10.0` against `v1.9.0`, the ignored `v1.5.0-beta.1`, `latest` and `1.6.0` tags, an empty tag list, and refused `http`, `ssh` and credential-bearing URLs.
 - [x] 2.2 Add an optional `env` to `RunOptions` and pass it through the disk runner. Run the tag query from the home directory with prompts and credential helpers disabled and a 10-second limit. Verify in `src/disk-io.test.ts` that the environment reaches the child process, and in unit tests that the exact arguments are used.
 - [x] 2.3 Add the `plugin.version` request and the `plugin.version.changed` event to `src/protocol.ts`. Implement the stored check (24 hours after success, one hour after failure, `fresh` overriding the setting, shared in-flight checks) in `src/handlers.ts`. Verify with worker tests that the setting being off makes no `git` call, a same-day reopen reuses the result, an unreachable host gives a reason and **Check now** always checks.
-- [x] 2.4 Add the `checkForUpdates` setting and bump the manifest to `1.5.0` without new capabilities. Add every new string to both catalogs. Verify with `orca plugin validate .`, `orca plugin inspect .` (unchanged capability list) and the catalog parity test.
+- [x] 2.4 Add the `checkForUpdates` setting and bump the manifest to `1.6.0` (first planned as `1.5.0`, which another change took) without new capabilities. Add every new string to both catalogs. Verify with `orca plugin validate .`, `orca plugin inspect .` (unchanged capability list) and the catalog parity test.
 
 ## 3. Update through the local Orca CLI
 Covers: plugin-update/User-initiated update through Orca, plugin-update/New access approved only by the user, plugin-update/Update offered only for a Git release installation
@@ -35,7 +35,7 @@ Depends on: 2, 3
 
 - [x] 4.1 Add the header version button and the version card with **Check now**, **Update to v…**, the GitHub tag link, the copyable approval command and the outcome line. Disable **Update** while `sending` or an update is running. Verify with panel tests in English and Russian for an update available, up to date, Git behind, check off, check failed, a development folder, approval required, a successful update after reload, and no focused workspace.
 - [x] 4.2 Add `updateAvailable`, `updateNeedsApproval` and `upToDate` scenarios to `src/panel.check.ts` and confirm with `orca plugin check .` that they render.
-- [x] 4.3 Document the version card, the `checkForUpdates` setting, the daily tag request to the repository host, update through Orca, approval of new access and the one-time manual update from versions before `1.5.0` in `README.md`. Verify each statement against the panel tests.
+- [x] 4.3 Document the version card, the `checkForUpdates` setting, the daily tag request to the repository host, update through Orca, approval of new access and the one-time manual update from versions before `1.6.0` in `README.md`. Verify each statement against the panel tests.
 
 ## 5. Integrated verification and documentation review
 Covers: plugin-update/Installed and Git version display, plugin-update/Update availability check, plugin-update/User-initiated update through Orca, plugin-update/New access approved only by the user, plugin-update/Update offered only for a Git release installation
@@ -49,9 +49,9 @@ Depends on: 1, 2, 3, 4
 
 ## Workflow follow-up
 
-- Before merging, check that the `v1.2.0`–`v1.3.4` tags listed in the migration plan in `design.md` exist on the remote.
+- Before merging, check that the `v1.2.0`–`v1.3.4` and `v1.5.0` tags listed in the migration plan in `design.md` exist on the remote.
 - After acceptance, archive `add-plugin-update`, then run `openspec validate --all --strict` and `openspec validate --archived` before opening the pull request.
-- After merging, confirm that the release workflow created `v1.5.0`.
+- After merging, confirm that the release workflow created `v1.6.0`.
 
 ## Verification scope
 

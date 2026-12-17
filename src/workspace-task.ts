@@ -1,7 +1,7 @@
 import { ticketOf } from './changes'
 import type { BoardConfig } from './config'
 import { createTranslator, type Locale } from './i18n/index'
-import type { Ticket, WorkspaceLockRecord } from './protocol'
+import type { ChangeMatch, Ticket, WorkspaceLockRecord } from './protocol'
 import { mentionsKey } from './pull-requests'
 
 export interface SiblingWorkspace {
@@ -14,7 +14,10 @@ export type ResolvedTask =
       kind: 'active'
       change: string
       available: string[]
-      sessionLocked: true
+      // Null when the workspace is bound to the change. Otherwise the change is a
+      // guess until the user binds it or sends a guided action for it.
+      matchedBy: ChangeMatch | null
+      sessionLocked: boolean
       workspaceSealed: false
       sealedNotice: null
     }
@@ -131,32 +134,49 @@ export function stripArchiveDatePrefix(archiveEntryName: string): string {
   return archiveEntryName.replace(ARCHIVE_DATE_PREFIX, '')
 }
 
+interface GitPaths {
+  committedPaths: string[]
+  dirtyPaths: string[]
+}
+
+// Archive folders, on disk or in this branch's history, that carry the change name.
+export function archivesOfChange(change: string, archivedDirs: string[], git: GitPaths): string[] {
+  const history = extractHistoryArchivedDirs([...git.committedPaths, ...git.dirtyPaths].map(normalizePath))
+  return [...new Set([...archivedDirs, ...history])].filter((dir) => stripArchiveDatePrefix(dir) === change).sort()
+}
+
 export function resolveWorkspaceTask(input: {
   workspaceName: string
   branch: string | null
-  selectedChange: string | null
   lock?: WorkspaceLockRecord | null
   siblings?: SiblingWorkspace[]
   hasOpenspecRoot: boolean
   activeChanges: string[]
   archivedDirs: string[]
-  git: { committedPaths: string[]; dirtyPaths: string[] }
+  git: GitPaths
   config: BoardConfig
   locale?: Locale
 }): ResolvedTask {
   const tr = createTranslator(input.locale)
+  const lock = input.lock ?? null
+  // A reset rejects what was inferred here. From then on only a bind or a guided
+  // send picks a change, and only an archive of the bound change completes it.
+  const inferring = !lock?.resetAt
+  // An archive that carried the bound name before the binding is an earlier change.
+  const ignoredArchives = new Set(lock?.ignoredArchives ?? [])
   const allActive = [...input.activeChanges].sort()
-  const onDiskArchiveSet = new Set(input.archivedDirs)
+  const diskArchivedDirs = input.archivedDirs.filter((dir) => !ignoredArchives.has(dir))
+  const onDiskArchiveSet = new Set(diskArchivedDirs)
   const committed = input.git.committedPaths.map(normalizePath)
   const normalizedPaths = [...committed, ...input.git.dirtyPaths.map(normalizePath)]
-  const historyArchivedDirs = extractHistoryArchivedDirs(normalizedPaths)
-  const allCandidateArchivedDirs = [...new Set([...input.archivedDirs, ...historyArchivedDirs])].sort()
+  const historyArchivedDirs = extractHistoryArchivedDirs(normalizedPaths).filter((dir) => !ignoredArchives.has(dir))
+  const allCandidateArchivedDirs = [...new Set([...diskArchivedDirs, ...historyArchivedDirs])].sort()
   const deliveredSpecs = hasBranchDeliveredSpecs(committed)
 
   const workspace = { name: input.workspaceName, branch: input.branch }
   const isBase = isDefaultBaseBranch(input.branch)
   const siblings = input.siblings ?? []
-  const lock = input.lock ?? null
+  const sessionLocked = Boolean(lock?.lockedAt)
 
   const unclaimedActive = allActive.filter((name) => {
     if (lock?.boundChange === name || lock?.completedChange === name) {
@@ -197,7 +217,7 @@ export function resolveWorkspaceTask(input: {
     return matches.length > 0 ? matches[matches.length - 1] : null
   }
 
-  // 1. Explicit completedChange lock always seals this workspace permanently.
+  // 1. A recorded completion seals this workspace until it is reset.
   if (lock?.completedChange) {
     return buildSealed(lock.completedChange, newestArchiveFor(lock.completedChange))
   }
@@ -205,14 +225,14 @@ export function resolveWorkspaceTask(input: {
   // 2. Previously bound change moved to archive or delivered specs on branch.
   if (lock?.boundChange && !allActive.includes(lock.boundChange)) {
     const archivedMatch = newestArchiveFor(lock.boundChange)
-    if (archivedMatch || (!isBase && deliveredSpecs)) {
+    if (archivedMatch || (inferring && !isBase && deliveredSpecs)) {
       return buildSealed(lock.boundChange, archivedMatch)
     }
   }
 
   // 3. Any change archived directly in this branch's Git history (<base>..HEAD) seals the workspace,
   //    even if follow-up commits landed, the archive folder was deleted on disk, or a second change folder was added.
-  if (!isBase && historyArchivedDirs.length > 0) {
+  if (inferring && !isBase && historyArchivedDirs.length > 0) {
     const newestHistoryDir = historyArchivedDirs[historyArchivedDirs.length - 1]
     const historyChange = stripArchiveDatePrefix(newestHistoryDir)
     if (!allActive.includes(historyChange)) {
@@ -226,25 +246,44 @@ export function resolveWorkspaceTask(input: {
       kind: 'active',
       change: lock.boundChange,
       available: [lock.boundChange],
+      matchedBy: null,
       sessionLocked: true,
       workspaceSealed: false,
       sealedNotice: null
     }
   }
 
-  // 5. Pre-lock explicit selection of an unclaimed active change binds and locks.
-  if (!lock?.boundChange && input.selectedChange && unclaimedActive.includes(input.selectedChange)) {
-    return {
-      kind: 'active',
-      change: input.selectedChange,
-      available: [input.selectedChange],
-      sessionLocked: true,
-      workspaceSealed: false,
-      sealedNotice: null
-    }
+  const suggestedSlug = suggestSlug(input.workspaceName, input.branch)
+  const emptyStart = (): ResolvedTask => ({
+    kind: 'empty',
+    suggestedSlug,
+    ticket:
+      ticketOf(suggestedSlug, input.config) ??
+      ticketOf(input.workspaceName, input.config) ??
+      (input.branch ? ticketOf(input.branch, input.config) : null),
+    inheritedChanges: unclaimedActive,
+    hasOpenspecRoot: input.hasOpenspecRoot,
+    sessionLocked,
+    workspaceSealed: false,
+    sealedNotice: null
+  })
+  if (!inferring) {
+    return emptyStart()
   }
 
-  // 6. Automatic active change resolution by branch/workspace/ticket match.
+  // Rules 5 to 8 are guesses and are never saved. A guessed active change is
+  // shown as matched until the user binds it.
+  const matched = (change: string, matchedBy: ChangeMatch): ResolvedTask => ({
+    kind: 'active',
+    change,
+    available: [change],
+    matchedBy,
+    sessionLocked,
+    workspaceSealed: false,
+    sealedNotice: null
+  })
+
+  // 5. Active change matched by branch/workspace/ticket.
   const branchSlug = !isBase && input.branch ? toKebabSlug(stripBranchPrefix(stripRefsHeads(input.branch))) : ''
   const workspaceSlug = toKebabSlug(input.workspaceName)
   const rawBranch = input.branch ? stripRefsHeads(input.branch).toLowerCase() : ''
@@ -280,41 +319,17 @@ export function resolveWorkspaceTask(input: {
     const best = activeMatches
       .slice()
       .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))[0]
-    return {
-      kind: 'active',
-      change: best.name,
-      available: [best.name],
-      sessionLocked: true,
-      workspaceSealed: false,
-      sealedNotice: null
-    }
+    return matched(best.name, 'name')
   }
 
-  // 7. Sole touched active change or sole unclaimed active change on a feature branch.
+  // 6. The only active change this branch touched. An untouched change is never
+  //    guessed, even when it is the only one: the Start step offers it instead.
   const touchedActive = unclaimedActive.filter((name) => touchesDir(normalizedPaths, `openspec/changes/${name}`))
   if (touchedActive.length === 1) {
-    return {
-      kind: 'active',
-      change: touchedActive[0],
-      available: [touchedActive[0]],
-      sessionLocked: true,
-      workspaceSealed: false,
-      sealedNotice: null
-    }
+    return matched(touchedActive[0], 'touched')
   }
 
-  if (!isBase && unclaimedActive.length === 1 && touchedActive.length === 0) {
-    return {
-      kind: 'active',
-      change: unclaimedActive[0],
-      available: [unclaimedActive[0]],
-      sessionLocked: true,
-      workspaceSealed: false,
-      sealedNotice: null
-    }
-  }
-
-  // 8. Fallback archived change matching workspace/branch on a feature branch (e.g. shallow history).
+  // 7. Fallback archived change matching workspace/branch on a feature branch (e.g. shallow history).
   const matchedArchived = allCandidateArchivedDirs
     .filter((dir) => {
       if (touchesDir(normalizedPaths, `openspec/changes/archive/${dir}`)) {
@@ -333,27 +348,10 @@ export function resolveWorkspaceTask(input: {
     return buildSealed(stripArchiveDatePrefix(newest), newest)
   }
 
-  // 9. Feature branch delivered main specs (openspec/specs/*/spec.md) with no remaining active change.
+  // 8. Feature branch delivered main specs (openspec/specs/*/spec.md) with no remaining active change.
   if (!isBase && deliveredSpecs && touchedActive.length === 0) {
-    const completedSlug = lock?.boundChange ?? suggestSlug(input.workspaceName, input.branch)
-    return buildSealed(completedSlug, null)
+    return buildSealed(suggestedSlug, null)
   }
 
-  const suggestedSlug = suggestSlug(input.workspaceName, input.branch)
-  const ticket =
-    ticketOf(suggestedSlug, input.config) ??
-    ticketOf(input.workspaceName, input.config) ??
-    (input.branch ? ticketOf(input.branch, input.config) : null)
-  const sessionLocked = Boolean(lock?.lockedAt)
-
-  return {
-    kind: 'empty',
-    suggestedSlug,
-    ticket,
-    inheritedChanges: sessionLocked ? [] : unclaimedActive,
-    hasOpenspecRoot: input.hasOpenspecRoot,
-    sessionLocked,
-    workspaceSealed: false,
-    sealedNotice: null
-  }
+  return emptyStart()
 }

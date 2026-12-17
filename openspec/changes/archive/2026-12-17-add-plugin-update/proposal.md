@@ -9,8 +9,8 @@ Users cannot see which OpenSpec Pilot version is installed or whether a newer re
 - Show the installed plugin version and the newest version tag on the plugin's Git repository in the panel, whether or not a workspace is focused. A header button names the installed version, adds the newer one when it exists and opens a version card.
 - Check the repository's version tags read-only: automatically at most once a day while the new `checkForUpdates` setting is on, and whenever the user presses **Check now**.
 - Add an **Update** button that asks the local Orca to update this plugin and reports the outcome. It appears only for a single Git installation with a newer tag. The plugin never approves new access: when the new version asks for more, it explains how to review and approve the update in Orca.
-- Tag every release: CI creates the missing `v<version>` tag for the manifest version on `main`. The missing `v1.2.0`–`v1.3.4` tags were added once by hand.
-- Add the `checkForUpdates` setting (on by default) and release the feature as version `1.5.0`, because `v1.4.0` is already taken. The manifest asks for no new capability, so an update keeps its approval.
+- Tag every release: CI creates the missing `v<version>` tag for the manifest version on `main`. The missing `v1.2.0`–`v1.3.4` and `v1.5.0` tags were added once by hand.
+- Add the `checkForUpdates` setting (on by default) and release the feature as version `1.6.0`, because `1.4.x` and `1.5.0` were taken by other changes.4.0` is already taken. The manifest asks for no new capability, so an update keeps its approval.
 
 ## Capabilities
 

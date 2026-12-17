@@ -52,7 +52,7 @@ See the [proposal](proposal.md) for the motivation and the [plugin-update requir
 - [Contacting the Git host reveals the user's IP address and the plugin's use] → one request a day at most, an off switch in Settings, and a README note naming the request.
 - [A fork keeps the upstream `repository` in its manifest] → the Git version follows the manifest address, which the README states. Orca still updates from the actual install source.
 - [A newer version needs a newer Orca] → Orca refuses the update and the card shows its message verbatim.
-- [Users on versions before `1.5.0` have no button] → the README and release notes tell them to run `orca plugin update` once by hand.
+- [Users on versions before `1.6.0` have no button] → the README and release notes tell them to run `orca plugin update` once by hand.
 
 ## Migration Plan
 
@@ -69,9 +69,10 @@ See the [proposal](proposal.md) for the motivation and the [plugin-update requir
    | `v1.3.2` | `bfe496e` |
    | `v1.3.3` | `b117b9d` |
    | `v1.3.4` | `7337cb6` |
+   | `v1.5.0` | `5ed9d36` |
 
-2. Merge with the manifest at `1.5.0` and the new setting. The release workflow tags `v1.5.0`. The manifest requests no new capability, so updates from earlier versions keep their approval.
-3. Rollback: `orca plugin install <owner>/<repo>@v1.3.4`. The stored check and result records are ignored by earlier versions.
+2. Merge with the manifest at `1.6.0` and the new setting. The release workflow tags `v1.6.0`. The manifest requests no new capability, so updates from earlier versions keep their approval.
+3. Rollback: `orca plugin install <owner>/<repo>@v1.5.0`. The stored check and result records are ignored by earlier versions.
 
 ## Open Questions
 

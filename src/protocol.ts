@@ -101,10 +101,18 @@ export interface ChildWorkerStatus {
   state: 'working' | 'permission' | 'done' | 'active' | 'inactive'
 }
 
+// How the shown change was found when nobody has bound it yet.
+export type ChangeMatch = 'name' | 'touched'
+
 export interface WorkspaceLockRecord {
-  lockedAt: number
+  // Null after a reset, until the next guided send or explicit bind.
+  lockedAt: number | null
   boundChange: string | null
   completedChange: string | null
+  // Set by a reset. From then on nothing is inferred from names or branch history.
+  resetAt?: number | null
+  // Archive folders that already carried the bound name when it was bound.
+  ignoredArchives?: string[]
 }
 
 export interface EmptyStartView {
@@ -141,6 +149,8 @@ export interface WorkspaceSnapshot {
   openspecByDefault: boolean
   sessionLocked: boolean
   lockPending: boolean
+  // The task is only a guess until the user binds it or sends a guided action.
+  matchedBy: ChangeMatch | null
   workspaceSealed: boolean
   sealedNotice: string | null
   preflight: PreflightReport | null
@@ -160,7 +170,6 @@ export interface ChangeRef {
 
 export interface WorkspaceQueryInput {
   agent?: string | null
-  selectedChange?: string | null
   fresh?: boolean
   locale?: Locale
 }
@@ -271,6 +280,8 @@ declare module 'orca' {
   interface PluginRequests {
     'workspace.get': { input: WorkspaceQueryInput | undefined; output: WorkspaceSnapshot }
     'workspace.pullRequests': { input: WorkspaceQueryInput | undefined; output: WorkspaceSnapshot }
+    'workspace.bind': { input: ChangeRef & { locale?: Locale }; output: { bound: boolean; message: string } }
+    'workspace.reset': { input: { workspaceId: string; locale?: Locale }; output: { reset: boolean; message: string } }
     'chat.context': { input: ChatContextInput | undefined; output: ChatSnapshot }
     'message.send': { input: SendMessage; output: SendResult }
     'chat.target': {

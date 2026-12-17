@@ -383,5 +383,7 @@
   "version.updateTooltip": "Попросить Orca установить {latest}. Потом Orca перезагрузит панель; новые права сама не одобряет.",
   "version.updating": "Обновление до {latest}…",
   "version.openTag": "Открыть {latest} на GitHub",
-  "version.outcomeTitle": "Последнее обновление"
+  "version.outcomeTitle": "Последнее обновление",
+
+  "pluginUpdate.blocker.pending": "Обновление, начатое несколько минут назад, возможно, ещё идёт в Orca. Проверьте снова через несколько минут."
 }

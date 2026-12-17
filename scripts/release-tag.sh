@@ -31,7 +31,7 @@ fi
 tag="v$version"
 
 tags="$(git ls-remote --tags --refs "$remote" 'refs/tags/v*')"
-if printf '%s\n' "$tags" | grep -qE "[[:space:]]refs/tags/${tag//./\\.}$"; then
+if grep -qE "[[:space:]]refs/tags/${tag//./\\.}$" <<<"$tags"; then
   echo "✔ $tag already exists on $remote; nothing to do."
   exit 0
 fi

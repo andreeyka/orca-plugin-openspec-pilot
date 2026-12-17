@@ -371,5 +371,7 @@
   "version.updateTooltip": "Ask Orca to install {latest}. Orca reloads the panel afterwards and never approves new access on its own.",
   "version.updating": "Updating to {latest}…",
   "version.openTag": "Open {latest} on GitHub",
-  "version.outcomeTitle": "Last update"
+  "version.outcomeTitle": "Last update",
+
+  "pluginUpdate.blocker.pending": "An update started in the last few minutes may still be running in Orca. Check again in a few minutes."
 }

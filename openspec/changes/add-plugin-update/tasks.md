@@ -42,12 +42,22 @@ Covers: plugin-update/Installed and Git version display, plugin-update/Update av
 Files: README.md, AGENTS.md, orca-plugin.json, src/**, scripts/release-tag.sh, .github/workflows/release-tag.yml, openspec/changes/add-plugin-update/**
 Depends on: 1, 2, 3, 4
 
-- [ ] 5.1 Run TypeScript against `.orca/types/tsconfig.json`, `orca plugin types .`, `orca plugin validate .`, `orca plugin test .`, `orca plugin check .`, `scripts/check-no-private-refs.sh` and `openspec validate add-plugin-update --type change --strict`. Verify every check exits with status 0.
+- [x] 5.1 Run TypeScript against `.orca/types/tsconfig.json`, `orca plugin types .`, `orca plugin validate .`, `orca plugin test .`, `orca plugin check .`, `scripts/check-no-private-refs.sh` and `openspec validate add-plugin-update --type change --strict`. Verify every check exits with status 0.
 - [ ] 5.2 On desktop Orca, install an older tag as a test, then confirm that the card shows both versions, **Update** installs the newer tag, the panel reports the update once after reload and an access increase stops at approval. Record the actual JSON from `plugin list` and `plugin update` and resolve the open questions in `design.md`, or record why they remain open.
-- [ ] 5.3 As coordinator, review `README.md`, `AGENTS.md`, the manifest description and setting, the panel check scenarios and the spec delta against the integrated diff. Check local links, CLI examples and the documented network request. Record any updates, or why none were needed.
+- [x] 5.3 As coordinator, review `README.md`, `AGENTS.md`, the manifest description and setting, the panel check scenarios and the spec delta against the integrated diff. Check local links, CLI examples and the documented network request. Record any updates, or why none were needed.
 
 ## Workflow follow-up
 
 - Before merging, check that the `v1.2.0`–`v1.3.4` tags listed in the migration plan in `design.md` exist on the remote.
 - After acceptance, archive `add-plugin-update`, then run `openspec validate --all --strict` and `openspec validate --archived` before opening the pull request.
 - After merging, confirm that the release workflow created `v1.5.0`.
+
+## Verification scope
+
+The local checks cover TypeScript, the manifest, the worker and panel tests (178), all panel check scenarios including `updateAvailable`, `updateNeedsApproval` and `upToDate`, strict OpenSpec validation and the repository privacy scan. They ran on a headless Orca runtime with the Orca 1.4.309 plugin test kit. The worker-level tests for groups 2 and 3 live in `src/plugin-update.test.ts`, which mounts both the update module and the full worker. `src/worker.test.ts` is unchanged.
+
+The tag query was run once against the real repository and returned its newest tag. A missing repository and an `http` address failed without prompting. During `orca plugin check`, logging stand-ins for `git` and the Orca CLI showed that the scenarios no longer reach the real worker's network calls. The release script ran against a local bare remote only.
+
+An independent code review of the integrated diff found no way for untrusted text to reach a CLI argument and no path that approves access. It did find restart and storage gaps, which were fixed and covered by tests: a success shown only by the old panel, a second update after a restart, a panel stuck in "updating", repeated checks when storage fails, SSH-rewritten GitHub addresses, release tags on commits that failed CI, and a SIGPIPE in the release script.
+
+The `plugin list` and `plugin update` JSON shapes come from the Orca 1.4.309 CLI source, because the plugin service is not available on this runtime. Installing, updating, reloading and stopping at approval on desktop Orca (task 5.2) remain to be checked there.

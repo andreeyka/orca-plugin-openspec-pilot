@@ -139,14 +139,17 @@ version, the newest version on Git and the time of the last check, with
   `git ls-remote` against the `repository` address in `orca-plugin.json`. That
   request reaches the repository host, GitHub, from your computer. Prompts and
   credential helpers are off, so a host that asks you to sign in counts as
-  unavailable. After a failure the next automatic check waits an hour. Turn the
+  unavailable. If your Git configuration rewrites the address to SSH, the query
+  uses SSH in batch mode with the keys your SSH agent already holds. After a failure the next automatic check waits an hour. Turn the
   setting off in the plugin's settings in Orca to stop automatic checks.
   **Check now** still checks when you press it.
 - **Update.** **Update** runs `orca plugin update <plugin-key>` through the local
   Orca CLI. Orca installs the newest tag and reloads the panel, and the card reports
   the result once. The panel offers **Update** only when Orca lists exactly one
   installed copy of the plugin, not a development folder. It waits while a message
-  is being sent, and messages wait while an update runs.
+  is being sent, and messages wait while an update runs. If the worker restarts
+  during an update, the card waits ten minutes for Orca before it offers
+  **Update** again.
 - **New access.** If the new version asks for more access, Orca keeps the running
   version. The plugin never approves access itself. The card shows the command to run
   in a terminal, where Orca lists the access and how to approve it.
@@ -254,8 +257,9 @@ The script temporarily hides the Orca window. See [AGENTS.md](AGENTS.md) for rep
 
 Orca installs and updates this plugin from its newest `vX.Y.Z` Git tag, so every
 release needs a tag. Raise `version` in `orca-plugin.json` with the change. After the
-merge, the **Release tag** workflow runs `scripts/release-tag.sh` on `main`. The script
-tags the merge commit `v<version>` and pushes the tag. It does nothing when the tag
+merge, once **CI** passes on `main`, the **Release tag** workflow runs
+`scripts/release-tag.sh` on that commit. The script tags it `v<version>` and pushes
+the tag. It does nothing when the tag
 exists and fails when the version is lower than the newest tag. Run
 `scripts/release-tag.sh --dry-run` to see what it would do.
 

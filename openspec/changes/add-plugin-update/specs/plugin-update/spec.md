@@ -44,7 +44,7 @@ The worker SHALL read the repository's version tags without changing anything an
 
 #### Scenario: Repository unreachable
 - **WHEN** the Git host cannot be reached, asks for credentials or does not answer within the time limit
-- **THEN** the card shows the installed version, says that the version on Git is unavailable with the reason and offers no update
+- **THEN** the card shows the installed version, says that the version on Git is unavailable, names the host and offers no update
 - **AND** no automatic check runs again for one hour, while **Check now** stays available
 
 #### Scenario: Unsafe repository address
@@ -70,6 +70,11 @@ The plugin SHALL update itself only when the user presses **Update**. It SHALL a
 - **WHEN** the user presses **Update** again while an update is running
 - **THEN** the second press starts nothing and the card keeps showing the running update
 
+#### Scenario: An earlier update may still be running
+- **WHEN** the worker restarts less than ten minutes after it started an update and the installed version is unchanged
+- **THEN** the card offers no update and says that the earlier update may still be running
+- **AND** once ten minutes have passed, the card reports that update as unfinished once and offers **Update** again
+
 #### Scenario: A message is being delivered
 - **WHEN** the panel is sending a guided message or Free chat message
 - **THEN** **Update** is unavailable until delivery finishes, so a worker restart cannot interrupt delivery
@@ -83,7 +88,7 @@ When a newer version asks for more access than the installed one, the plugin SHA
 
 #### Scenario: The new version asks for more access
 - **WHEN** Orca answers the update request with `approval_required`
-- **THEN** the card says that the new version needs approval and offers to copy `orca plugin update <plugin-key>` for a terminal
+- **THEN** the card says that the new version needs approval and offers to copy `<orca> plugin update <plugin-key>` for a terminal, where `<orca>` is the local Orca CLI the plugin runs (`orca-ide` on Linux)
 - **AND** the plugin never passes an approval fingerprint to Orca
 
 ### Requirement: Update offered only for a Git release installation

@@ -1,25 +1,25 @@
 name: Release tag
 
 # Orca installs and updates a Git plugin from its newest vX.Y.Z tag, so every
-# version that reaches main gets its tag here.
+# version that reaches main gets its tag here, once CI has passed on that commit.
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
 
 permissions:
   contents: write
 
-concurrency:
-  group: release-tag
-  cancel-in-progress: false
-
 jobs:
   tag:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout the commit CI checked
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
       - name: Tag the manifest version
         run: |

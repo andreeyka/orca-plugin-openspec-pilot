@@ -134,12 +134,14 @@ test('only an https repository address without credentials is contacted, and onl
   assert.equal(releasePageUrl(REPOSITORY, 'latest'), null)
 })
 
-test('the tag query disables credential helpers, prompts and every transport but https', () => {
+test('the tag query disables credential helpers and prompts and allows only https or a rewrite to ssh', () => {
   assert.deepEqual(tagQueryArgs(REPOSITORY), [
     '-c', 'credential.helper=', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
-    'ls-remote', '--tags', '--refs', REPOSITORY, 'refs/tags/v*'
+    '-c', 'protocol.ssh.allow=always', 'ls-remote', '--tags', '--refs', '--', REPOSITORY, 'refs/tags/v*'
   ])
-  assert.deepEqual(TAG_QUERY_ENV, { GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '' })
+  assert.deepEqual(TAG_QUERY_ENV, {
+    GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes'
+  })
   assert.equal(PLUGIN_ABOUT.id, 'openspec-pilot')
   assert.ok(parseVersion(PLUGIN_ABOUT.version))
   assert.ok(checkableRepository(PLUGIN_ABOUT.repository))
@@ -332,7 +334,8 @@ test('a successful update reports once, clears the pending record and never appr
 
   gate.resolve(envelope({ status: 'updated', pluginKey: KEY, version: '1.4.0', previousVersion: '1.3.3', approval: 'kept' }))
   await waitFor(() => worker.posts.filter((post) => post.event === 'plugin.version.changed').length === 2)
-  assert.equal(host.data().storage[PENDING_KEY], undefined)
+  // The record stays so the worker Orca restarts with 1.4.0 reports the update to the reloaded panel.
+  assert.equal((host.data().storage[PENDING_KEY] as { done: boolean }).done, true)
   const reported = await worker.request('plugin.version', undefined)
   assert.equal(reported.updating, false)
   assert.deepEqual(reported.outcome, { tone: 'success', message: 'Updated from 1.3.3 to 1.4.0.', detail: null, command: null })
@@ -411,15 +414,31 @@ test('a restarted worker reports an update its predecessor started, once', async
   assert.equal((await worker.request('plugin.version', undefined)).outcome, null)
 })
 
-test('a restart without a new version reports the update as unfinished once and still reports a later success', async () => {
-  const pending = { from: '1.3.3', to: 'v1.4.0', key: KEY, startedAt: Date.now() - 60_000, reported: false }
-  const host = mockHost({ storage: { [PENDING_KEY]: pending } })
+test('after a restart a recent update may still run, an old one is reported unfinished once, a later success still reports', async () => {
+  const recent = { from: '1.3.3', to: '1.4.0', key: KEY, startedAt: Date.now() - 60_000, reported: false, done: false }
+  const busy = mockHost({ storage: { [PENDING_KEY]: recent } })
+  const waiting = setUp({ host: busy })
+  const meanwhile = await mountWorker(waiting.main, { host: busy })
+  const held = await meanwhile.request('plugin.version', undefined)
+  assert.equal(held.outcome, null)
+  assert.equal(held.canUpdate, false)
+  assert.match(held.updateBlocker ?? '', /may still be running/)
+  const refused = await meanwhile.request('plugin.update', undefined)
+  assert.equal(refused.started, false)
+  assert.match(refused.message, /may still be running/)
+  assert.equal(waiting.cliCalls('update').length, 0)
+  assert.equal(waiting.cliCalls('list').length, 0)
+
+  const stale = { ...recent, startedAt: Date.now() - 11 * 60_000 }
+  const host = mockHost({ storage: { [PENDING_KEY]: stale } })
   const first = setUp({ host })
   const worker = await mountWorker(first.main, { host })
   const view = await worker.request('plugin.version', { locale: 'ru' })
+  assert.ok(worker.posts.some((post) => post.event === 'plugin.version.changed'))
   assert.equal(view.outcome?.tone, 'warning')
-  assert.match(view.outcome?.message ?? '', /не сообщило о результате/)
+  assert.equal(view.outcome?.message, 'Обновление до 1.4.0 не сообщило о результате, установлена по-прежнему 1.3.3. Выполните эту команду в терминале, чтобы повторить.')
   assert.equal(view.outcome?.command, `${CLI} plugin update ${KEY}`)
+  assert.equal(view.canUpdate, true)
   assert.equal((host.data().storage[PENDING_KEY] as { reported: boolean }).reported, true)
   await worker.deactivate()
 
@@ -432,12 +451,91 @@ test('a restart without a new version reports the update as unfinished once and 
   const updated = await mountWorker(third.main, { host })
   assert.equal((await updated.request('plugin.version', undefined)).outcome?.message, 'Updated from 1.3.3 to 1.4.0.')
 
-  const old = mockHost({ storage: { [PENDING_KEY]: { ...pending, startedAt: Date.now() - 25 * HOUR } } })
+  const old = mockHost({ storage: { [PENDING_KEY]: { ...recent, startedAt: Date.now() - 25 * HOUR } } })
   const expired = setUp({ host: old })
   const fresh = await mountWorker(expired.main, { host: old })
   assert.equal((await fresh.request('plugin.version', undefined)).outcome, null)
   assert.equal(old.data().storage[PENDING_KEY], undefined)
   assert.equal(old.data().storage[OUTCOME_KEY], undefined)
+})
+
+test('a success answered before the restart is shown once by the old worker and again by the new one', async () => {
+  const host = mockHost({})
+  const first = setUp({ host })
+  const before = await mountWorker(first.main, { host })
+  await before.request('plugin.version', undefined)
+  assert.equal((await before.request('plugin.update', undefined)).started, true)
+  await waitFor(() => before.posts.filter((post) => post.event === 'plugin.version.changed').length === 2)
+  assert.equal((await before.request('plugin.version', undefined)).outcome?.tone, 'success')
+  assert.equal((await before.request('plugin.version', undefined)).outcome, null)
+  await before.deactivate()
+
+  const after = setUp({ host, about: { ...ABOUT, version: '1.4.0' }, respond: defaultResponder(lsRemote('v1.4.0')) })
+  const worker = await mountWorker(after.main, { host })
+  assert.equal((await worker.request('plugin.version', undefined)).outcome?.message, 'Updated from 1.3.3 to 1.4.0.')
+  assert.ok(worker.posts.some((post) => post.event === 'plugin.version.changed'))
+  assert.equal((await worker.request('plugin.version', undefined)).outcome, null)
+  assert.equal(host.data().storage[PENDING_KEY], undefined)
+  assert.equal(host.data().storage[OUTCOME_KEY], undefined)
+})
+
+test('when storage fails the last check is kept in memory and the daily limit still holds', async () => {
+  const host = mockHost({
+    results: {
+      'storage.set': () => { throw new Error('Storage unavailable') },
+      'storage.get': () => { throw new Error('Storage unavailable') }
+    }
+  })
+  const { main, gitCalls } = setUp({ host })
+  const worker = await mountWorker(main, { host })
+  const checked = await worker.request('plugin.version', { fresh: true })
+  assert.equal(checked.latest, 'v1.4.0')
+  assert.equal(checked.check, 'ok')
+  assert.equal((await worker.request('plugin.version', undefined)).latest, 'v1.4.0')
+  assert.equal(gitCalls().length, 1)
+})
+
+test('a check stored with a future time counts as due, and the preflight does not hold messages back', async () => {
+  const future = setUp({ storage: { [CHECK_KEY]: { at: Date.now() + 5 * HOUR, latest: 'v1.3.0', failed: false } } })
+  const worker = await mountWorker(future.main, { host: future.host })
+  assert.equal((await worker.request('plugin.version', undefined)).latest, 'v1.4.0')
+  assert.equal(future.gitCalls().length, 1)
+
+  const gate = deferred<string | null>()
+  const slow = setUp({
+    storage: { [CHECK_KEY]: { at: Date.now(), latest: 'v1.4.0', failed: false } },
+    respond: (command, args) => (args[1] === 'list' ? gate.promise : defaultResponder()(command, args))
+  })
+  const mounted = await mountWorker(slow.main, { host: slow.host })
+  const pressing = mounted.request('plugin.update', undefined)
+  await waitFor(() => slow.cliCalls('list').length >= 1)
+  assert.equal(slow.updates()?.updating(), false)
+  gate.resolve(listed({ pluginKey: KEY }))
+  assert.equal((await pressing).started, true)
+  assert.equal(slow.updates()?.updating(), true)
+})
+
+test('a CLI path with spaces is quoted in the command shown to the user', async () => {
+  const host = mockHost({})
+  const calls: Call[] = []
+  const main = {
+    default: (orca: OrcaWorkerApi) => {
+      registerPluginUpdate({
+        orca, homeDir: '/home/dev', cli: '/Applications/Orca Beta/bin/orca', about: ABOUT, isSending: () => false,
+        run: async (command, args, options) => {
+          calls.push({ command, args, options })
+          return args[1] === 'update' ? failure('approval_required', 'needs approval') : defaultResponder()(command, args)
+        }
+      })
+    }
+  }
+  const worker = await mountWorker(main, { host })
+  await worker.request('plugin.version', undefined)
+  await worker.request('plugin.update', undefined)
+  await waitFor(() => worker.posts.filter((post) => post.event === 'plugin.version.changed').length === 2)
+  const { outcome } = await worker.request('plugin.version', undefined)
+  assert.equal(outcome?.command, `'/Applications/Orca Beta/bin/orca' plugin update ${KEY}`)
+  assert.equal(outcome?.message, 'Version 1.4.0 asks for more access and needs your approval. Run this command in a terminal: Orca lists the new access and how to approve it.')
 })
 
 test('the full worker serves plugin.version without a focused workspace and refuses messages during an update', async () => {

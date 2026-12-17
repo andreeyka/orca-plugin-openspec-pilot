@@ -84,15 +84,25 @@ export function releasePageUrl(repository: string | null, tag: string): string |
 }
 
 export const TAG_QUERY_TIMEOUT_MS = 10_000
-/** No terminal prompt and no askpass helper: a host that wants credentials fails instead of asking. */
-export const TAG_QUERY_ENV: Record<string, string> = { GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '' }
+/**
+ * No terminal prompt, no askpass helper and SSH in batch mode: a host that wants a
+ * password or a host key confirmation fails instead of asking.
+ */
+export const TAG_QUERY_ENV: Record<string, string> = {
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_ASKPASS: '',
+  SSH_ASKPASS: '',
+  GIT_SSH_COMMAND: 'ssh -o BatchMode=yes'
+}
 
+/** Only https, or ssh when the user's Git configuration rewrites the address to it. */
 export function tagQueryArgs(repository: string): string[] {
   return [
     '-c', 'credential.helper=',
     '-c', 'protocol.allow=never',
     '-c', 'protocol.https.allow=always',
-    'ls-remote', '--tags', '--refs', repository, 'refs/tags/v*'
+    '-c', 'protocol.ssh.allow=always',
+    'ls-remote', '--tags', '--refs', '--', repository, 'refs/tags/v*'
   ]
 }
 
@@ -190,7 +200,10 @@ interface StoredPending {
   to: string | null
   key: string
   startedAt: number
+  /** An unfinished update was already reported. */
   reported: boolean
+  /** Orca answered that it installed the new version; the restarted worker reports it. */
+  done: boolean
 }
 
 interface StoredOutcome {
@@ -216,8 +229,16 @@ function parsePending(raw: unknown): StoredPending | null {
     to: typeof raw.to === 'string' ? raw.to : null,
     key: raw.key,
     startedAt: raw.startedAt,
-    reported: raw.reported === true
+    reported: raw.reported === true,
+    done: raw.done === true
   }
+}
+
+const bareVersion = (tag: string | null): string | null => (tag ? tag.replace(/^v/, '') : null)
+
+/** A word the user can paste into a POSIX shell. */
+function shellWord(word: string): string {
+  return /^[A-Za-z0-9_./@:+=-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`
 }
 
 const OUTCOME_KINDS = new Set(['updated', 'unchanged', 'approval', 'failed', 'unconfirmed', 'unfinished'])
@@ -255,7 +276,13 @@ export function registerPluginUpdate(deps: PluginUpdateDeps): PluginUpdates {
   const { orca, run, homeDir, cli, isSending } = deps
   const about = deps.about ?? PLUGIN_ABOUT
   let checking: Promise<void> | null = null
+  // The last check, in case storage fails: Check now still shows it and the daily limit holds.
+  let remembered: StoredCheck | null = null
+  // `starting` covers the checks before the CLI runs; only `running` holds messages back.
+  let starting = false
   let running = false
+  // This worker still runs the old code after Orca answered `updated`; it reports that once.
+  let reportedOldUpdate = false
 
   async function stored<T>(key: string, parse: (raw: unknown) => T | null): Promise<T | null> {
     try {
@@ -274,21 +301,40 @@ export function registerPluginUpdate(deps: PluginUpdateDeps): PluginUpdates {
     }
   }
 
-  // Orca restarts the worker when an update replaces the plugin's files. The new
-  // worker reports what happened to an update the previous one started.
-  const ready = (async () => {
+  const changed = () => orca.panels.post('plugin.version.changed', { at: Date.now() })
+
+  /**
+   * Turns an update record left by this or an earlier worker into a reported outcome.
+   * Returns the record while an update another worker started may still be running.
+   */
+  async function settle(): Promise<{ waiting: StoredPending | null; reported: boolean }> {
+    if (running) return { waiting: null, reported: false }
     const pending = await stored(PENDING_KEY, parsePending)
-    if (!pending) return
+    if (!pending) return { waiting: null, reported: false }
+    const age = Date.now() - pending.startedAt
     if (pending.from !== about.version) {
       await save(OUTCOME_KEY, { kind: 'updated', from: pending.from, to: about.version, detail: null, key: pending.key })
       await save(PENDING_KEY, null)
-    } else if (Date.now() - pending.startedAt > PENDING_TTL_MS) {
-      await save(PENDING_KEY, null)
-    } else if (!pending.reported) {
-      await save(OUTCOME_KEY, { kind: 'unfinished', from: pending.from, to: pending.to, detail: null, key: pending.key })
-      await save(PENDING_KEY, { ...pending, reported: true })
+      return { waiting: null, reported: true }
     }
-  })()
+    if (age > PENDING_TTL_MS || age < 0) {
+      await save(PENDING_KEY, null)
+      return { waiting: null, reported: false }
+    }
+    if (pending.done) return { waiting: null, reported: false }
+    if (age < UPDATE_TIMEOUT_MS) return { waiting: pending, reported: false }
+    if (pending.reported) return { waiting: null, reported: false }
+    await save(OUTCOME_KEY, { kind: 'unfinished', from: pending.from, to: pending.to, detail: null, key: pending.key })
+    await save(PENDING_KEY, { ...pending, reported: true })
+    return { waiting: null, reported: true }
+  }
+
+  // Orca restarts the worker when an update replaces the plugin's files. The new
+  // worker reports what happened to an update the previous one started, and tells
+  // a panel that outlived the restart to read the version again.
+  const ready = settle().then(({ reported }) => {
+    if (reported) changed()
+  })
 
   async function autoCheckEnabled(): Promise<boolean> {
     try {
@@ -298,12 +344,22 @@ export function registerPluginUpdate(deps: PluginUpdateDeps): PluginUpdates {
     }
   }
 
+  function newest(first: StoredCheck | null, second: StoredCheck | null): StoredCheck | null {
+    if (!first || !second) return first ?? second
+    return first.at >= second.at ? first : second
+  }
+
+  async function lastCheck(): Promise<StoredCheck | null> {
+    return newest(await stored(CHECK_KEY, parseCheck), remembered)
+  }
+
   function check(): Promise<void> {
     checking ??= (async () => {
       const repository = checkableRepository(about.repository)
       if (!repository) return
       const result = await readNewestTag(run, repository, homeDir)
-      await save(CHECK_KEY, result.ok ? { at: Date.now(), latest: result.latest, failed: false } : { at: Date.now(), latest: null, failed: true })
+      remembered = result.ok ? { at: Date.now(), latest: result.latest, failed: false } : { at: Date.now(), latest: null, failed: true }
+      await save(CHECK_KEY, remembered)
     })().finally(() => {
       checking = null
     })
@@ -312,7 +368,8 @@ export function registerPluginUpdate(deps: PluginUpdateDeps): PluginUpdates {
 
   function due(last: StoredCheck | null): boolean {
     if (!last) return true
-    return Date.now() - last.at > (last.failed ? FAILURE_TTL_MS : SUCCESS_TTL_MS)
+    const age = Date.now() - last.at
+    return age < 0 || age > (last.failed ? FAILURE_TTL_MS : SUCCESS_TTL_MS)
   }
 
   function hostOf(repository: string | null): string {
@@ -322,7 +379,7 @@ export function registerPluginUpdate(deps: PluginUpdateDeps): PluginUpdates {
 
   function describeOutcome(outcome: StoredOutcome, locale: Locale): PluginUpdateOutcome {
     const tr = createTranslator(locale)
-    const command = outcome.key ? `${cli} plugin update ${outcome.key}` : null
+    const command = outcome.key ? `${shellWord(cli)} plugin update ${outcome.key}` : null
     const to = outcome.to ?? '?'
     switch (outcome.kind) {
       case 'updated':
@@ -343,36 +400,53 @@ export function registerPluginUpdate(deps: PluginUpdateDeps): PluginUpdates {
   async function installationBlocker(locale: Locale): Promise<{ key: string | null; blocker: string | null }> {
     const tr = createTranslator(locale)
     const installation = parseInstallation(await run(cli, listArgs(), { timeoutMs: CLI_TIMEOUT_MS }), about.id)
+    const shownCli = shellWord(cli)
     switch (installation.kind) {
       case 'installed': return { key: installation.key, blocker: null }
       case 'dev': return { key: null, blocker: tr('pluginUpdate.blocker.dev') }
-      case 'several': return { key: null, blocker: tr('pluginUpdate.blocker.several', { cli }) }
-      case 'unavailable': return { key: null, blocker: tr('pluginUpdate.blocker.unavailable', { cli }) }
+      case 'several': return { key: null, blocker: tr('pluginUpdate.blocker.several', { cli: shownCli }) }
+      case 'unavailable': return { key: null, blocker: tr('pluginUpdate.blocker.unavailable', { cli: shownCli }) }
     }
+  }
+
+  async function takeOutcome(): Promise<StoredOutcome | null> {
+    const outcome = await stored(OUTCOME_KEY, parseOutcome)
+    if (!outcome) return null
+    if (outcome.kind === 'updated' && outcome.to !== about.version) {
+      if (reportedOldUpdate) return null
+      reportedOldUpdate = true
+      return outcome
+    }
+    await save(OUTCOME_KEY, null)
+    return outcome
   }
 
   async function view(input: { fresh?: boolean; locale?: Locale } | undefined): Promise<PluginVersionView> {
     const locale = resolveLocale(input?.locale)
     const tr = createTranslator(locale)
     await ready
+    const { waiting } = await settle()
     const autoCheck = await autoCheckEnabled()
     const repository = checkableRepository(about.repository)
-    let last = await stored(CHECK_KEY, parseCheck)
+    let last = await lastCheck()
     if (repository && (input?.fresh === true || (autoCheck && due(last)))) {
       await check()
-      last = await stored(CHECK_KEY, parseCheck)
+      last = await lastCheck()
     }
     const latest = last && !last.failed ? last.latest : null
     const comparison = compareWithGit(about.version, latest)
     let updateBlocker: string | null = null
     let canUpdate = false
-    if (comparison === 'newer' && !running) {
-      const found = await installationBlocker(locale)
-      updateBlocker = found.blocker
-      canUpdate = found.key !== null
+    if (comparison === 'newer' && !running && !starting) {
+      if (waiting) {
+        updateBlocker = tr('pluginUpdate.blocker.pending')
+      } else {
+        const found = await installationBlocker(locale)
+        updateBlocker = found.blocker
+        canUpdate = found.key !== null
+      }
     }
-    const outcome = await stored(OUTCOME_KEY, parseOutcome)
-    if (outcome) await save(OUTCOME_KEY, null)
+    const outcome = await takeOutcome()
     return {
       installed: about.version,
       latest,
@@ -393,36 +467,35 @@ export function registerPluginUpdate(deps: PluginUpdateDeps): PluginUpdates {
 
   async function finish(outcome: StoredOutcome): Promise<void> {
     await save(OUTCOME_KEY, outcome)
-    await save(PENDING_KEY, null)
+    const pending = outcome.kind === 'updated' ? await stored(PENDING_KEY, parsePending) : null
+    // Keep the record after a success: the panel reloads with the restarted worker,
+    // which reports the update again from it.
+    await save(PENDING_KEY, pending ? { ...pending, done: true } : null)
     running = false
-    orca.panels.post('plugin.version.changed', { at: Date.now() })
+    changed()
   }
 
   async function start(input: { locale?: Locale } | undefined): Promise<{ started: boolean; message: string }> {
     const locale = resolveLocale(input?.locale)
     const tr = createTranslator(locale)
-    if (running) return { started: false, message: tr('pluginUpdate.refused.running') }
+    if (running || starting) return { started: false, message: tr('pluginUpdate.refused.running') }
     if (isSending()) return { started: false, message: tr('pluginUpdate.refused.sending') }
-    running = true
+    starting = true
     try {
       await ready
-      const last = await stored(CHECK_KEY, parseCheck)
+      if ((await settle()).waiting) return { started: false, message: tr('pluginUpdate.blocker.pending') }
+      const last = await lastCheck()
       const latest = last && !last.failed ? last.latest : null
       if (compareWithGit(about.version, latest) !== 'newer') {
-        running = false
         return { started: false, message: tr('pluginUpdate.refused.nothingNewer') }
       }
       const { key, blocker } = await installationBlocker(locale)
-      if (!key) {
-        running = false
-        return { started: false, message: blocker ?? tr('pluginUpdate.blocker.unavailable', { cli }) }
-      }
-      if (isSending()) {
-        running = false
-        return { started: false, message: tr('pluginUpdate.refused.sending') }
-      }
-      await save(PENDING_KEY, { from: about.version, to: latest, key, startedAt: Date.now(), reported: false })
-      orca.panels.post('plugin.version.changed', { at: Date.now() })
+      if (!key) return { started: false, message: blocker ?? tr('pluginUpdate.blocker.unavailable', { cli: shellWord(cli) }) }
+      if (isSending()) return { started: false, message: tr('pluginUpdate.refused.sending') }
+      running = true
+      const to = bareVersion(latest)
+      await save(PENDING_KEY, { from: about.version, to, key, startedAt: Date.now(), reported: false, done: false })
+      changed()
       // Answer now: Orca may restart this worker before the update reports back.
       void run(cli, updateArgs(key), { timeoutMs: UPDATE_TIMEOUT_MS, allowNonZeroStdout: true })
         .then(parseUpdateAnswer, (): UpdateAnswer => ({ kind: 'unconfirmed' }))
@@ -430,7 +503,7 @@ export function registerPluginUpdate(deps: PluginUpdateDeps): PluginUpdates {
           finish({
             kind: answer.kind,
             from: about.version,
-            to: answer.kind === 'updated' ? answer.to : latest,
+            to: answer.kind === 'updated' ? answer.to : to,
             detail: 'detail' in answer ? answer.detail : null,
             key
           })
@@ -439,6 +512,8 @@ export function registerPluginUpdate(deps: PluginUpdateDeps): PluginUpdates {
     } catch {
       running = false
       return { started: false, message: tr('pluginUpdate.outcome.unconfirmed') }
+    } finally {
+      starting = false
     }
   }
 

@@ -574,6 +574,8 @@ export function setup(ctx: PanelContext): void {
   void loadVersion()
   const recheck = setInterval(() => {
     if (read(ctx.visible)) void bootstrap()
+    // A worker restart can end an update without the event reaching this panel.
+    if (read(versionView)?.updating) void loadVersion()
   }, RECHECK_MS)
   ctx.subscriptions.push(
     { dispose: () => clearInterval(recheck) },

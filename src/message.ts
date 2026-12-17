@@ -1,7 +1,18 @@
-import { createTranslator, type Locale } from './i18n/index'
-import type { MessageIntent, ProcedureId, WorkspaceSnapshot } from './protocol'
+import { createTranslator, type Locale, type MessageKey } from './i18n/index'
+import type { AgentState, MessageIntent, ProcedureId, WorkspaceSnapshot } from './protocol'
 
 type Instruction = { text: string } | { refused: string }
+
+export function agentBlocker(state: AgentState): MessageKey | null {
+  switch (state) {
+    case 'waiting':
+    case 'done':
+      return null
+    case 'working':
+    case 'blocked':
+      return `blockers.agent.${state}`
+  }
+}
 
 export function procedureInstruction(snap: WorkspaceSnapshot, id: ProcedureId, locale?: Locale): Instruction {
   const tr = createTranslator(locale)

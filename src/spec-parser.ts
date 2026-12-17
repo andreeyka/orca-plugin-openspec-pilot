@@ -834,7 +834,9 @@ function parseDepIndices(dependsOn: string[]): number[] {
   return indices
 }
 
-function buildDependencyReachability(packages: TaskPackage[]): (fromIndex: number, targetIndex: number) => boolean {
+// The only reading of `Depends on:`. Review checkpoints and the parallel
+// dispatch action must agree on which packages may run at the same time.
+export function buildDependencyReachability(packages: TaskPackage[]): (from: TaskPackage, to: TaskPackage) => boolean {
   const graph = new Map<number, number[]>()
   for (const pkg of packages) {
     if (pkg.index !== null) {
@@ -842,12 +844,15 @@ function buildDependencyReachability(packages: TaskPackage[]): (fromIndex: numbe
     }
   }
 
-  return (fromIndex: number, targetIndex: number): boolean => {
+  return (from: TaskPackage, to: TaskPackage): boolean => {
+    if (to.index === null) {
+      return false
+    }
     const visited = new Set<number>()
-    const stack = [...(graph.get(fromIndex) ?? [])]
+    const stack = parseDepIndices(from.dependsOn)
     while (stack.length > 0) {
       const current = stack.pop()!
-      if (current === targetIndex) {
+      if (current === to.index) {
         return true
       }
       if (visited.has(current)) {
@@ -957,7 +962,7 @@ export function collectCheckpoints(input: {
     for (let j = i + 1; j < parallelPackages.length; j += 1) {
       const a = parallelPackages[i]
       const b = parallelPackages[j]
-      if (dependsOn(a.index!, b.index!) || dependsOn(b.index!, a.index!)) {
+      if (dependsOn(a, b) || dependsOn(b, a)) {
         continue
       }
       hasConcurrentPair = true

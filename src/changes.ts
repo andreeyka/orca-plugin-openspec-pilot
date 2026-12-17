@@ -3,7 +3,7 @@ import { DEFAULT_PROCEDURES, type BoardConfig } from './config'
 import { createTranslator, en, type Locale } from './i18n/index'
 import type { CliChangeStatus } from './openspec-cli'
 import type { PreflightReport } from './preflight'
-import type { Checkpoint, ParsedChange, TaskPackage } from './spec-parser'
+import { buildDependencyReachability, type Checkpoint, type ParsedChange, type TaskPackage } from './spec-parser'
 import type {
   Count,
   PilotStep,
@@ -37,7 +37,6 @@ export interface Files {
 export const ARCHIVE = 'archive'
 export const MAX_FILES = 200
 const MAX_DEPTH = 6
-const TASK_LINE = /^\s*[-*]\s+\[([ xX])\]/gm
 const SKIP_SPECS = /^skip_specs:\s*true\s*$/m
 
 const HEADING = /^#{1,6}\s+(.+?)\s*#*\s*$/
@@ -73,13 +72,18 @@ export function taskSections(markdown: string): TaskSection[] {
   return sections.filter((section) => section.tasks.length > 0)
 }
 
-export function countTasks(markdown: string): Count {
+// Count the parsed packages, never the raw markdown: progress and the stage
+// must match the task list, which skips fenced examples, HTML comments and the
+// Workflow follow-up section.
+export function countTasks(packages: TaskPackage[]): Count {
   let done = 0
   let total = 0
-  for (const match of markdown.matchAll(TASK_LINE)) {
-    total += 1
-    if (match[1] !== ' ') {
-      done += 1
+  for (const pkg of packages) {
+    for (const task of pkg.tasks) {
+      total += 1
+      if (task.done) {
+        done += 1
+      }
     }
   }
   return { done, total }
@@ -233,47 +237,16 @@ function skillAvailable(preflight: PreflightReport | null, skill: 'new' | 'conti
 
 function countIndependentOpenPackages(packages: TaskPackage[]): number {
   const candidates = packages.filter(
-    (pkg) => pkg.files.length > 0 && (pkg.tasks.length === 0 || pkg.tasks.some((task) => !task.done))
+    (pkg) => pkg.parallel && (pkg.tasks.length === 0 || pkg.tasks.some((task) => !task.done))
   )
   if (candidates.length < 2) {
     return 0
   }
-  const byIndex = new Map<number, TaskPackage>()
-  for (const pkg of packages) {
-    if (pkg.index !== null) {
-      byIndex.set(pkg.index, pkg)
-    }
-  }
-  const reaches = (from: TaskPackage, targetIndex: number, seen = new Set<number>()): boolean => {
-    for (const dep of from.dependsOn) {
-      const parsed = Number(dep)
-      if (!Number.isInteger(parsed) || seen.has(parsed)) {
-        continue
-      }
-      if (parsed === targetIndex) {
-        return true
-      }
-      seen.add(parsed)
-      const next = byIndex.get(parsed)
-      if (next && reaches(next, targetIndex, seen)) {
-        return true
-      }
-    }
-    return false
-  }
-  let independentPairs = 0
-  for (let i = 0; i < candidates.length; i += 1) {
-    for (let j = i + 1; j < candidates.length; j += 1) {
-      const a = candidates[i]
-      const b = candidates[j]
-      const aReachesB = b.index !== null && reaches(a, b.index)
-      const bReachesA = a.index !== null && reaches(b, a.index)
-      if (!aReachesB && !bReachesA) {
-        independentPairs += 1
-      }
-    }
-  }
-  return independentPairs > 0 ? candidates.length : 0
+  const dependsOn = buildDependencyReachability(packages)
+  const hasIndependentPair = candidates.some((a, index) =>
+    candidates.slice(index + 1).some((b) => !dependsOn(a, b) && !dependsOn(b, a))
+  )
+  return hasIndependentPair ? candidates.length : 0
 }
 
 export function emptyStartProcedures(input: {

@@ -202,6 +202,8 @@ test('procedures adapt across extended vs core profiles, validation gates, paral
   })
   assert.equal(step0[0].id, 'init')
   assert.ok(step0[0].previewCommand.includes('orca-openspec'))
+  assert.deepEqual(step0.filter(action => !action.disabledReason).map(action => action.id), ['init'])
+  assert.match(step0.find(action => action.id === 'explore')?.disabledReason ?? '', /Initialize OpenSpec first/)
 
   const partialStatus = fallbackChangeStatus(['proposal.md'], DEFAULT_CONFIG.requiredArtifacts, false)
   const buildActions = activeTaskProcedures({

@@ -1,7 +1,7 @@
 import { assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
 import type {
-  ActiveTaskView, AgentModel, ChatContext, ChatTarget, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
+  ActiveTaskView, AgentModel, AgentState, ChatContext, ChatTarget, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
   WorkspaceQueryInput, WorkspaceSnapshot, WorkTime
 } from './protocol'
 
@@ -175,12 +175,12 @@ const MINUTE = 60_000
 
 interface HostSetup {
   dispatched?: unknown[]
-  agentState?: 'working' | 'blocked' | 'waiting' | 'done'
+  agentState?: AgentState
   terminalId?: string | null
   agentKind?: string
   snapshot?: WorkspaceSnapshot | ((input?: WorkspaceQueryInput) => WorkspaceSnapshot)
   pullRequests?: (input?: WorkspaceQueryInput) => WorkspaceSnapshot
-  context?: () => ChatContext
+  context?: () => ChatContext | Promise<ChatContext>
   onSend?: (input: SendMessage) => SendResult | Promise<SendResult>
   focusedId?: () => string
   onBind?: (change: string) => { bound: boolean; message: string }
@@ -202,9 +202,9 @@ function hostWith(options: HostSetup = {}) {
 
   return mockHost({
     requests: {
-      'chat.context': () => ({
+      'chat.context': async () => ({
         workspaceId: options.focusedId?.() ?? 'w1',
-        context: options.context?.() ?? {
+        context: await options.context?.() ?? {
           kind: 'current',
           sessions: [{
             target: terminalId
@@ -737,14 +737,13 @@ test('native chat is selected by Orca ID, accepts a note and leaves To chat as a
     host: hostWith({
       dispatched,
       terminalId: null,
-      agentKind: 'antigravity',
-      agentState: 'working'
+      agentKind: 'antigravity'
     })
   })
   assertZeroTextInputsAndNoFilesTab(view)
 
-  assert.ok(view.find({ text: 'Antigravity · busy' }))
-  assert.equal(view.find({ text: '●' })?.props.tone, 'warning')
+  assert.ok(view.find({ text: 'Antigravity · waiting for you' }))
+  assert.equal(view.find({ text: '●' })?.props.tone, 'success')
   assert.equal(view.find({ type: 'Text', text: '⚪ app: working' })?.props.truncate, true)
   await view.press({ text: 'Start implementation' })
   assert.equal(view.find({ text: 'Start implementation' })?.props.icon, 'play')
@@ -978,14 +977,24 @@ test('tasks sit under their sections in file order, with the section in work ope
   await view.unmount()
 })
 
-test('busy or blocked PTY terminal agents disable procedure buttons', async () => {
+test('busy and blocked agents keep procedure and review controls visible and disabled', async () => {
   for (const agentState of ['working', 'blocked'] as const) {
-    const view = await mount(panel, {
-      host: hostWith({ agentState, snapshot: makeSnapshot({ task: makeTask({ step: 'apply' }) }) })
-    })
-    assert.equal(view.find({ text: 'Start implementation' })?.disabled, true, agentState)
-    assert.ok(view.find({ text: /wait until it stops/ }), agentState)
-    await view.unmount()
+    for (const terminalId of ['t1', null]) {
+      const view = await mount(panel, { host: hostWith({ terminalId, agentState, snapshot: implementing() }) })
+      const reason = agentState === 'working' ? /agent is working/ : /needs your approval/
+      assert.ok(view.find({ type: 'Text', text: reason }))
+      for (const button of [
+        { text: 'Continue implementation' }, { text: 'Dispatch parallel workers' }, { text: 'Reconcile plan' },
+        { text: 'Add instructions…' }
+      ]) {
+        assert.equal(view.find(button)?.disabled, true)
+        assert.match(String(view.find(button)?.props.tooltip), reason)
+      }
+      await view.select({ label: 'Inspector' }, 'review')
+      assert.equal(view.find({ text: 'Reconcile' })?.disabled, true)
+      assert.equal(view.find({ label: 'Refresh' })?.disabled, false)
+      await view.unmount()
+    }
   }
 })
 
@@ -1268,7 +1277,7 @@ const SECOND_CHAT = { ...FIRST_CHAT, sessionId: 'chat-second' }
 function chats(...targets: ChatTarget[]): ChatContext {
   return {
     kind: 'current',
-    sessions: targets.map((target) => ({ target, state: 'working', title: 'Theme' }))
+    sessions: targets.map((target) => ({ target, state: 'waiting', title: 'Theme' }))
   }
 }
 
@@ -1442,11 +1451,13 @@ test('a blocked Apply disables the stage action while allowing reconciliation', 
   await view.unmount()
 })
 
-test('a busy chat offers a queue hint only before an eligible submission', async () => {
+test('a chat keeps a draft while busy, blocks Enter and resumes on a waiting event', async () => {
+  let state: AgentState = 'waiting'
   let lockPending = false
   const dispatched: unknown[] = []
   const view = await mount(panel, { host: hostWith({
-    dispatched, snapshot: () => makeSnapshot({ lockPending }), context: () => chats(FIRST_CHAT),
+    dispatched, snapshot: () => makeSnapshot({ lockPending }),
+    context: () => ({ kind: 'current', sessions: [{ target: FIRST_CHAT, state, title: 'Theme' }] }),
     onSend: () => {
       lockPending = true
       return { kind: 'confirmed', target: FIRST_CHAT, delivery: 'accepted', lock: 'pending' }
@@ -1455,7 +1466,20 @@ test('a busy chat offers a queue hint only before an eligible submission', async
   await view.press({ text: 'Start implementation' })
   const field = { label: 'Additional instructions' }
   await view.type(field, 'Keep the shortcuts')
-  assert.ok(view.find({ text: /will queue/ }))
+  state = 'working'
+  await view.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p1', state, receivedAt: 1 })
+  assert.ok(view.find({ text: 'Codex · busy' }))
+  assert.equal(view.find({ text: '●' })?.props.tone, 'warning')
+  assert.equal(view.find({ text: 'Send to chat' })?.disabled, true)
+  assert.equal(view.find({ text: 'Start implementation' })?.disabled, true)
+  assert.equal(view.find({ text: 'Start implementation' })?.props.tone, 'accent')
+  await view.submit(field)
+  assert.deepEqual(dispatched, [])
+  assert.equal(view.valueOf(field), 'Keep the shortcuts')
+  state = 'waiting'
+  await view.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p1', state, receivedAt: 2 })
+  assert.equal(view.find({ text: 'Send to chat' })?.disabled, false)
+  assert.equal(view.valueOf(field), 'Keep the shortcuts')
   await view.press({ text: 'Send to chat' })
   assert.equal(view.find(field), null)
   assert.equal(view.find({ text: /will queue/ }), null)
@@ -1605,13 +1629,16 @@ test('a late confirmation cannot clear another workspace draft or lock its switc
 
 test('Free chat sends plain text and switching on OpenSpec later keeps the same chat', async () => {
   const dispatched: unknown[] = []
+  let state: AgentState = 'done'
   const view = await mount(panel, { host: hostWith({
-    dispatched, snapshot: { ...FIRST_STEP, openspecByDefault: false }, context: () => chats(FIRST_CHAT)
+    dispatched, snapshot: { ...FIRST_STEP, openspecByDefault: false },
+    context: () => ({ kind: 'current', sessions: [{ target: FIRST_CHAT, state, title: 'Theme' }] })
   }) })
   assert.equal(view.find({ text: 'Send to chat' })?.disabled, true)
   assert.equal(view.find({ text: /will queue/ }), null)
   await view.type({ label: 'Message' }, 'What can we do here?')
-  assert.ok(view.find({ text: /will queue/ }))
+  assert.equal(view.find({ text: 'Send to chat' })?.disabled, false)
+  state = 'working'
   await view.press({ text: 'Send to chat' })
   assert.deepEqual(dispatched, [{
     kind: 'free', input: {
@@ -1622,7 +1649,12 @@ test('Free chat sends plain text and switching on OpenSpec later keeps the same 
   assert.ok(view.find({ text: 'Sent to chat.' }))
   await view.type({ label: 'Message' }, 'A second draft')
   assert.equal(view.find({ text: 'Sent to chat.' }), null)
-  assert.ok(view.find({ text: /will queue/ }))
+  assert.equal(view.find({ text: 'Send to chat' })?.disabled, true)
+  await view.submit({ label: 'Message' })
+  assert.equal(dispatched.length, 1)
+  state = 'done'
+  await view.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p1', state, receivedAt: 2 })
+  assert.equal(view.find({ text: 'Send to chat' })?.disabled, false)
   await view.toggle({ label: 'OpenSpec' })
   await view.press({ text: 'Draft full plan' })
   assert.equal(view.valueOf({ label: 'Additional instructions' }), '')
@@ -1684,7 +1716,7 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, agent time, Supe
       dispatched,
       terminalId: null,
       agentKind: 'antigravity',
-      agentState: 'working',
+      agentState: 'waiting',
       onSend: ({ target }) => {
         assert.equal(target.kind, 'chat')
         return { kind: 'confirmed', target, delivery: 'queued', lock: 'saved' }
@@ -1704,7 +1736,7 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, agent time, Supe
   assert.ok(view.find({ text: 'Код' }))
   assert.ok(view.find({ text: 'Приёмка' }))
   assert.ok(view.find({ text: 'Действия: ревью плана' }))
-  assert.ok(view.find({ text: 'Antigravity · занят' }))
+  assert.ok(view.find({ text: 'Antigravity · ждёт вас' }))
 
   // Documents get Russian names and say which file they open; OpenSpec tokens stay as written
   assert.equal(view.find({ type: 'Badge', text: /proposal|specs/ }), null)
@@ -2026,6 +2058,59 @@ const implementing = (confirmBeforeSend: WorkspaceSnapshot['confirmBeforeSend'] 
 
 const CHAT = { kind: 'chat', agent: 'claude', sessionId: 'sess-42' } as const
 
+test('only the submitted action stays highlighted from delivery through the busy turn', async () => {
+  const dispatched: unknown[] = []
+  let release!: (context: ChatContext) => void
+  const listing = new Promise<ChatContext>(resolve => { release = resolve })
+  let context: ChatContext | Promise<ChatContext> = chats(CHAT)
+  const view = await mount(panel, { host: hostWith({
+    dispatched, snapshot: implementing(), context: () => context,
+    onSend: () => {
+      context = listing
+      return { kind: 'confirmed', target: CHAT, delivery: 'accepted', lock: 'saved' }
+    }
+  }) })
+  const primary = { text: 'Continue implementation' }
+  const sent = { text: 'Reconcile plan' }
+  const extra = { text: 'Add instructions…' }
+  const checkLocked = () => {
+    for (const button of [sent, primary, extra]) {
+      assert.equal(view.find(button)?.disabled, true)
+    }
+    assert.equal(view.find(sent)?.props.tone, 'accent')
+    assert.equal(view.find(primary)?.props.tone, 'neutral')
+  }
+  const send = view.press(sent)
+  await new Promise(resolve => setImmediate(resolve))
+  checkLocked()
+  const working: ChatContext = { kind: 'current', sessions: [
+    { target: CHAT, state: 'working', title: 'Theme' },
+    { target: SECOND_CHAT, state: 'waiting', title: 'Notes' }
+  ] }
+  release(working)
+  await send
+  checkLocked()
+  await view.select({ label: 'Workspace chat' }, 'chat:chat-second')
+  assert.equal(view.find(primary)?.disabled, false)
+  assert.equal(view.find(primary)?.props.tone, 'accent')
+  assert.equal(view.find(sent)?.props.tone, 'neutral')
+  await view.select({ label: 'Workspace chat' }, 'chat:sess-42')
+  checkLocked()
+  context = chats(CHAT)
+  await view.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p1', state: 'waiting', receivedAt: 1 })
+  assert.equal(view.find(primary)?.props.tone, 'accent')
+  assert.equal(view.find(sent)?.props.tone, 'neutral')
+  assert.equal(view.find(sent)?.disabled, false)
+  assert.equal(view.find(extra)?.disabled, false)
+  context = working
+  await view.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p1', state: 'working', receivedAt: 2 })
+  assert.equal(view.find(sent)?.props.tone, 'neutral')
+  assert.equal(view.find(sent)?.disabled, true)
+  assert.equal(dispatched.length, 1)
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
 test('a stage action goes to the open chat on the first press and names what was sent', async () => {
   const dispatched: unknown[] = []
   const view = await mount(panel, { host: hostWith({ dispatched, terminalId: null, snapshot: implementing() }) })
@@ -2194,7 +2279,7 @@ test('a busy terminal and a missing destination never receive a first-press send
   const dispatched: unknown[] = []
   const busy = await mount(panel, { host: hostWith({ dispatched, agentState: 'working', snapshot: implementing() }) })
   assert.equal(busy.find({ text: 'Continue implementation' })?.disabled, true)
-  assert.equal(busy.find({ text: 'Add instructions…' }), null)
+  assert.equal(busy.find({ text: 'Add instructions…' })?.disabled, true)
   await busy.unmount()
 
   // Two chats and no choice yet: the action opens the composer, which asks for a destination.

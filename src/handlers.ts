@@ -27,7 +27,7 @@ import {
   type ValidationIssue
 } from './openspec-cli'
 import { checkPreflight } from './preflight'
-import { instructionFor } from './message'
+import { agentBlocker, instructionFor } from './message'
 import { agentModels, chatContext, editorLine, openFileAtLine, ORCA_CLI, sendToChat } from './orca-chat'
 import { registerPluginUpdate, type PluginAbout } from './plugin-update'
 import { CONFIRM_MODES, sameTarget } from './protocol'
@@ -131,7 +131,6 @@ const HISTORY_CHANGES = 30
 const LOCK_PREFIX = 'workspace-lock:'
 const DRIFT_THRESHOLD_MS = 2_000
 const GIT_TIMEOUT_MS = 5_000
-const READY_AGENT_STATES = new Set(['waiting', 'done'])
 const MODELS_TTL_MS = 5 * 60_000
 // A missing listing is often a provider that is still answering, so ask again soon.
 const MODELS_RETRY_MS = 30_000
@@ -926,9 +925,8 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     } else {
       const session = context.sessions.find((entry) => sameTarget(entry.target, requested))
       if (!session) return tr('worker.targetChanged')
-      if (requested.kind === 'terminal' && !READY_AGENT_STATES.has(session.state)) {
-        return tr(`worker.terminalAgentBusy.${session.state}`)
-      }
+      const blocker = agentBlocker(session.state)
+      if (blocker) return tr(blocker)
     }
     const focused = await locate(locale)
     return typeof focused === 'string' || focused.workspace.id !== workspace.id || focused.workspace.path !== workspace.path

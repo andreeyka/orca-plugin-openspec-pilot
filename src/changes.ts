@@ -229,7 +229,10 @@ export function emptyStartProcedures(input: {
   if (!input.hasOpenspecRoot) {
     return [
       buildAction({ ...base, id: 'init', label: tr('procedure.label.init'), tooltip: tr('procedure.tooltip.init'), primary: true }),
-      buildAction({ ...base, id: 'explore', label: tr('procedure.label.exploreStart'), tooltip: tr('procedure.tooltip.exploreStart'), primary: false })
+      buildAction({
+        ...base, id: 'explore', label: tr('procedure.label.exploreStart'), primary: false,
+        tooltip: tr('procedure.tooltip.exploreStart'), disabledReason: tr('composer.notInitialized')
+      })
     ]
   }
   const actions: ProcedureAction[] = [

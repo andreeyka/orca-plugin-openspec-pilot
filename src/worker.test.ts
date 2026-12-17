@@ -5,7 +5,7 @@ import { SUPERPOWERS_BLOCK_REASON } from './changes'
 import { fakeFiles } from './fake-files'
 import { register } from './handlers'
 import { t } from './i18n/index'
-import type { WorkspaceLockRecord, WorkspaceSnapshot } from './protocol'
+import type { AgentState, WorkspaceLockRecord, WorkspaceSnapshot } from './protocol'
 
 const PATH = '/work/app'
 const HOME = '/home/dev'
@@ -109,7 +109,7 @@ interface SetupOptions {
   noAgent?: boolean
   rejectStorage?: () => boolean
   rejectTerminal?: boolean
-  agentState?: 'working' | 'blocked' | 'waiting' | 'done'
+  agentState?: AgentState
   terminalId?: string | null
   branch?: string
   displayName?: string
@@ -136,8 +136,8 @@ interface SetupOptions {
 }
 
 const response = (result: unknown) => JSON.stringify({ ok: true, result })
-const chat = (agent: string, orcaSessionId: string) => ({
-  kind: 'chat', agent, title: 'Plan', state: 'working', hostId: 'local', worktreeId: `p1::${PATH}`, orcaSessionId
+const chat = (agent: string, orcaSessionId: string, state: AgentState = 'waiting') => ({
+  kind: 'chat', agent, title: 'Plan', state, hostId: 'local', worktreeId: `p1::${PATH}`, orcaSessionId
 })
 const accepted = (orcaSessionId: string) => response({
   status: 'accepted', receipt: { orcaSessionId, requestId: 'request-1', delivery: 'admitted_queued' }
@@ -231,7 +231,7 @@ function setUp(options: SetupOptions = {}) {
     run: async (command: string, args: string[]) => {
       runs.push([command, ...args])
       if (args[0] === 'agent' && !options.commandResponder && !terminalId) {
-        if (args[1] === 'list') return response({ agents: [chat(agent, 'orca-chat-1')] })
+        if (args[1] === 'list') return response({ agents: [chat(agent, 'orca-chat-1', agentState)] })
         if (args[1] === 'send') return accepted('orca-chat-1')
       }
       return responder(command, args)
@@ -520,7 +520,7 @@ test('native Orca chat accepts a guided message by Orca ID before locking the se
   const { host, main, runs } = setUp({
     agent: 'antigravity',
     terminalId: null,
-    agentState: 'working',
+    agentState: 'waiting',
     branch: 'feat/proj-42-webhook-retries',
     displayName: 'Webhooks',
     tree: emptyTree
@@ -982,6 +982,7 @@ const LAUNCHED = response({
 })
 
 interface NewChatSetup {
+  tree?: Record<string, string>
   agent?: { id: string; name: string }
   models?: string | null
   launch?: string | null
@@ -989,16 +990,16 @@ interface NewChatSetup {
 }
 
 function newChatSetup({
-  agent = { id: 'pi', name: 'Pi' }, models = null, launch = LAUNCHED, delivery = accepted('created')
+  tree = FRESH_TREE, agent = { id: 'pi', name: 'Pi' }, models = null, launch = LAUNCHED, delivery = accepted('created')
 }: NewChatSetup = {}) {
   let sent = false
   return setUp({
     noAgent: true,
-    tree: FRESH_TREE,
+    tree,
     commandResponder: (cmd, args) => {
       if (args[0] !== 'agent') return defaultResponder(cmd, args)
       switch (args[1]) {
-        case 'list': return response({ agents: sent ? [chat(agent.id, 'created')] : [], truncated: false })
+        case 'list': return response({ agents: sent ? [chat(agent.id, 'created', 'working')] : [], truncated: false })
         case 'installed': return response({ agents: [{ ...agent, default: true }] })
         case 'models': return models
         case 'launch': return launch
@@ -1018,6 +1019,54 @@ const NEW_PROMPT = {
   command: '/skill:openspec-propose proj-7-dark-mode',
   note: 'Add keyboard support.\nKeep the existing theme.'
 } as const
+
+test('a workspace without OpenSpec can start a setup chat but cannot dispatch Explore until a root exists', async () => {
+  const tree = { ...BASE_SKILLS }
+  const { host, main, runs } = newChatSetup({ tree })
+  const worker = await mountWorker(main, { host })
+  const view = await mount(panel, { locale: 'ru-RU', host: mockHost({ requests: {
+    'chat.context': input => worker.request('chat.context', input),
+    'chat.models': input => worker.request('chat.models', input),
+    'workspace.get': input => worker.request('workspace.get', input),
+    'message.send': input => worker.request('message.send', input)
+  } }) })
+  try {
+    const explore = { text: 'Обсудить задачу' }
+    const init = { text: 'Инициализировать OpenSpec' }
+    assert.ok(view.find({ type: 'Text', text: /Сначала инициализируйте OpenSpec/ }))
+    assert.equal(view.find(explore)?.disabled, true)
+    assert.equal(view.find(init)?.disabled, false)
+    assert.equal(view.find({ text: /Начать чат/ }), null)
+    const snap = await worker.request('workspace.get', { agent: 'pi' })
+    const command = snap.emptyStart?.procedures.find(action => action.id === 'explore')?.previewCommand
+    assert.ok(command)
+    const refused = await worker.request('message.send', {
+      ...NEW_PROMPT, intent: { kind: 'procedure', change: null, procedure: 'explore' }, command
+    })
+    assert.equal(refused.kind, 'refused')
+    assert.match(refused.reason, /Initialize OpenSpec first/)
+    assert.equal(runs.some(row => row[2] === 'launch' || row[2] === 'send'), false)
+    assert.equal(lockOf(host), undefined)
+    await view.press(init)
+    await view.press({ text: 'Начать чат для настройки OpenSpec' })
+    assert.match(runs.find(row => row[2] === 'send')?.[5] ?? '', /^--text=Initialize OpenSpec/)
+    assert.equal(view.find(init)?.disabled, true)
+    assert.equal(view.find(init)?.props.tone, 'accent')
+    assert.equal(view.find(explore)?.disabled, true)
+    const afterSend = await worker.request('workspace.get', { agent: 'pi' })
+    assert.equal(afterSend.emptyStart?.hasOpenspecRoot, false)
+    tree[`${PATH}/openspec/config.yaml`] = 'schema: spec-driven'
+    const ready = await worker.request('workspace.get', { agent: 'pi' })
+    assert.equal(ready.emptyStart?.procedures.find(action => action.id === 'explore')?.disabledReason, null)
+    assert.equal(ready.emptyStart?.procedures.some(action => action.id === 'init'), false)
+    await view.press({ label: 'Обновить' })
+    assert.equal(view.find(explore)?.disabled, true)
+    assert.equal(view.find(explore)?.props.tone, 'neutral')
+  } finally {
+    await view.unmount()
+    await worker.deactivate()
+  }
+})
 
 test('Start chat with Codex sends the reviewed action to the session behind the new chat tab', async () => {
   const { host, main, runs } = newChatSetup({
@@ -1050,6 +1099,7 @@ test('Start chat with Codex sends the reviewed action to the session behind the 
     assert.equal(commands[1][4], 'orca_session_id:created')
     assert.match(commands[1][5], /^--text=\$openspec-explore .*\n\nПроверь тему$/)
     assert.ok(view.find({ text: 'Чат запущен. Сообщение поставлено в очередь чата.' }))
+    assert.equal(view.find({ text: 'Обсудить задачу' })?.disabled, true)
     assert.equal(view.find(field), null)
     assert.equal(view.find({ label: 'Модель' }), null)
     assert.ok(lockOf(host)?.lockedAt)
@@ -1322,6 +1372,36 @@ test('a change of focus during destination lookup cancels both messages and term
   assert.match(pointer.message, /focused workspace changed/)
   assert.deepEqual(host.callsOf('terminal.sendText'), [])
   assert.deepEqual(host.callsOf('terminal.focus'), [])
+  await worker.deactivate()
+})
+
+test('the worker rechecks the selected agent before delivery, even if the panel saw it ready', async () => {
+  let state: AgentState = 'waiting'
+  const { host, main, runs } = setUp({
+    terminalId: null, tree: FRESH_TREE,
+    commandResponder: (cmd, args) => {
+      if (args[0] !== 'agent') return defaultResponder(cmd, args)
+      if (args[1] === 'list') return response({ agents: [chat('pi', 'other', 'working'), chat('pi', 'mine', state)] })
+      return args[1] === 'send' ? accepted('mine') : null
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const target = { kind: 'chat', agent: 'pi', sessionId: 'mine' } as const
+  const input = { ...NEW_PROMPT, target }
+  assert.equal((await worker.request('chat.context', undefined)).context.kind, 'current')
+  for (const busy of ['working', 'blocked'] as const) {
+    state = busy
+    assert.deepEqual(await worker.request('message.send', input), {
+      kind: 'refused', reason: t('en', `blockers.agent.${busy}`)
+    })
+    const free = await worker.request('message.send', { ...input, command: '', intent: { kind: 'free' }, locale: 'ru' })
+    assert.deepEqual(free, { kind: 'refused', reason: t('ru', `blockers.agent.${busy}`) })
+  }
+  assert.equal(runs.some(row => row[2] === 'send'), false)
+  assert.equal(lockOf(host), undefined)
+  state = 'waiting'
+  assert.equal((await worker.request('message.send', input)).kind, 'confirmed')
+  assert.equal(runs.filter(row => row[2] === 'send').length, 1)
   await worker.deactivate()
 })
 

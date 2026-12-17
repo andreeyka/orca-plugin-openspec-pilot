@@ -67,6 +67,16 @@ In `OpenSpec Pilot` mode, the system SHALL check for the `openspec` CLI, install
 ### Requirement: Five-stage workflow progression
 The system SHALL derive the current workflow stage (`start`, `build-plan`, `review-plan`, `apply`, or `verify-finish`) from the OpenSpec artifact graph, strict validation state, task completion counts, archive status, and pull/merge request state, exposing stage-appropriate procedure buttons with labels and human-readable tooltips in the active UI locale. A binding alone SHALL NOT complete Scope. Opening a pull or merge request SHALL NOT complete Implement.
 
+#### Scenario: Setup comes before guided discussion
+- **WHEN** a fresh workspace has no local OpenSpec root and the guided workflow is on
+- **THEN** Scope explains the prerequisite above the actions, offers only initialization for dispatch and keeps Explore visible but disabled
+- **AND** the new chat submit button names setup, the worker refuses an Explore request before launching or sending, and Free chat remains available before lock
+
+#### Scenario: Setup requested but still incomplete
+- **WHEN** Orca accepts the initialization message
+- **THEN** guided discussion and planning still require the worker to detect the local OpenSpec root
+- **AND** a refresh after the root appears offers the usual start actions regardless of who created it
+
 #### Scenario: Five-stage progression in Russian locale
 - **WHEN** the panel shows an active OpenSpec workspace with `env.locale` set to `ru-RU`
 - **THEN** the five progress segments render centered Russian stage labels (`Постановка`, `План`, `Ревью плана`, `Код`, `Приёмка`) and the actions card displays a Russian heading, button labels and explanatory tooltips
@@ -223,14 +233,32 @@ The panel SHALL use native chats in the focused local workspace and address each
 - **WHEN** the chosen chat disappears while a draft is open
 - **THEN** the draft remains available and another destination requires explicit selection even if only one remains
 
-#### Scenario: Busy chat
-- **WHEN** the user submits to a working native chat
-- **THEN** Orca can queue the message and the panel reports acceptance only for a matching receipt
+#### Scenario: A chat becomes busy during delivery
+- **WHEN** the chat was ready at the final status check and Orca queues the message
+- **THEN** the panel reports queuing only for a matching receipt
 
 #### Scenario: Reading the selected conversation
 - **WHEN** one native chat has a long title and its state changes from waiting to busy
 - **THEN** both the visual marker and readable status reflect that state independently of the title
 - **AND** activating the title row with the pointer or keyboard reveals and collapses the title supplied by Orca without changing the recipient
+
+### Requirement: Selected agent readiness
+The panel and worker SHALL allow sends to an existing chat or terminal only in `waiting` or `done`. The worker SHALL recheck the selected recipient before delivery.
+
+#### Scenario: Working or awaiting approval
+- **WHEN** the selected agent is `working` or `blocked`
+- **THEN** the panel keeps the stage buttons visible, disables dispatch including reconciliation, Free chat and keyboard submission, explains the restriction and preserves drafts
+- **AND** a stale submission causes no send, launch or lock change
+
+#### Scenario: Tracking an accepted action
+- **WHEN** the panel submits a procedure and Orca accepts it
+- **THEN** controls stay disabled through the first fresh agent listing and while the recipient remains busy
+- **AND** the submitted procedure stays highlighted while present on the current stage
+
+#### Scenario: Ready for the next message
+- **WHEN** the recipient starts waiting for input or finishes
+- **THEN** the panel restores eligible actions, clears the running highlight and never submits a draft automatically
+- **AND** another busy chat does not block the selected recipient
 
 ### Requirement: Guided message review
 The system SHALL let users prepare a stage action before a chat exists, add an optional note, review the combined message and cancel or submit. It SHALL recheck the workspace, destination, stage, agent and instruction before sending. The panel SHALL avoid repeated dispatch while a send is pending and automatic retries when delivery is uncertain. It SHALL show consistent feedback beside the active composer or its action card and preserve unsent text when context changes.
@@ -264,7 +292,7 @@ The system SHALL let users prepare a stage action before a chat exists, add an o
 - **AND** any uncertain delivery stays visible with a prompt to check the conversation before retrying
 
 ### Requirement: First-press sending
-With an open chat or an idle terminal selected and no draft open, the panel SHALL send a stage action or a reconciliation on the first press and SHALL name the action and its outcome in the action card. It SHALL open the composer instead for the first guided message of a workspace, the start of implementation, parallel dispatch and finishing. The `confirmBeforeSend` setting SHALL extend that review to every guided action or to none.
+With a ready chat or terminal selected and no draft open, the panel SHALL send a stage action or a reconciliation on the first press and SHALL name the action and its outcome in the action card. It SHALL open the composer instead for the first guided message of a workspace, the start of implementation, parallel dispatch and finishing. The `confirmBeforeSend` setting SHALL extend that review to every guided action or to none.
 
 #### Scenario: Continuing implementation
 - **WHEN** a locked workspace on Implement has an open chat and the user presses `Continue implementation`
@@ -289,7 +317,7 @@ With an open chat or an idle terminal selected and no draft open, the panel SHAL
 - **THEN** the composer takes that action and nothing is sent
 
 #### Scenario: Nothing can receive the action
-- **WHEN** no agent is open, the selected terminal is busy, no destination is chosen or the action is blocked
+- **WHEN** no agent is open, the selected chat or terminal is busy, no destination is chosen or the action is blocked
 - **THEN** the press sends nothing and the action card explains the restriction
 
 #### Scenario: A first-press send fails

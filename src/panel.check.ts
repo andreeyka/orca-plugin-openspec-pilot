@@ -386,6 +386,11 @@ export default defineCheck({
     emptyStart: null
   }),
   step0FreshWorkspace: scenarioWith(STEP0_SNAPSHOT),
+  setupRequired: scenarioWith({
+    ...STEP0_SNAPSHOT,
+    availableChanges: [],
+    emptyStart: { suggestedSlug: 'add-dark-mode', ticket: null, hasOpenspecRoot: false, procedures: [] }
+  }),
   step0OpenspecOff: scenarioWith(STEP0_SNAPSHOT, { persisted: { workspace: { openspecEnabled: 'off' } } }),
   superpowersConflict: scenarioWith(SUPERPOWERS_SNAPSHOT, {
     persisted: { workspace: { destination: 'new:claude' } }
@@ -423,6 +428,9 @@ export default defineCheck({
     }
   }),
   implementingWithWorkers: scenarioWith(IMPLEMENTING_SNAPSHOT),
+  busyChat: scenarioWith(IMPLEMENTING_SNAPSHOT, {
+    chat: { kind: 'current', sessions: [{ ...CURRENT_CHAT.sessions[0], state: 'working' }] }
+  }),
   implementingBeforeFirstRun: scenarioWith({
     ...IMPLEMENTING_SNAPSHOT,
     task: { ...IMPLEMENTING_SNAPSHOT.task!, time: { spentMs: 0, remainingTasks: 2, estimate: null } }

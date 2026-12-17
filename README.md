@@ -27,7 +27,7 @@ archive, and pull or merge request tracking.
   back on in the same conversation. The switch gives way to the **OpenSpec** lock when
   Orca accepts the first guided message sent from the panel, or when you bind a change.
   Drafting, cancelling and sending a Free chat message leave the switch available.
-- **One press sends. Review where it counts.** With a chat or terminal open, a stage
+- **One press sends. Review where it counts.** With a ready chat or terminal, a stage
   action or **Reconcile** sends its instruction on the first press. The
   actions card names what went out and how it ended. A composer opens first for what
   is hard to take back: the first guided message of a workspace, which locks it, the
@@ -45,6 +45,18 @@ archive, and pull or merge request tracking.
 - **Read-only on disk.** The worker never creates, edits, or deletes repository files.
 
 ## Sending messages
+
+If the workspace has no `openspec/` folder, choose **Initialize OpenSpec** first.
+With no chat open, **Start chat to set up OpenSpec** sends the setup request to
+the selected agent. **Explore decisions** stays disabled until the panel detects
+the folder. Use **Refresh** to check again after setup. To discuss an idea
+without setup, switch to **Free chat** before sending a guided action.
+
+While the selected agent is working or needs approval, the action buttons stay
+in place and are disabled. The panel keeps the submitted action highlighted
+while it remains on the current stage. You can edit a draft and read the files.
+When the agent waits for your next message or finishes, the available actions
+are enabled again. The worker checks the recipient's status again before sending.
 
 The workspace name appears above the branch. Five segments show the stages
 with the current stage emphasized. The actions card contains the buttons for
@@ -68,18 +80,18 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
    only a model and an effort from its own listing. Orca offers no way to change the
    model of a chat that is already open, so the panel offers none either.
 3. With one open native chat, an action goes to that conversation, on the first press
-   or through **Send to chat** in the composer. If the agent is busy, Orca queues the
-   message. With multiple chats, the selector above the header remembers the chosen
-   session in that workspace. Orca 1.4.312 exposes the focused workspace but does not
+   or through **Send to chat** in the composer. With multiple chats, the selector
+   above the header remembers the chosen session in that workspace.
+   Orca 1.4.312 exposes the focused workspace but does not
    tell plugins which chat tab is selected. Check the selector when changing tabs.
    The panel never guesses from activity.
 4. With terminal agents only, select an idle terminal. An action goes there on the
-   first press or through **Send to terminal**. A busy terminal receives nothing: the
-   press opens the composer and the card says why. Terminal input must fit on one
+   first press or through **Send to terminal**. Terminal input must fit on one
    line. Native chats accept line breaks.
-5. The actions card reports acceptance, a queued message or a refusal, and names the
-   action after a first-press send. A task row and **Reconcile** repeat the outcome
-   beside the button. A new chat needs its own matching session receipt. Opening it
+5. If the agent becomes busy between the status check and delivery, Orca may
+   queue the message. The actions card reports acceptance, queuing or refusal and names the
+   action after a first-press send. **Reconcile** repeats the outcome beside the
+   button. A new chat needs its own matching session receipt. Opening it
    alone leaves the draft intact. Acceptance clears the draft. It does not mean that
    the agent finished the task.
 6. If confirmation is missing, check the chat or terminal before trying again.
@@ -243,7 +255,7 @@ an empty bar. The Russian stage captions are
 
 | Stage | When | Primary Procedures |
 |---|---|---|
-| `1. Scope` | Fresh workspace, or a bound or matched change with no `done` planning artifact. Unclaimed changes are offered to bind | `Initialize OpenSpec`, or `Explore decisions`, `Start step by step`, `Draft full plan` on a fresh start. Once bound, continue that change with `Next artifact` or planning actions |
+| `1. Scope` | Fresh workspace, or a bound or matched change with no `done` planning artifact. Unclaimed changes are offered to bind | `Initialize OpenSpec` first if the root is missing. Once ready, choose `Explore decisions`, `Start step by step` or `Draft full plan`. Once bound, continue that change with `Next artifact` or planning actions |
 | `2. Build plan` | First document done, plan still incomplete. No commit needed | `Next artifact`, `Draft remaining plan`, `Clarify decisions` |
 | `3. Review plan` | Planning artifacts complete with `0` tasks ticked | `Start implementation` (held on validation `ERROR`), `Dispatch parallel workers`, `Check plan coherence` |
 | `4. Implement` | Tasks in progress, including with an open or draft PR/MR | `Continue implementation`, `Dispatch parallel workers`, `Reconcile plan` |

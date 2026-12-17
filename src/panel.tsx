@@ -38,7 +38,7 @@ import {
 } from 'orca'
 import { composeMessage, MAX_NOTE_LENGTH } from './apply'
 import { createTranslator, en, resolveLocale, type Locale, type Translate } from './i18n/index'
-import { instructionFor, needsConfirmation, procedureInstruction, type GuidedIntent } from './message'
+import { agentBlocker, instructionFor, needsConfirmation, procedureInstruction, type GuidedIntent } from './message'
 import { PLUGIN_ABOUT } from './plugin-update'
 import { allTasksComplete } from './changes'
 import { SPECS_OUTPUT } from './openspec-cli'
@@ -153,14 +153,13 @@ const AGENT_TONE: Record<AgentState, Tone> = {
   working: 'warning', blocked: 'warning', waiting: 'success', done: 'success'
 }
 
-const READY_AGENT_STATES = new Set<AgentState>(['waiting', 'done'])
-
 interface AgentOption {
   value: string
   label: string
   target: MessageTarget
   chatTitle: string | null
   state: AgentState | null
+  running?: MessageIntent
 }
 
 const TABS = ['specs', 'tasks', 'review'] as const
@@ -179,7 +178,15 @@ type DraftAction = MessageIntent | { kind: 'stale'; reason: string }
 // `subject` names an action sent on the first press; a composer submission has none.
 type Submission =
   | { kind: 'pending'; request: SendMessage; subject: string | null }
-  | { kind: 'finished'; target: MessageTarget; result: SendResult; intent: DraftAction; subject: string | null }
+  | {
+      kind: 'finished'
+      target: MessageTarget
+      result: SendResult
+      intent: MessageIntent
+      subject: string | null
+      // An accepted message invalidates the previous agent listing.
+      checking: boolean
+    }
 // `models` is undefined while the listing loads, null when the agent offers no choice.
 type ModelCatalog = { key: string; models?: AgentModel[] | null }
 
@@ -426,13 +433,20 @@ function chatLabel(target: ChatTarget, title: string, sessions: OpenSession[], t
 
 function updateDestinations({ workspaceId, context }: ChatSnapshot): void {
   const tr = currentTranslator()
+  const previous = read(destinationsWorkspace) === workspaceId ? read(agents) : []
+  const last = read(submission)
   set(destinationsWorkspace, workspaceId)
   set(destinationProblem, context.kind === 'unavailable' ? context.problem : null)
   let options: AgentOption[] = []
   if (context.kind === 'current') {
     options = context.sessions.map(({ target, title, state }) => {
+      // The highlight belongs to the recipient, even when the user switches chats.
+      const submitted = last?.kind === 'finished' && last.checking && last.result.kind === 'confirmed' &&
+        sameTarget(last.result.target, target)
+      const running = submitted ? last.intent : previous.find(option => sameTarget(option.target, target))?.running
       return {
         value: destinationKey(target), target, state,
+        running: agentBlocker(state) ? running : undefined,
         chatTitle: target.kind === 'chat' ? title.trim() || null : null,
         label: target.kind === 'chat' ? chatLabel(target, tabTitle(title, tr), context.sessions, tr)
           : `${agentKindLabel(target.agent, tr)} · ${cleanTitle(title) || tr('destinations.defaultTerminal')} · ${tr(`agentState.${state}`)}`
@@ -445,6 +459,7 @@ function updateDestinations({ workspaceId, context }: ChatSnapshot): void {
     })
   }
   set(agents, options)
+  if (last?.kind === 'finished' && last.checking) set(submission, { ...last, checking: false })
   if (context.kind === 'unavailable' || chosenAgent()) return
   const lostDraftTarget = read(agentChoice) && (read(intent) || read(note))
   const preferred = context.kind === 'start' ? context.agents.find((agent) => agent.preferred) : null
@@ -470,7 +485,7 @@ function chooseEffort(value: string): void {
 
 function dismissSettledResult(): void {
   const last = read(submission)
-  if (last?.kind === 'finished' && last.result.kind !== 'uncertain') set(submission, null)
+  if (last?.kind === 'finished' && !last.checking && last.result.kind !== 'uncertain') set(submission, null)
 }
 
 function selectAgent(choice: string): void {
@@ -593,12 +608,10 @@ function prepare(action: MessageIntent): void {
   set(preparedSnippet, null)
 }
 
-// An action goes to an open chat or terminal on the first press. It opens the composer
-// instead while a draft is open, a new chat would start, or it needs review.
-function sendsDirectly(snap: WorkspaceSnapshot, action: GuidedIntent, tr: Translate): boolean {
+// Review policy determines which controls to show. Readiness only disables them.
+function usesFirstPress(snap: WorkspaceSnapshot, action: GuidedIntent): boolean {
   const target = chosenAgent()?.target
-  return !read(intent) && !!target && target.kind !== 'new' && !destinationBlocker(tr) &&
-    !needsConfirmation(snap, action)
+  return !read(intent) && !!target && target.kind !== 'new' && !needsConfirmation(snap, action)
 }
 
 function act(action: GuidedIntent, subject: string): void {
@@ -606,8 +619,7 @@ function act(action: GuidedIntent, subject: string): void {
   const locale = currentLocale()
   const tr = createTranslator(locale)
   const snap = read(snapshot)
-  const agent = chosenAgent()?.target.agent ?? null
-  if (!snap || !sendsDirectly(snap, action, tr) || procedureBlocker(snap, tr) ||
+  if (!snap || !usesFirstPress(snap, action) || procedureBlocker(snap, tr) ||
       'refused' in instructionFor(snap, action, locale)) {
     prepare(action)
     return
@@ -666,7 +678,10 @@ async function submit(action: DraftAction, value: string, subject: string | null
   } else if (target.kind === 'new' && result.opened?.agent === target.agent) {
     set(agentChoice, destinationKey(result.opened))
   }
-  set(submission, { kind: 'finished', target, result, intent: action, subject })
+  set(submission, {
+    kind: 'finished', target, result, intent: action, subject,
+    checking: result.kind === 'confirmed'
+  })
   void bootstrap(true)
 }
 
@@ -691,12 +706,17 @@ async function targetChat(ref: ChangeRef, file: string, item?: string | null): P
 export const RECHECK_MS = 30_000
 
 const bootstrap = singleFlight(async (fresh) => {
+  const last = read(submission)
+  let next: ChatSnapshot
   try {
-    updateDestinations(await plugin.request('chat.context', { locale: currentLocale() }, REQUEST))
+    next = await plugin.request('chat.context', { locale: currentLocale() }, REQUEST)
   } catch (error) {
-    set(agents, [])
-    set(destinationProblem, messageOf(error))
+    next = { workspaceId: null, context: { kind: 'unavailable', problem: messageOf(error) } }
   }
+  // The refresh queued by submit owns the first agent listing after delivery.
+  const current = read(submission)
+  if (last !== current && current?.kind === 'finished' && current.checking) return
+  updateDestinations(next)
   void loadModels()
   await load(fresh)
 })
@@ -731,25 +751,31 @@ export function setup(ctx: PanelContext): void {
   )
 }
 
-function destinationBlocker(tr: Translate): string | null {
+function sendBlocker(tr: Translate): string | null {
   if (isSending()) return tr('blockers.sending')
   if (read(versionView)?.updating) return tr('blockers.pluginUpdating')
+  const last = read(submission)
+  if (last?.kind === 'finished' && last.checking) return tr('blockers.checkingAgent')
+  return null
+}
+
+function destinationBlocker(tr: Translate): string | null {
+  const held = sendBlocker(tr)
+  if (held) return held
   if (read(destinationsWorkspace) !== read(snapshot)?.workspaceId) {
     return read(destinationProblem) ?? tr('blockers.checkingWorkspace')
   }
   const agent = chosenAgent()
   if (!agent) return read(destinationProblem) ?? tr('blockers.chooseDestination')
-  if (agent.target.kind !== 'terminal' || !agent.state || READY_AGENT_STATES.has(agent.state)) return null
-  return tr('blockers.terminalBusy', { stateLabel: tr(`agentState.${agent.state}`) })
+  const blocker = agent.state && agentBlocker(agent.state)
+  return blocker ? tr(blocker) : null
 }
 
 function procedureBlocker(snap: WorkspaceSnapshot, tr: Translate): string | null {
   if (snap.workspaceSealed) return tr('blockers.workspaceSealed')
   if (snap.preflight?.superpowers) return tr('blockers.superpowers')
-  if (isSending()) return tr('blockers.sending')
-  if (read(versionView)?.updating) return tr('blockers.pluginUpdating')
   const destination = chosenAgent()
-  if (!destination) return null
+  if (!destination) return sendBlocker(tr)
   if (read(previewAgent) !== destination.target.agent) return tr('blockers.checkingAgent')
   return destinationBlocker(tr)
 }
@@ -1281,11 +1307,11 @@ function Composer({ snap, action, locale, tr }: { snap: WorkspaceSnapshot; actio
   const preview = 'refused' in built ? built : composeMessage(built.text, read(note), target?.kind === 'terminal', locale)
   const problem = destinationBlocker(tr) ?? (free ? null : procedureBlocker(snap, tr))
   const disabled = problem !== null || 'refused' in preview
-  const label = target?.kind === 'new' ? tr('composer.startChatWith', { agentName: agentKindLabel(target.agent, tr) })
+  const setup = action.kind === 'procedure' && action.procedure === 'init'
+  const label = target?.kind === 'new' && setup ? tr('composer.startSetupChat')
+    : target?.kind === 'new' ? tr('composer.startChatWith', { agentName: agentKindLabel(target.agent, tr) })
     : target?.kind === 'terminal' ? tr('composer.sendToTerminal') : tr('composer.sendToChat')
-  const hint = target?.kind === 'new' ? tr('composer.firstMessageHint')
-    : destination?.state === 'working' && target?.kind === 'chat' ? tr('composer.queuedHint')
-    : undefined
+  const hint = target?.kind === 'new' ? tr('composer.firstMessageHint') : undefined
   return (
     <Stack gap="xs">
       <Textarea
@@ -1316,7 +1342,7 @@ function Composer({ snap, action, locale, tr }: { snap: WorkspaceSnapshot; actio
         <Button
           size="sm"
           variant="solid"
-          tone="accent"
+          tone={disabled ? 'neutral' : 'accent'}
           icon="next"
           disabled={disabled}
           tooltip={problem ?? destination?.label ?? hint}
@@ -1335,6 +1361,19 @@ function Composer({ snap, action, locale, tr }: { snap: WorkspaceSnapshot; actio
   )
 }
 
+function highlightedProcedure(procedures: ProcedureAction[], change: string | null): ProcedureId | undefined {
+  const draft = read(intent)
+  if (draft && draft.kind !== 'stale') {
+    return draft.kind === 'procedure' && draft.change === change ? draft.procedure : undefined
+  }
+  const last = read(submission)
+  const agent = chosenAgent()
+  const active = last?.kind === 'pending' ? last.request.intent : last?.checking ? last.intent : agent?.running
+  if (active?.kind === 'procedure' && active.change === change) return active.procedure
+  if (active || (agent?.state && agentBlocker(agent.state))) return undefined
+  return procedures.find(procedure => procedure.primary)?.id
+}
+
 function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapshot; free?: boolean; locale: Locale; tr: Translate }) {
   const start = snap.emptyStart
   const task = snap.task
@@ -1342,14 +1381,13 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
   const action = free ? { kind: 'free' } as const : read(intent)
   const selected = action?.kind === 'procedure' && action.change === (task?.change ?? null)
     ? procedures.find(procedure => procedure.id === action.procedure) : undefined
-  const emphasized = !action || action.kind === 'stale' ? procedures.find(procedure => procedure.primary) : selected
   const step: PilotStep = task?.step ?? 'start'
   const problem = destinationBlocker(tr)
   const change = task?.change ?? null
   const ready = procedures.filter(procedure => !procedure.disabledReason)
   // The composer is one press away only where a stage action would otherwise leave at once.
   const annotated = !free && !action && ready.some(procedure =>
-    sendsDirectly(snap, { kind: 'procedure', change, procedure: procedure.id }, tr)
+    usesFirstPress(snap, { kind: 'procedure', change, procedure: procedure.id })
   ) ? ready.find(procedure => procedure.primary) ?? ready[0] : undefined
   const held = procedureBlocker(snap, tr)
   return (
@@ -1361,11 +1399,13 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
         </Row>
         <ChatTitle tr={tr} />
         <NewChatOptions tr={tr} />
-        {problem && !isSending() ? <Text tone="warning" size="xs">{problem}</Text> : null}
+        {!free && start && !start.hasOpenspecRoot ? (
+          <Text size="sm">{tr('composer.notInitialized')}</Text>
+        ) : null}
         {!free ? (
           <ProcedureDeck
             checkpoints={task?.checkpoints ?? []}
-            emphasized={emphasized?.id}
+            emphasized={highlightedProcedure(procedures, change)}
             change={change}
             procedures={procedures}
             blocker={held}
@@ -1385,6 +1425,7 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
         {task?.step === 'start' && !free ? <Text muted size="xs">{tr('composer.firstDocument')}</Text> : null}
         {selected ? <Text size="sm" weight="medium">{tr('composer.selectedAction', { action: selected.label })}</Text> : null}
         {action ? <Composer snap={snap} action={action} locale={locale} tr={tr} /> : null}
+        {problem && !isSending() ? <Text tone="warning" size="xs">{problem}</Text> : null}
         <DeliveryFeedback tr={tr} />
         {free ? (
           <Button
@@ -1397,9 +1438,8 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
           >
             {tr('composer.enableOpenspec')}
           </Button>
-        ) : start ? (
+        ) : start?.hasOpenspecRoot ? (
           <Stack gap="xs">
-            {!start.hasOpenspecRoot ? <Text muted size="xs">{tr('composer.notInitialized')}</Text> : null}
             <Row gap="xs" align="center" wrap>
               <Text muted size="xs">{tr('composer.suggestedChange')}</Text>
               <Code>{start.suggestedSlug}</Code>

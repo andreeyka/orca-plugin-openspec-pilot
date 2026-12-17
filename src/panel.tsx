@@ -37,7 +37,7 @@ import {
   type Tone
 } from 'orca'
 import { composeMessage, MAX_NOTE_LENGTH } from './apply'
-import { createTranslator, en, resolveLocale, type Locale, type Translate } from './i18n/index'
+import { createTranslator, en, resolveLocale, type Locale, type MessageKey, type Translate } from './i18n/index'
 import { agentBlocker, instructionFor, needsConfirmation, procedureInstruction, type GuidedIntent } from './message'
 import { PLUGIN_ABOUT } from './plugin-update'
 import { allTasksComplete } from './changes'
@@ -159,6 +159,7 @@ interface AgentOption {
   target: MessageTarget
   chatTitle: string | null
   state: AgentState | null
+  blocker: MessageKey | null
   running?: MessageIntent
 }
 
@@ -444,23 +445,34 @@ function updateDestinations({ workspaceId, context }: ChatSnapshot): void {
       const submitted = last?.kind === 'finished' && last.checking && last.result.kind === 'confirmed' &&
         sameTarget(last.result.target, target)
       const running = submitted ? last.intent : previous.find(option => sameTarget(option.target, target))?.running
+      const status = Object.hasOwn(AGENT_STATE_LABEL, state) ? ` · ${tr(`agentState.${state}`)}` : ''
+      const blocker = agentBlocker(target.kind, state)
       return {
         value: destinationKey(target), target, state,
-        running: agentBlocker(state) ? running : undefined,
+        blocker, running: blocker ? running : undefined,
         chatTitle: target.kind === 'chat' ? title.trim() || null : null,
         label: target.kind === 'chat' ? chatLabel(target, tabTitle(title, tr), context.sessions, tr)
-          : `${agentKindLabel(target.agent, tr)} · ${cleanTitle(title) || tr('destinations.defaultTerminal')} · ${tr(`agentState.${state}`)}`
+          : `${agentKindLabel(target.agent, tr)} · ${cleanTitle(title) || tr('destinations.defaultTerminal')}${status}`
       }
     })
   } else if (context.kind === 'start') {
     options = context.agents.map(({ id, name }) => {
       const target: MessageTarget = { kind: 'new', agent: id }
-      return { value: destinationKey(target), target, label: tr('destinations.newChatOption', { name }), state: null, chatTitle: null }
+      return { value: destinationKey(target), target, label: tr('destinations.newChatOption', { name }), state: null, blocker: null, chatTitle: null }
     })
   }
   set(agents, options)
   if (last?.kind === 'finished' && last.checking) set(submission, { ...last, checking: false })
-  if (context.kind === 'unavailable' || chosenAgent()) return
+  const selected = chosenAgent()
+  if (selected?.target.kind === 'terminal' && selected.blocker) {
+    // Once the live status shows the same warning, don't let an old refusal resurface on done.
+    const warning = tr(selected.blocker)
+    if (last?.kind === 'finished' && last.result.kind === 'refused' && last.result.reason === warning) {
+      dismissSettledResult()
+    }
+    if (read(notice) === warning) set(notice, null)
+  }
+  if (context.kind === 'unavailable' || selected) return
   const lostDraftTarget = read(agentChoice) && (read(intent) || read(note))
   const preferred = context.kind === 'start' ? context.agents.find((agent) => agent.preferred) : null
   const initial = preferred ? `new:${preferred.id}` : options.length === 1 ? options[0].value : ''
@@ -767,8 +779,7 @@ function destinationBlocker(tr: Translate): string | null {
   }
   const agent = chosenAgent()
   if (!agent) return read(destinationProblem) ?? tr('blockers.chooseDestination')
-  const blocker = agent.state && agentBlocker(agent.state)
-  return blocker ? tr(blocker) : null
+  return agent.blocker ? tr(agent.blocker) : null
 }
 
 function procedureBlocker(snap: WorkspaceSnapshot, tr: Translate): string | null {
@@ -1370,7 +1381,7 @@ function highlightedProcedure(procedures: ProcedureAction[], change: string | nu
   const agent = chosenAgent()
   const active = last?.kind === 'pending' ? last.request.intent : last?.checking ? last.intent : agent?.running
   if (active?.kind === 'procedure' && active.change === change) return active.procedure
-  if (active || (agent?.state && agentBlocker(agent.state))) return undefined
+  if (active || agent?.blocker) return undefined
   return procedures.find(procedure => procedure.primary)?.id
 }
 

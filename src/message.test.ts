@@ -1,6 +1,20 @@
 import { assert, test } from 'orca/testing'
-import { needsConfirmation, type GuidedIntent } from './message'
+import { agentBlocker, needsConfirmation, type GuidedIntent } from './message'
 import type { ConfirmMode, PilotStep, ProcedureId, WorkspaceSnapshot } from './protocol'
+
+test('only done allows terminal input while a native chat can also accept input in waiting', () => {
+  assert.equal(agentBlocker('terminal', 'done'), null)
+  assert.equal(agentBlocker('terminal', 'working'), 'blockers.terminalWorking')
+  assert.equal(agentBlocker('terminal', 'waiting'), 'blockers.terminalWaiting')
+  assert.equal(agentBlocker('terminal', 'blocked'), 'blockers.terminalBlocked')
+  for (const state of [null, undefined]) {
+    assert.equal(agentBlocker('terminal', state), 'worker.targetClosedOrUnavailable')
+  }
+  assert.equal(agentBlocker('chat', 'done'), null)
+  assert.equal(agentBlocker('chat', 'waiting'), null)
+  assert.equal(agentBlocker('chat', 'working'), 'blockers.agent.working')
+  assert.equal(agentBlocker('chat', 'blocked'), 'blockers.agent.blocked')
+})
 
 function snapshot(mode: ConfirmMode, step: PilotStep | null, sessionLocked = true): WorkspaceSnapshot {
   return {

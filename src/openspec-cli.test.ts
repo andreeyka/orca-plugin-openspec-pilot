@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import type { RunOptions, Runner } from './pull-requests'
-import { fallbackChangeStatus, readCliStatus, readCliValidation } from './openspec-cli'
+import { artifactViews, fallbackChangeStatus, readCliStatus, readCliValidation } from './openspec-cli'
 
 test('readCliStatus runs openspec status with workspace cwd and parses artifact graph', async () => {
   const calls: { command: string; args: string[]; options?: number | RunOptions }[] = []
@@ -84,10 +84,10 @@ test('fallbackChangeStatus computes standard spec-driven dependencies and skipSp
   assert.equal(empty.isPlanningComplete, false)
   assert.deepEqual(empty.applyRequires, ['tasks'])
   assert.deepEqual(empty.artifacts, [
-    { id: 'proposal', status: 'ready', requires: [] },
-    { id: 'specs', status: 'blocked', requires: ['proposal'] },
-    { id: 'design', status: 'blocked', requires: ['proposal'] },
-    { id: 'tasks', status: 'blocked', requires: ['specs', 'design'] }
+    { id: 'proposal', status: 'ready', requires: [], output: 'proposal.md' },
+    { id: 'specs', status: 'blocked', requires: ['proposal'], output: 'specs/**/*.md' },
+    { id: 'design', status: 'blocked', requires: ['proposal'], output: 'design.md' },
+    { id: 'tasks', status: 'blocked', requires: ['specs', 'design'], output: 'tasks.md' }
   ])
 
   const afterProposal = fallbackChangeStatus(['proposal.md', 'specs/notes.txt'], required, false)
@@ -137,11 +137,63 @@ test('fallbackChangeStatus computes standard spec-driven dependencies and skipSp
 test('fallbackChangeStatus supports custom required artifacts and minimal sets', () => {
   const custom = fallbackChangeStatus(['proposal.md', 'adr.md'], ['proposal.md', 'adr.md', 'tasks.md'], false)
   assert.deepEqual(custom.artifacts, [
-    { id: 'proposal', status: 'done', requires: [] },
-    { id: 'tasks', status: 'ready', requires: ['proposal'] },
-    { id: 'adr', status: 'done', requires: [] }
+    { id: 'proposal', status: 'done', requires: [], output: 'proposal.md' },
+    { id: 'tasks', status: 'ready', requires: ['proposal'], output: 'tasks.md' },
+    { id: 'adr', status: 'done', requires: [], output: 'adr.md' }
   ])
   assert.equal(custom.isPlanningComplete, false)
+})
+
+test('readCliStatus keeps where an artifact is written and drops a path that leaves the change', async () => {
+  const outputs = async (...paths: unknown[]) => {
+    const artifacts = paths.map((outputPath, index) => ({ id: `a${index}`, status: 'done', requires: [], outputPath }))
+    const status = await readCliStatus(async () => JSON.stringify({ artifacts }), '/work/app', 'add-dark-mode')
+    return status?.artifacts.map((node) => node.output)
+  }
+  assert.deepEqual(await outputs('proposal.md', 'specs/**/*.md', './design.md'), ['proposal.md', 'specs/**/*.md', 'design.md'])
+  assert.deepEqual(
+    await outputs('/etc/tasks.md', '../tasks.md', 'specs/../../tasks.md', 'specs\\tasks.md', 'tasks\n.md', '', 7, 'a'.repeat(201)),
+    [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined]
+  )
+})
+
+test('artifactViews gives each artifact its own files from the listing and a pattern to show', () => {
+  const listed = ['proposal.md', 'design.md', 'tasks.md', 'notes.md', 'specs/auth/spec.md', 'specs/billing/api/spec.md', 'research/a.md']
+  const views = artifactViews([
+    { id: 'proposal', status: 'done', requires: [], output: 'proposal.md' },
+    { id: 'specs', status: 'done', requires: ['proposal'], output: 'specs/**/*.md' },
+    { id: 'design', status: 'done', requires: ['proposal'] },
+    { id: 'research', status: 'done', requires: [], output: 'research/*.md' },
+    { id: 'tasks', status: 'blocked', requires: ['specs', 'design'], output: 'todo.md' }
+  ], listed)
+  assert.deepEqual(views.map((view) => [view.id, view.output, view.files]), [
+    ['proposal', 'proposal.md', ['proposal.md']],
+    ['specs', 'specs/**/*.md', ['specs/auth/spec.md', 'specs/billing/api/spec.md']],
+    ['design', 'design.md', ['design.md']],
+    ['research', 'research/*.md', ['research/a.md']],
+    ['tasks', 'todo.md', []]
+  ])
+  assert.equal(views[1].status, 'done')
+  assert.deepEqual(views[4].requires, ['specs', 'design'])
+
+  // A dot or a bracket in a pattern is a plain character, and one star stays inside a folder.
+  const strict = artifactViews([
+    { id: 'plan', status: 'done', requires: [], output: 'plan.md' },
+    { id: 'docs', status: 'done', requires: [], output: 'docs/*.md' },
+    { id: 'specs', status: 'done', requires: [] }
+  ], ['planXmd', 'plan.md', 'docs/a.md', 'docs/deep/b.md', 'specs/top.md', 'specs.md'])
+  assert.deepEqual(strict.map((view) => view.files), [['plan.md'], ['docs/a.md'], ['specs/top.md']])
+})
+
+test('fallbackChangeStatus reads a configured folder as a folder once it holds files', () => {
+  const files = ['proposal.md', 'research/findings.md']
+  const status = fallbackChangeStatus(files, ['proposal', 'research', 'adr'], false)
+  assert.deepEqual(status.artifacts.map((node) => [node.id, node.status, node.output]), [
+    ['proposal', 'done', 'proposal.md'], ['research', 'done', 'research/**/*.md'], ['adr', 'ready', 'adr.md']
+  ])
+  assert.deepEqual(artifactViews(status.artifacts, files).map((view) => view.files), [
+    ['proposal.md'], ['research/findings.md'], []
+  ])
 })
 
 test('only the known no-delta diagnostic is classified without changing strict validity', async () => {

@@ -24,10 +24,10 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
     step: 'review-plan',
     schemaName: 'spec-driven',
     artifacts: [
-      { id: 'proposal', status: 'done', requires: [] },
-      { id: 'specs', status: 'done', requires: ['proposal'] },
-      { id: 'design', status: 'done', requires: ['proposal'] },
-      { id: 'tasks', status: 'done', requires: ['specs', 'design'] }
+      { id: 'proposal', status: 'done', requires: [], output: 'proposal.md', files: ['proposal.md'] },
+      { id: 'specs', status: 'done', requires: ['proposal'], output: 'specs/**/*.md', files: ['specs/dark-theme/spec.md'] },
+      { id: 'design', status: 'done', requires: ['proposal'], output: 'design.md', files: ['design.md'] },
+      { id: 'tasks', status: 'done', requires: ['specs', 'design'], output: 'tasks.md', files: ['tasks.md'] }
     ],
     tasks: { done: 1, total: 2 },
     resume: 'wire the toggle',
@@ -460,6 +460,107 @@ test('the summary, tab strip and selected sections share a single inspector surf
     assert.ok(view.findAll({ type: 'Card' }).every(card => !card.path.startsWith(surface.path)))
   }
   assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('each planning document is an icon beside the change name that opens its file', async () => {
+  const dispatched: unknown[] = []
+  const view = await mount(panel, { host: hostWith({ dispatched }) })
+  const surface = view.find({ type: 'Box', testId: 'change-inspector' })
+  const icons = view.findAll({ type: 'IconButton' }).filter(button => button.path.startsWith(surface!.path))
+    .filter(button => ['Proposal', 'Specs', 'Design', 'Tasks'].includes(String(button.props.label)))
+  assert.deepEqual(icons.map(button => [button.props.label, button.props.icon, button.props.disabled]), [
+    ['Proposal', 'file-text', false], ['Specs', 'book', false], ['Design', 'lightbulb', false], ['Tasks', 'check', false]
+  ])
+  assert.deepEqual(icons.map(button => button.props.tooltip), [
+    'Proposal: open proposal.md', 'Specs: open specs/dark-theme/spec.md', 'Design: open design.md', 'Tasks: open tasks.md'
+  ])
+  assert.equal(view.find({ type: 'Badge', text: /proposal|specs|design|tasks/ }), null)
+
+  await view.press({ type: 'IconButton', label: 'Tasks' })
+  assert.deepEqual(dispatched, [{
+    kind: 'edit', input: { workspaceId: 'w1', change: 'proj-7-dark-mode', path: 'tasks.md', locale: 'en' }
+  }])
+  assert.ok(view.find({ text: 'Opened tasks.md' }))
+
+  // The count sits in one row with its bar, and the icons in one row with the name.
+  const rowOf = (path: string): string => path.split('/').slice(0, -2).join('/')
+  const bar = view.find({ type: 'Progress', label: 'proj-7-dark-mode tasks' })
+  const count = view.find({ type: 'Text', text: '1 of 2 tasks' })
+  const name = view.find({ type: 'Text', text: 'proj-7-dark-mode' })
+  assert.equal(bar?.props.value, 50)
+  assert.equal(rowOf(bar!.path), rowOf(count!.path))
+  assert.equal(rowOf(name!.path), rowOf(icons[0].path))
+  assert.notEqual(rowOf(name!.path), rowOf(bar!.path))
+  assert.ok(rowOf(bar!.path).startsWith(surface!.path))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('several files of one document are listed under the name and each opens on a press', async () => {
+  const dispatched: unknown[] = []
+  const artifacts = makeTask().artifacts.map(artifact => artifact.id === 'specs'
+    ? { ...artifact, files: ['specs/dark-theme/spec.md', 'specs/settings/spec.md'] }
+    : artifact)
+  const view = await mount(panel, { host: hostWith({ dispatched, snapshot: makeSnapshot({ task: makeTask({ artifacts }) }) }) })
+  const specs = { type: 'IconButton', label: 'Specs' }
+  assert.equal(view.find(specs)?.props.tooltip, 'Specs: show 2 files')
+  assert.equal(view.find({ type: 'List', label: 'Specs: files' }), null)
+
+  await view.press(specs)
+  assert.deepEqual(dispatched, [])
+  assert.equal(view.find(specs)?.props.tooltip, 'Specs: hide the file list')
+  assert.equal(view.find(specs)?.props.variant, 'outline')
+  const list = view.find({ type: 'List', label: 'Specs: files' })
+  assert.deepEqual(
+    view.findAll({ type: 'ListItem' }).filter(item => item.path.startsWith(list!.path)).map(item => item.text),
+    ['specs/dark-theme/spec.md', 'specs/settings/spec.md']
+  )
+  await view.press({ type: 'ListItem', text: 'specs/settings/spec.md' })
+  assert.deepEqual(dispatched, [{
+    kind: 'edit', input: { workspaceId: 'w1', change: 'proj-7-dark-mode', path: 'specs/settings/spec.md', locale: 'en' }
+  }])
+
+  await view.press(specs)
+  assert.equal(view.find({ type: 'List', label: 'Specs: files' }), null)
+  assert.equal(view.find(specs)?.props.variant, 'ghost')
+  await view.unmount()
+})
+
+test('a document without a file is a disabled icon that names the file to come and what it waits for', async () => {
+  const dispatched: unknown[] = []
+  const task = makeTask({
+    step: 'build-plan',
+    tasks: { done: 0, total: 0 },
+    artifacts: [
+      { id: 'proposal', status: 'done', requires: [], output: 'proposal.md', files: ['proposal.md'] },
+      { id: 'specs', status: 'skipped', requires: ['proposal'], output: 'specs/**/*.md', files: [] },
+      { id: 'research', status: 'ready', requires: ['proposal'], output: 'specs/**/*.md', files: [] },
+      { id: 'design', status: 'ready', requires: ['proposal'], output: 'design.md', files: [] },
+      { id: 'adr', status: 'done', requires: [], output: 'adr.txt', files: [] },
+      { id: 'tasks', status: 'blocked', requires: ['research', 'design', 'adr', 'specs'], output: 'tasks.md', files: [] },
+      { id: 'notes', status: 'blocked', requires: [], output: 'notes.md', files: [] }
+    ]
+  })
+  const view = await mount(panel, { host: hostWith({ dispatched, snapshot: makeSnapshot({ task }) }) })
+  const hint = (label: string) => view.find({ type: 'IconButton', label })?.props
+
+  assert.equal(view.find({ type: 'IconButton', label: 'Specs' }), null)
+  assert.equal(hint('Proposal')?.disabled, false)
+  assert.deepEqual(
+    [hint('research')?.icon, hint('research')?.disabled, hint('research')?.tooltip],
+    ['file', true, 'research: no file yet. specs/…/spec.md is created next']
+  )
+  assert.equal(hint('Design')?.tooltip, 'Design: no file yet. design.md is created next')
+  assert.equal(hint('Tasks')?.tooltip, 'Tasks: no file yet. tasks.md is created once these are ready: research, Design')
+  assert.equal(hint('notes')?.tooltip, 'notes: no file yet. notes.md is created later')
+  assert.equal(hint('adr')?.tooltip, 'adr: ready, but its file is not among the files of this change')
+  assert.equal(hint('adr')?.disabled, true)
+
+  await view.press({ type: 'IconButton', label: 'Design' }).catch(() => undefined)
+  assert.deepEqual(dispatched, [])
+  assert.equal(view.find({ text: 'No tasks yet' }), null)
+  assert.equal(view.find({ type: 'Progress', label: 'proj-7-dark-mode tasks' }), null)
   await view.unmount()
 })
 
@@ -1574,9 +1675,15 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
   assert.ok(view.find({ text: 'Действия: ревью плана' }))
   assert.ok(view.find({ text: 'Antigravity · занят' }))
 
-  // Hybrid tokens preserved while UI & metadata are localized
-  assert.ok(view.find({ type: 'Badge', text: 'proposal ✓' }))
-  assert.ok(view.find({ type: 'Badge', text: 'specs ✓' }))
+  // Documents get Russian names and say which file they open; OpenSpec tokens stay as written
+  assert.equal(view.find({ type: 'Badge', text: /proposal|specs/ }), null)
+  assert.equal(view.find({ type: 'IconButton', label: 'Описание' })?.props.tooltip, 'Описание — открыть proposal.md')
+  assert.equal(
+    view.find({ type: 'IconButton', label: 'Требования' })?.props.tooltip,
+    'Требования — открыть specs/dark-theme/spec.md'
+  )
+  assert.ok(view.find({ type: 'IconButton', label: 'Решения' }))
+  assert.ok(view.find({ type: 'IconButton', label: 'Задачи' }))
   assert.ok(view.find({ type: 'Badge', text: 'ADDED' }))
   assert.ok(view.find({ type: 'Badge', text: 'MODIFIED' }))
   assert.deepEqual(view.findAll({ type: 'Tab' }).map(tab => tab.label), ['Спеки', 'Задачи', 'Замечания (2)', 'Траты'])

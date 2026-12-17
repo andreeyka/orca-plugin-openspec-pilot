@@ -5,6 +5,14 @@ export interface ArtifactNode {
   id: string
   status: 'done' | 'skipped' | 'ready' | 'blocked'
   requires: string[]
+  // Where the schema writes the artifact, relative to the change: `design.md`, `specs/**/*.md`.
+  output?: string
+}
+
+export interface ArtifactView extends ArtifactNode {
+  output: string
+  // The artifact's files among those the worker listed, relative to the change.
+  files: string[]
 }
 
 export interface CliChangeStatus {
@@ -26,6 +34,9 @@ const SAFE_CHANGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/
 const ARTIFACT_STATUSES = new Set<ArtifactNode['status']>(['done', 'skipped', 'ready', 'blocked'])
 const VALIDATION_LEVELS = new Set<ValidationIssue['level']>(['ERROR', 'WARNING', 'INFO'])
 const STANDARD_ORDER = ['proposal', 'specs', 'design', 'tasks']
+// OpenSpec's own pattern for delta specs.
+export const SPECS_OUTPUT = 'specs/**/*.md'
+const MAX_OUTPUT_LENGTH = 200
 
 function isSafeChangeName(change: string): boolean {
   return SAFE_CHANGE_NAME.test(change)
@@ -43,7 +54,52 @@ function parseArtifactNode(raw: unknown): ArtifactNode | null {
     return null
   }
   const deps = Array.isArray(requires) ? requires.filter((item): item is string => typeof item === 'string') : []
-  return { id, status: status as ArtifactNode['status'], requires: deps }
+  const node: ArtifactNode = { id, status: status as ArtifactNode['status'], requires: deps }
+  const output = outputOf(raw.outputPath)
+  if (output) {
+    node.output = output
+  }
+  return node
+}
+
+// Only a pattern inside the change is shown or matched: no absolute path and no way up.
+function outputOf(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null
+  }
+  const cleaned = raw.trim().replace(/^\.\//, '')
+  if (!cleaned || cleaned.length > MAX_OUTPUT_LENGTH || /[\u0000-\u001f\u007f\\]/.test(cleaned)) {
+    return null
+  }
+  if (cleaned.startsWith('/') || cleaned.split('/').includes('..')) {
+    return null
+  }
+  return cleaned
+}
+
+function outputMatcher(pattern: string): (file: string) => boolean {
+  const source = pattern
+    .replace(/(\*\*\/)+/g, '**/')
+    .split(/(\*\*\/|\*\*|\*|\?)/)
+    .map((part) => {
+      if (part === '**/') return '(?:[^/]+/)*'
+      if (part === '**') return '.*'
+      if (part === '*') return '[^/]*'
+      if (part === '?') return '[^/]'
+      return part.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    })
+    .join('')
+  const matcher = new RegExp(`^${source}$`)
+  return (file) => matcher.test(file)
+}
+
+const conventionalOutput = (id: string): string => (id === 'specs' ? SPECS_OUTPUT : `${id}.md`)
+
+export function artifactViews(artifacts: ArtifactNode[], listedFiles: string[]): ArtifactView[] {
+  return artifacts.map((artifact) => {
+    const output = artifact.output ?? conventionalOutput(artifact.id)
+    return { ...artifact, output, files: listedFiles.filter(outputMatcher(output)) }
+  })
 }
 
 export async function readCliStatus(
@@ -131,6 +187,20 @@ function isArtifactPresent(entry: string, id: string, presentFiles: string[]): b
   return false
 }
 
+// The same reading of a configured entry as isArtifactPresent, as a pattern.
+function fallbackOutput(entry: string, id: string, presentFiles: string[]): string {
+  if (id === 'specs') {
+    return SPECS_OUTPUT
+  }
+  const cleaned = entry.trim().replace(/^\.\//, '').replace(/\/+$/, '')
+  if (cleaned.endsWith('.md')) {
+    return cleaned
+  }
+  const asFolder = !presentFiles.includes(`${cleaned}.md`) &&
+    presentFiles.some((file) => file.startsWith(`${cleaned}/`) && file.endsWith('.md'))
+  return asFolder ? `${cleaned}/**/*.md` : `${cleaned}.md`
+}
+
 function standardRequiresFor(id: string, idSet: Set<string>): string[] {
   if (id === 'specs' || id === 'design') {
     return idSet.has('proposal') ? ['proposal'] : []
@@ -193,9 +263,10 @@ export function fallbackChangeStatus(
 
   const artifacts: ArtifactNode[] = entries.map((entry) => {
     const requires = standardRequiresFor(entry.id, idSet)
+    const output = fallbackOutput(entry.raw, entry.id, normalizedFiles)
     const base = resolved.get(entry.id) ?? 'pending'
     if (base === 'done' || base === 'skipped') {
-      return { id: entry.id, status: base, requires }
+      return { id: entry.id, status: base, requires, output }
     }
     const depsSatisfied = requires.every((dep) => {
       const state = resolved.get(dep)
@@ -204,7 +275,8 @@ export function fallbackChangeStatus(
     return {
       id: entry.id,
       status: depsSatisfied ? 'ready' : 'blocked',
-      requires
+      requires,
+      output
     }
   })
 

@@ -5,6 +5,7 @@ import { SUPERPOWERS_BLOCK_REASON } from './changes'
 import { fakeFiles } from './fake-files'
 import { register } from './handlers'
 import { t } from './i18n/index'
+import type { WorkspaceLockRecord } from './protocol'
 
 const PATH = '/work/app'
 const HOME = '/home/dev'
@@ -112,7 +113,7 @@ interface SetupOptions {
   branch?: string
   displayName?: string
   tree?: Record<string, string>
-  storage?: Record<string, { lockedAt: number; boundChange: string | null; completedChange: string | null }>
+  storage?: Record<string, WorkspaceLockRecord>
   settings?: Record<string, boolean>
   commandResponder?: (command: string, args: string[]) => string | null
   extraWorkspaces?: {
@@ -245,7 +246,7 @@ function setUp(options: SetupOptions = {}) {
   return { host, runs, main, watchers }
 }
 
-test('resolves the focused workspace task, persists lock, parses specs/design/packages, and looks up branch PRs asynchronously', async () => {
+test('resolves the focused workspace task by name without locking, parses specs/design/packages, and looks up branch PRs asynchronously', async () => {
   const { host, runs, main, watchers } = setUp({
     extraWorkspaces: [
       {
@@ -263,7 +264,8 @@ test('resolves the focused workspace task, persists lock, parses specs/design/pa
   const worker = await mountWorker(main, { host })
   const first = await worker.request('workspace.get', undefined)
   assert.equal(first.openspecByDefault, true)
-  assert.equal(first.sessionLocked, true)
+  assert.equal(first.sessionLocked, false)
+  assert.equal(first.matchedBy, 'name')
   assert.equal(first.workspaceSealed, false)
   assert.equal(first.task?.change, 'proj-7-dark-mode')
   assert.equal(first.task?.step, 'apply')
@@ -278,10 +280,7 @@ test('resolves the focused workspace task, persists lock, parses specs/design/pa
   ])
   assert.equal(runs.some((cmd) => cmd[0] === 'gh'), false)
   assert.deepEqual(watchers.map((w) => w.path), [`${PATH}/openspec/changes`])
-  assert.equal(
-    (host.data().storage['workspace-lock:w1'] as { boundChange: string }).boundChange,
-    'proj-7-dark-mode'
-  )
+  assert.equal(host.data().storage['workspace-lock:w1'], undefined)
 
   const withPrs = await worker.request('workspace.pullRequests', undefined)
   assert.equal(withPrs.pullRequestsPending, false)
@@ -348,6 +347,7 @@ test('a live panel follows a single change from locked Start to the last task wi
   const tasksFile = `${CHANGE}/tasks.md`
   const { main, host, runs } = setUp({
     tree,
+    storage: { 'workspace-lock:w1': { lockedAt: 5, boundChange: 'proj-7-dark-mode', completedChange: null } },
     commandResponder(cmd, args) {
       if (cmd === 'openspec' && args[0] === 'validate' && !valid) {
         const message = tree[tasksFile] ? 'Scenario lacks THEN step' : 'Change must have at least one delta. No deltas found.'
@@ -433,6 +433,7 @@ test('a bound Start can continue only the selected plan, including after an exte
   let done = false
   const { main, host } = setUp({
     tree: { ...BASE_SKILLS, [`${CHANGE}/.openspec.yaml`]: 'schema: spec-driven' },
+    storage: { 'workspace-lock:w1': { lockedAt: 5, boundChange: 'proj-7-dark-mode', completedChange: null } },
     commandResponder: (cmd, args) => {
       if (cmd === 'openspec' && args[0] === 'status') {
         return JSON.stringify({ isPlanningComplete: false, artifacts: [
@@ -458,7 +459,7 @@ test('a bound Start can continue only the selected plan, including after an exte
   await worker.deactivate()
 })
 
-test('Step 0 empty workspace starts unlocked, respects openspecByDefault, and locks irreversibly on first procedure', async () => {
+test('Step 0 empty workspace starts unlocked, respects openspecByDefault, and locks on first procedure', async () => {
   const emptyTree = {
     ...BASE_SKILLS,
     [`${PATH}/openspec/board.json`]: BOARD_JSON,
@@ -816,10 +817,8 @@ test('full-branch <baseRef>..HEAD archive seals workspace across follow-up commi
   assert.equal(snap.task?.step, 'verify-finish')
   assert.deepEqual(snap.task?.procedures, [])
   assert.equal(snap.task?.pullRequests?.[0]?.number, 55)
-  assert.equal(
-    (host.data().storage['workspace-lock:w1'] as { completedChange: string }).completedChange,
-    'proj-7-dark-mode'
-  )
+  // The seal is read from the branch history. Nothing was bound here, so nothing is saved.
+  assert.equal(host.data().storage['workspace-lock:w1'], undefined)
 
   const refusedStart = await worker.request('message.send', {
     workspaceId: 'w1',
@@ -1221,6 +1220,165 @@ test('a storage error after acceptance keeps the lock in memory without repeated
   assert.equal(retried.sessionLocked, true)
   assert.equal(host.callsOf('terminal.sendText').length, 1)
   assert.equal(runs.some((row) => row[2] === 'send'), false)
+  await worker.deactivate()
+})
+
+const lockOf = (host: { data(): { storage: Record<string, unknown> } }): WorkspaceLockRecord | undefined =>
+  host.data().storage['workspace-lock:w1'] as WorkspaceLockRecord | undefined
+
+test('a matched change is bound only on request, and only a change the worker offered', async () => {
+  const { host, main } = setUp()
+  const worker = await mountWorker(main, { host })
+  assert.equal((await worker.request('workspace.get', undefined)).matchedBy, 'name')
+
+  const foreign = await worker.request('workspace.bind', { workspaceId: 'w1', change: 'proj-8-other' })
+  assert.equal(foreign.bound, false)
+  assert.match(foreign.message, /not available/)
+  const otherWorkspace = await worker.request('workspace.bind', { workspaceId: 'w2', change: 'proj-7-dark-mode' })
+  assert.equal(otherWorkspace.bound, false)
+  assert.equal(lockOf(host), undefined)
+
+  const bound = await worker.request('workspace.bind', { workspaceId: 'w1', change: 'proj-7-dark-mode' })
+  assert.deepEqual(bound, { bound: true, message: 'Bound to proj-7-dark-mode.' })
+  assert.equal(lockOf(host)?.boundChange, 'proj-7-dark-mode')
+  const after = await worker.request('workspace.get', undefined)
+  assert.equal(after.sessionLocked, true)
+  assert.equal(after.matchedBy, null)
+  assert.equal(after.task?.change, 'proj-7-dark-mode')
+
+  const second = await worker.request('workspace.bind', { workspaceId: 'w1', change: 'proj-8-other' })
+  assert.equal(second.bound, false)
+  assert.match(second.message, /bound to proj-7-dark-mode/)
+  assert.equal(lockOf(host)?.boundChange, 'proj-7-dark-mode')
+  await worker.deactivate()
+})
+
+test('a guided send binds the matched change it acted on', async () => {
+  const { host, main } = setUp()
+  const worker = await mountWorker(main, { host })
+  const before = await worker.request('workspace.get', { agent: 'claude' })
+  const apply = before.task?.procedures.find((action) => action.id === 'apply')
+  assert.equal(apply?.disabledReason, null)
+  const sent = await worker.request('message.send', {
+    workspaceId: 'w1',
+    intent: { kind: 'procedure', change: 'proj-7-dark-mode', procedure: 'apply' },
+    target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
+    command: apply?.previewCommand ?? '',
+    note: ''
+  })
+  assert.equal(sent.kind, 'confirmed')
+  assert.equal(sent.lock, 'saved')
+  assert.equal(lockOf(host)?.boundChange, 'proj-7-dark-mode')
+  assert.equal((await worker.request('workspace.get', { agent: 'claude' })).matchedBy, null)
+  await worker.deactivate()
+})
+
+test('reading records that the bound change was archived, and nothing else', async () => {
+  const { host, main } = setUp({
+    tree: {
+      ...FRESH_TREE,
+      [`${PATH}/openspec/changes/archive/2026-12-17-proj-7-dark-mode/proposal.md`]: PROPOSAL_MD
+    },
+    storage: { 'workspace-lock:w1': { lockedAt: 5, boundChange: 'proj-7-dark-mode', completedChange: null } }
+  })
+  const worker = await mountWorker(main, { host })
+  const snap = await worker.request('workspace.get', undefined)
+  assert.equal(snap.workspaceSealed, true)
+  assert.equal(snap.task?.archived, true)
+  assert.deepEqual(lockOf(host), { lockedAt: 5, boundChange: 'proj-7-dark-mode', completedChange: 'proj-7-dark-mode' })
+  await worker.deactivate()
+})
+
+test('a reset detaches a sealed workspace, stops inference, and leaves binding to the user', async () => {
+  const { host, main } = setUp({
+    storage: {
+      'workspace-lock:w1': { lockedAt: 5, boundChange: 'proj-7-dark-mode', completedChange: 'proj-7-dark-mode' }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  assert.equal((await worker.request('workspace.get', undefined)).workspaceSealed, true)
+  const refused = await worker.request('workspace.bind', { workspaceId: 'w1', change: 'proj-8-other' })
+  assert.equal(refused.bound, false)
+  assert.match(refused.message, /already completed/)
+
+  assert.equal((await worker.request('workspace.reset', { workspaceId: 'w2' })).reset, false)
+  assert.equal(lockOf(host)?.completedChange, 'proj-7-dark-mode')
+
+  const reset = await worker.request('workspace.reset', { workspaceId: 'w1' })
+  assert.deepEqual(reset, { reset: true, message: 'Binding reset. Pick a change or start a new one.' })
+  const stored = lockOf(host)
+  assert.equal(typeof stored?.resetAt, 'number')
+  assert.deepEqual(stored, { lockedAt: null, boundChange: null, completedChange: null, resetAt: stored?.resetAt })
+
+  // The name still matches the workspace, but a reset workspace is not guessed again.
+  const start = await worker.request('workspace.get', undefined)
+  assert.equal(start.sessionLocked, false)
+  assert.equal(start.workspaceSealed, false)
+  assert.equal(start.task, null)
+  assert.equal(start.matchedBy, null)
+  assert.deepEqual(start.availableChanges, ['proj-7-dark-mode', 'proj-8-other'])
+
+  const bound = await worker.request('workspace.bind', { workspaceId: 'w1', change: 'proj-8-other' })
+  assert.equal(bound.bound, true, bound.message)
+  const rebound = await worker.request('workspace.get', undefined)
+  assert.equal(rebound.task?.change, 'proj-8-other')
+  assert.equal(rebound.sessionLocked, true)
+  assert.equal(lockOf(host)?.resetAt, stored?.resetAt)
+
+  const russian = await worker.request('workspace.reset', { workspaceId: 'w1', locale: 'ru' })
+  assert.equal(russian.message, 'Привязка сброшена. Выберите изменение или начните новое.')
+  await worker.deactivate()
+})
+
+test('after a reset a new change may reuse the name of an archived one without sealing again', async () => {
+  const tree = {
+    ...FRESH_TREE,
+    [`${PATH}/openspec/changes/archive/2026-12-01-proj-7-dark-mode/proposal.md`]: PROPOSAL_MD
+  }
+  const sealed = setUp({ tree, agent: 'pi' })
+  const sealedWorker = await mountWorker(sealed.main, { host: sealed.host })
+  assert.equal((await sealedWorker.request('workspace.get', { agent: 'pi' })).workspaceSealed, true)
+  await sealedWorker.deactivate()
+
+  const { host, main } = setUp({
+    tree,
+    agent: 'pi',
+    storage: { 'workspace-lock:w1': { lockedAt: null, boundChange: null, completedChange: null, resetAt: 9 } }
+  })
+  const worker = await mountWorker(main, { host })
+  assert.equal((await worker.request('workspace.get', { agent: 'pi' })).workspaceSealed, false)
+  const sent = await worker.request('message.send', {
+    ...NEW_PROMPT, target: { kind: 'terminal', agent: 'pi', terminalId: 't1' }, note: ''
+  })
+  assert.equal(sent.kind, 'confirmed')
+  const stored = lockOf(host)
+  assert.deepEqual(stored, {
+    lockedAt: stored?.lockedAt,
+    boundChange: 'proj-7-dark-mode',
+    completedChange: null,
+    resetAt: 9,
+    ignoredArchives: ['2026-12-01-proj-7-dark-mode']
+  })
+  const waiting = await worker.request('workspace.get', { agent: 'pi' })
+  assert.equal(waiting.sessionLocked, true)
+  assert.equal(waiting.workspaceSealed, false)
+  assert.equal(waiting.task, null)
+  await worker.deactivate()
+})
+
+test('a binding cannot be reset or changed while a message is being sent', async () => {
+  const { host, main } = newChatSetup(LAUNCHED, accepted('created'))
+  const worker = await mountWorker(main, { host })
+  const [sent, reset, bound] = await Promise.all([
+    worker.request('message.send', NEW_PROMPT),
+    worker.request('workspace.reset', { workspaceId: 'w1' }),
+    worker.request('workspace.bind', { workspaceId: 'w1', change: 'proj-7-dark-mode' })
+  ])
+  assert.equal(sent.kind, 'confirmed')
+  assert.equal(reset.reset, false)
+  assert.match(reset.message, /already being sent/)
+  assert.equal(bound.bound, false)
+  assert.equal(lockOf(host)?.boundChange, 'proj-7-dark-mode')
   await worker.deactivate()
 })
 

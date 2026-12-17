@@ -48,7 +48,13 @@ import type {
 import { branchPullRequestFinder, mentionsKey, type Runner } from './pull-requests'
 import { collectCheckpoints, parseChangeArtifacts } from './spec-parser'
 import { changeSpend, changeSpendDetail, parseRuns, spendHistory, type RunRow } from './spend'
-import { belongsToChange, isDefaultBaseBranch, resolveWorkspaceTask } from './workspace-task'
+import {
+  archivesOfChange,
+  belongsToChange,
+  isDefaultBaseBranch,
+  resolveWorkspaceTask,
+  type ResolvedTask
+} from './workspace-task'
 
 export interface Io extends Files {
   run: Runner
@@ -85,6 +91,18 @@ interface CachedTarget {
   directory: string | null
   archived: boolean
   ticket: Ticket | null
+}
+
+interface GitChanges {
+  dirtyPaths: string[]
+  committedPaths: string[]
+}
+
+interface TaskState {
+  lock: WorkspaceLockRecord | null
+  archivedDirs: string[]
+  git: GitChanges
+  resolved: ResolvedTask
 }
 
 const OPENSPEC = 'openspec'
@@ -185,18 +203,61 @@ function pickBaseRef(output: string | null, currentBranch: string | null): strin
   return null
 }
 
+const nameOrNull = (value: unknown): string | null => (typeof value === 'string' && value.length > 0 ? value : null)
+
 function parseLockRecord(raw: unknown): WorkspaceLockRecord | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return null
   }
   const obj = raw as Record<string, unknown>
-  if (typeof obj.lockedAt !== 'number') {
+  const lockedAt = typeof obj.lockedAt === 'number' ? obj.lockedAt : null
+  const resetAt = typeof obj.resetAt === 'number' ? obj.resetAt : null
+  if (lockedAt === null && resetAt === null) {
     return null
   }
   return {
-    lockedAt: obj.lockedAt,
-    boundChange: typeof obj.boundChange === 'string' && obj.boundChange.length > 0 ? obj.boundChange : null,
-    completedChange: typeof obj.completedChange === 'string' && obj.completedChange.length > 0 ? obj.completedChange : null
+    lockedAt,
+    boundChange: nameOrNull(obj.boundChange),
+    completedChange: nameOrNull(obj.completedChange),
+    resetAt,
+    ignoredArchives: Array.isArray(obj.ignoredArchives)
+      ? obj.ignoredArchives.filter((dir): dir is string => typeof dir === 'string')
+      : []
+  }
+}
+
+// Records written before resets existed carry three fields. Keep writing exactly
+// those until a reset or an ignored archive adds something to say.
+function storedLock(lock: WorkspaceLockRecord): WorkspaceLockRecord {
+  return {
+    lockedAt: lock.lockedAt,
+    boundChange: lock.boundChange,
+    completedChange: lock.completedChange,
+    ...(lock.resetAt ? { resetAt: lock.resetAt } : {}),
+    ...(lock.ignoredArchives?.length ? { ignoredArchives: [...lock.ignoredArchives] } : {})
+  }
+}
+
+const sameLock = (first: WorkspaceLockRecord, second: WorkspaceLockRecord): boolean =>
+  JSON.stringify(storedLock(first)) === JSON.stringify(storedLock(second))
+
+// The lock after a guided send or an explicit bind. The change acted upon wins
+// over a name that was only expected, and archives that already carry its name
+// stop counting as its completion.
+function bindLock(
+  lock: WorkspaceLockRecord | null,
+  change: string | null,
+  state: Pick<TaskState, 'archivedDirs' | 'git'> | null
+): WorkspaceLockRecord {
+  const rebound = change !== null && change !== lock?.boundChange
+  return {
+    lockedAt: lock?.lockedAt ?? Date.now(),
+    boundChange: change ?? lock?.boundChange ?? null,
+    completedChange: lock?.completedChange ?? null,
+    resetAt: lock?.resetAt ?? null,
+    ignoredArchives: rebound
+      ? state ? archivesOfChange(change, state.archivedDirs, state.git) : []
+      : lock?.ignoredArchives ?? []
   }
 }
 
@@ -277,16 +338,11 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     previous: WorkspaceLockRecord | null,
     next: WorkspaceLockRecord
   ): Promise<boolean> {
-    if (
-      previous &&
-      previous.lockedAt === next.lockedAt &&
-      previous.boundChange === next.boundChange &&
-      previous.completedChange === next.completedChange
-    ) {
+    if (previous && sameLock(previous, next)) {
       return !unsavedLocks.has(workspaceId)
     }
     try {
-      await orca.storage.set(`${LOCK_PREFIX}${workspaceId}`, { ...next })
+      await orca.storage.set(`${LOCK_PREFIX}${workspaceId}`, storedLock(next))
       unsavedLocks.delete(workspaceId)
       return true
     } catch {
@@ -324,7 +380,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     return { workspace, others, root, config, problems, openspecByDefault }
   }
 
-  async function readGitChangesState(workspace: WorkspaceRow): Promise<{ dirtyPaths: string[]; committedPaths: string[] }> {
+  async function readGitChangesState(workspace: WorkspaceRow): Promise<GitChanges> {
     const porcelain = await io.run(
       'git',
       ['status', '--porcelain', '--untracked-files=all', '--', 'openspec/changes', 'openspec/specs'],
@@ -414,68 +470,76 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     }
   }
 
-  async function snapshot(
+  // What the workspace is bound to, read from disk, Git and the stored lock.
+  async function readTaskState(located: Located, locale: Locale): Promise<TaskState> {
+    const [rootEntries, activeList, archivedDirs, git, lock] = await Promise.all([
+      io.list(located.root),
+      listChanges(io, located.root),
+      listArchivedChanges(io, located.root),
+      readGitChangesState(located.workspace),
+      readWorkspaceLock(located.workspace.id)
+    ])
+    const hasOpenspecRoot = rootEntries !== null || activeList !== null
+    if (hasOpenspecRoot) {
+      watchPath(activeList !== null ? `${located.root}/changes` : located.root)
+    }
+    const siblings = located.others
+      .filter((other) => !located.workspace.projectId || other.projectId === located.workspace.projectId)
+      .map((other) => ({ name: other.name, branch: other.branch }))
+    const resolved = resolveWorkspaceTask({
+      workspaceName: located.workspace.name,
+      branch: located.workspace.branch,
+      lock,
+      siblings,
+      hasOpenspecRoot,
+      activeChanges: activeList ?? [],
+      archivedDirs,
+      git,
+      config: located.config,
+      locale
+    })
+    return { lock, archivedDirs, git, resolved }
+  }
+
+  async function inspect(
     query: WorkspaceQueryInput | undefined,
     searchPullRequests: { fresh: boolean } | null,
     location?: Located
-  ): Promise<WorkspaceSnapshot> {
+  ): Promise<{ snapshot: WorkspaceSnapshot; state: TaskState | null }> {
     const locale = resolveLocale(query?.locale)
     const located = location ?? await locate(locale)
     if (typeof located === 'string') {
       current = null
       return {
-        workspaceId: null,
-        workspaceName: null,
-        branch: null,
-        openspecByDefault: true,
-        sessionLocked: false,
-        lockPending: false,
-        workspaceSealed: false,
-        sealedNotice: null,
-        preflight: null,
-        availableChanges: [],
-        emptyStart: null,
-        task: null,
-        problems: [located],
-        spendEnabled: false,
-        pullRequestsPending: false,
-        checkedAt: Date.now()
+        state: null,
+        snapshot: {
+          workspaceId: null,
+          workspaceName: null,
+          branch: null,
+          openspecByDefault: true,
+          sessionLocked: false,
+          lockPending: false,
+          matchedBy: null,
+          workspaceSealed: false,
+          sealedNotice: null,
+          preflight: null,
+          availableChanges: [],
+          emptyStart: null,
+          task: null,
+          problems: [located],
+          spendEnabled: false,
+          pullRequestsPending: false,
+          checkedAt: Date.now()
+        }
       }
     }
 
     const agent = await activeAgentKind(located.workspace.id, query?.agent)
-    const [rootEntries, activeList, archivedDirs, preflight, gitState, existingLock] = await Promise.all([
-      io.list(located.root),
-      listChanges(io, located.root),
-      listArchivedChanges(io, located.root),
-      checkPreflight({ io, workspacePath: located.workspace.path, homeDir, agent, locale }),
-      readGitChangesState(located.workspace),
-      readWorkspaceLock(located.workspace.id)
+    const [state, preflight] = await Promise.all([
+      readTaskState(located, locale),
+      checkPreflight({ io, workspacePath: located.workspace.path, homeDir, agent, locale })
     ])
-
-    const hasOpenspecRoot = rootEntries !== null || activeList !== null
-    const activeChanges = activeList ?? []
-    if (hasOpenspecRoot) {
-      watchPath(activeList !== null ? `${located.root}/changes` : located.root)
-    }
-
-    const siblings = located.others
-      .filter((other) => !located.workspace.projectId || other.projectId === located.workspace.projectId)
-      .map((other) => ({ name: other.name, branch: other.branch }))
-
-    const resolved = resolveWorkspaceTask({
-      workspaceName: located.workspace.name,
-      branch: located.workspace.branch,
-      selectedChange: query?.selectedChange ?? null,
-      lock: existingLock,
-      siblings,
-      hasOpenspecRoot,
-      activeChanges,
-      archivedDirs,
-      git: gitState,
-      config: located.config,
-      locale
-    })
+    const { resolved, git: gitState } = state
 
     const targets = new Map<string, CachedTarget>()
 
@@ -498,22 +562,26 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       }
       current = { located, targets }
       return {
-        workspaceId: located.workspace.id,
-        workspaceName: located.workspace.name,
-        branch: located.workspace.branch,
-        openspecByDefault: located.openspecByDefault,
-        sessionLocked: resolved.sessionLocked,
-        lockPending: unsavedLocks.has(located.workspace.id),
-        workspaceSealed: false,
-        sealedNotice: null,
-        preflight,
-        availableChanges: resolved.inheritedChanges,
-        emptyStart,
-        task: null,
-        problems: located.problems,
-        spendEnabled: located.config.runs !== null,
-        pullRequestsPending: false,
-        checkedAt: Date.now()
+        state,
+        snapshot: {
+          workspaceId: located.workspace.id,
+          workspaceName: located.workspace.name,
+          branch: located.workspace.branch,
+          openspecByDefault: located.openspecByDefault,
+          sessionLocked: resolved.sessionLocked,
+          lockPending: unsavedLocks.has(located.workspace.id),
+          matchedBy: null,
+          workspaceSealed: false,
+          sealedNotice: null,
+          preflight,
+          availableChanges: resolved.inheritedChanges,
+          emptyStart,
+          task: null,
+          problems: located.problems,
+          spendEnabled: located.config.runs !== null,
+          pullRequestsPending: false,
+          checkedAt: Date.now()
+        }
       }
     }
 
@@ -527,11 +595,12 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     const ticket = ticketOf(resolved.change, located.config)
     targets.set(resolved.change, { change: resolved.change, directory: onDiskDirectory, archived, ticket })
 
-    const saved = await saveWorkspaceLock(located.workspace.id, existingLock, {
-      lockedAt: existingLock?.lockedAt ?? Date.now(),
-      boundChange: existingLock?.boundChange ?? resolved.change,
-      completedChange: archived ? resolved.change : (existingLock?.completedChange ?? null)
-    })
+    // Reading never binds a workspace. The one thing it records is that the
+    // change the workspace was bound to has been archived.
+    const { lock } = state
+    if (archived && lock && lock.boundChange === resolved.change && lock.completedChange !== resolved.change) {
+      await saveWorkspaceLock(located.workspace.id, lock, { ...lock, completedChange: resolved.change })
+    }
 
     const fullDir = onDiskDirectory ? `${located.root}/${onDiskDirectory}` : null
     const [listedFiles, metaText, proposalText, designText, tasksText, runsText] = fullDir
@@ -671,23 +740,34 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
 
     current = { located, targets }
     return {
-      workspaceId: located.workspace.id,
-      workspaceName: located.workspace.name,
-      branch: located.workspace.branch,
-      openspecByDefault: located.openspecByDefault,
-      sessionLocked: true,
-      lockPending: !saved,
-      workspaceSealed: resolved.workspaceSealed,
-      sealedNotice: resolved.sealedNotice,
-      preflight,
-      availableChanges: resolved.available,
-      emptyStart: null,
-      task,
-      problems: located.problems,
-      spendEnabled: located.config.runs !== null,
-      pullRequestsPending,
-      checkedAt: Date.now()
+      state,
+      snapshot: {
+        workspaceId: located.workspace.id,
+        workspaceName: located.workspace.name,
+        branch: located.workspace.branch,
+        openspecByDefault: located.openspecByDefault,
+        sessionLocked: resolved.sessionLocked,
+        lockPending: unsavedLocks.has(located.workspace.id),
+        matchedBy: resolved.kind === 'active' ? resolved.matchedBy : null,
+        workspaceSealed: resolved.workspaceSealed,
+        sealedNotice: resolved.sealedNotice,
+        preflight,
+        availableChanges: resolved.available,
+        emptyStart: null,
+        task,
+        problems: located.problems,
+        spendEnabled: located.config.runs !== null,
+        pullRequestsPending,
+        checkedAt: Date.now()
+      }
     }
+  }
+
+  async function snapshot(
+    query: WorkspaceQueryInput | undefined,
+    searchPullRequests: { fresh: boolean } | null
+  ): Promise<WorkspaceSnapshot> {
+    return (await inspect(query, searchPullRequests)).snapshot
   }
 
   async function historyRows(located: Located, file: string, folders: string[]): Promise<RunRow[]> {
@@ -707,17 +787,13 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     return texts.flatMap((text) => (text === null ? [] : parseRuns(text)))
   }
 
-  async function ensureCurrent(workspaceId: string, preferredChange?: string): Promise<typeof current> {
-    if (!current || current.located.workspace.id !== workspaceId) {
-      await snapshot({ selectedChange: preferredChange ?? null }, null)
+  // Looking a change up never binds it: a file opens only for the change the
+  // workspace already shows.
+  async function ensureCurrent(workspaceId: string, change?: string): Promise<typeof current> {
+    if (!current || current.located.workspace.id !== workspaceId || (change && !current.targets.has(change))) {
+      await snapshot(undefined, null)
     }
-    if (current && current.located.workspace.id === workspaceId) {
-      if (preferredChange && !current.targets.has(preferredChange)) {
-        await snapshot({ selectedChange: preferredChange }, null)
-      }
-      return current?.located.workspace.id === workspaceId ? current : null
-    }
-    return null
+    return current?.located.workspace.id === workspaceId ? current : null
   }
 
   async function targetOf(ref: ChangeRef): Promise<{ located: Located; target: CachedTarget } | null> {
@@ -805,9 +881,11 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     }
 
     let boundChange: string | null = null
+    let seen: TaskState | null = null
     let command = ''
     if (intent.kind !== 'free') {
-      const fresh = await snapshot({ agent: target.agent, fresh: true, locale }, null, located)
+      const { snapshot: fresh, state } = await inspect({ agent: target.agent, fresh: true, locale }, null, located)
+      seen = state
       if (fresh.workspaceId !== workspaceId) return { kind: 'refused', reason: tr('worker.focusedWorkspaceChanged') }
       const built = instructionFor(fresh, intent, target.agent, locale)
       if ('refused' in built) return { kind: 'refused', reason: built.refused }
@@ -845,15 +923,12 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     try {
       lock = await readWorkspaceLock(workspaceId)
     } catch {
-      unsavedLocks.set(workspaceId, { lockedAt: Date.now(), boundChange, completedChange: null })
+      unsavedLocks.set(workspaceId, bindLock(null, boundChange, seen))
       return { ...result, lock: 'pending' }
     }
-    const saved = await saveWorkspaceLock(workspaceId, lock, {
-      lockedAt: lock?.lockedAt ?? Date.now(),
-      boundChange: lock?.boundChange ?? boundChange,
-      completedChange: lock?.completedChange ?? null
-    })
-    if (!lock) orca.panels.post('board.changed', { at: Date.now() })
+    const next = bindLock(lock, boundChange, seen)
+    const saved = await saveWorkspaceLock(workspaceId, lock, next)
+    if (!lock || !sameLock(lock, next)) orca.panels.post('board.changed', { at: Date.now() })
     return { ...result, lock: saved ? 'saved' : 'pending' }
   }
 
@@ -865,6 +940,54 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     } finally {
       sending.delete(input.workspaceId)
     }
+  })
+
+  // Binding and resetting are the only ways, besides a guided send, to change
+  // what a workspace is bound to. Neither touches a file.
+  async function focusedFor(workspaceId: string, locale: Locale): Promise<Located | string> {
+    const tr = createTranslator(locale)
+    if (sending.has(workspaceId)) return tr('worker.alreadySending')
+    const located = await locate(locale)
+    return typeof located === 'string' || located.workspace.id !== workspaceId
+      ? tr('worker.focusedWorkspaceChangedRefresh') : located
+  }
+
+  orca.panels.handle('workspace.bind', async ({ workspaceId, change, locale: requestedLocale }) => {
+    const locale = resolveLocale(requestedLocale)
+    const tr = createTranslator(locale)
+    const located = await focusedFor(workspaceId, locale)
+    if (typeof located === 'string') return { bound: false, message: located }
+    const state = await readTaskState(located, locale)
+    const { resolved } = state
+    if (resolved.kind === 'archived') return { bound: false, message: tr('message.workspaceSealed') }
+    const bound = resolved.kind === 'active' && resolved.matchedBy === null
+    if (bound && resolved.change !== change) {
+      return { bound: false, message: tr('worker.alreadyBound', { change: resolved.change }) }
+    }
+    // Only a change the worker offered itself can be bound.
+    const offered = resolved.kind === 'active' ? resolved.available : resolved.inheritedChanges
+    if (!offered.includes(change)) return { bound: false, message: tr('worker.changeNotOffered') }
+    if (!bound) await saveWorkspaceLock(workspaceId, state.lock, bindLock(state.lock, change, state))
+    return { bound: true, message: tr('worker.boundChange', { change }) }
+  })
+
+  orca.panels.handle('workspace.reset', async ({ workspaceId, locale: requestedLocale }) => {
+    const locale = resolveLocale(requestedLocale)
+    const located = await focusedFor(workspaceId, locale)
+    if (typeof located === 'string') return { reset: false, message: located }
+    let lock: WorkspaceLockRecord | null = null
+    try {
+      lock = await readWorkspaceLock(workspaceId)
+    } catch {
+      lock = null
+    }
+    await saveWorkspaceLock(workspaceId, lock, {
+      lockedAt: null,
+      boundChange: null,
+      completedChange: null,
+      resetAt: Date.now()
+    })
+    return { reset: true, message: t(locale, 'worker.bindingReset') }
   })
 
   orca.panels.handle('chat.target', async ({ workspaceId, change, file, item, target, locale: requestedLocale }) => {

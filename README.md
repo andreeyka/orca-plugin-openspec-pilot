@@ -8,16 +8,24 @@ archive, and pull or merge request tracking.
 
 ## Design Principles
 
-- **One Orca workspace, one task (one-way lock)**: binds the focused workspace to at most
-  one OpenSpec change across its entire lifetime using plugin-private workspace storage
-  and full `<base>..HEAD` feature-branch Git history. Once a change is archived or its
-  specifications are delivered on the branch, the workspace seals in `5. Verify & MR`
-  (even across follow-up commits or archive-folder cleanup) and refuses starting a second
-  OpenSpec task in the same workspace.
+- **One Orca workspace, one task**: the focused workspace works on at most one OpenSpec
+  change at a time, remembered in plugin-private workspace storage. Once the bound change
+  is archived, or the feature branch (`<base>..HEAD`) archived a change or delivered its
+  specifications, the workspace seals in `5. Verify & MR` (even across follow-up commits
+  or archive-folder cleanup) and refuses starting a second OpenSpec task.
+- **You bind the change.** A change named like the branch or workspace, or the only one
+  the branch touched, is shown as **Not bound yet** with **Bind** and **Not this change**.
+  It stays with the workspace once you bind it or send a guided action for it. Opening
+  the panel never binds anything. A change the branch has not touched is only offered
+  on `1. Start`.
+- **Reset is the way out.** The ✕ next to the **OpenSpec** lock detaches the workspace
+  from its change, or from a completion it was sealed with, after a confirmation. No
+  file changes. A reset workspace is no longer guessed from names or branch history:
+  you bind a change yourself, and only an archive made after that completes it.
 - **OpenSpec starts enabled** in new workspaces unless you turn off
   `openspecByDefault`. Switch to **Free chat** to discuss an idea, then turn OpenSpec
-  back on in the same conversation. The switch disappears when Orca accepts the first
-  guided message sent from the panel, or when a change binds to the workspace.
+  back on in the same conversation. The switch gives way to the **OpenSpec** lock when
+  Orca accepts the first guided message sent from the panel, or when you bind a change.
   Drafting, cancelling and sending a Free chat message leave the switch available.
 - **Review before sending.** Stage actions, **Reconcile** and individual task buttons
   open a composer. Type or dictate optional instructions and expand **What the agent
@@ -39,8 +47,8 @@ icon. **Selected action** above the note names the action being prepared.
 Compact stage labels keep the words intact in a narrow panel.
 
 After locking, the header shows a lock next to **OpenSpec**. Use the branch
-control to expand the workspace name, branch and lock explanation. Refresh
-remains available separately. A locked workspace can still be on **Start**.
+control to expand the workspace name, branch and lock explanation. The ✕ beside
+the lock resets the binding after a confirmation. Refresh remains available separately. A locked workspace can still be on **Start**.
 
 1. With no agent open, choose an installed agent and press **Start chat** after
    composing. Orca must return a native chat handle before the panel sends any text.
@@ -158,13 +166,14 @@ short label **Runs** (**Траты** in Russian).
 
 | Stage | When | Primary Procedures |
 |---|---|---|
-| `1. Start` | Fresh workspace or bound change with no `done` planning artifact | `Initialize OpenSpec`, or `Explore decisions`, `Start step by step`, `Draft full plan` on a fresh start. Once bound, continue that change with `Next artifact` or planning actions |
+| `1. Start` | Fresh workspace, or a bound or matched change with no `done` planning artifact. Unclaimed changes are offered to bind | `Initialize OpenSpec`, or `Explore decisions`, `Start step by step`, `Draft full plan` on a fresh start. Once bound, continue that change with `Next artifact` or planning actions |
 | `2. Build plan` | First document done, plan still incomplete. No commit needed | `Next artifact`, `Draft remaining plan`, `Clarify decisions` |
 | `3. Review plan` | Planning artifacts complete with `0` tasks ticked | `Start implementation` (held on validation `ERROR`), `Dispatch parallel workers`, `Check plan coherence` |
 | `4. Implement` | Tasks in progress, including with an open or draft PR/MR | `Continue implementation`, `Dispatch parallel workers`, `Reconcile plan` |
 | `5. Verify & MR` | Complete plan with all tasks ticked in a nonempty list or a matching merged PR/MR. Archived or delivered changes stay complete | `Verify against specs` and `Finish & archive`. Archiving seals the workspace and prevents starting a second task |
 
 Binding and an accepted guided send lock the workspace independently of progress.
+A matched change shows its stage before it is bound. A reset returns to `1. Start`.
 A ready or skipped artifact does not finish Start. A PR/MR link appears on discovery
 without moving the stage. A configured ticket search with unknown status can still
 hold verification pending a result. With tracking off or automatic discovery

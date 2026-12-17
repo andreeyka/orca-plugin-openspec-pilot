@@ -202,6 +202,7 @@ const STEP0_SNAPSHOT: WorkspaceSnapshot = {
   openspecByDefault: true,
   sessionLocked: false,
   lockPending: false,
+  matchedBy: null,
   workspaceSealed: false,
   sealedNotice: null,
   preflight: CLEAN_PREFLIGHT,
@@ -226,6 +227,7 @@ const REVIEW_PLAN_SNAPSHOT: WorkspaceSnapshot = {
   openspecByDefault: true,
   sessionLocked: true,
   lockPending: false,
+  matchedBy: null,
   workspaceSealed: false,
   sealedNotice: null,
   preflight: CLEAN_PREFLIGHT,
@@ -341,6 +343,7 @@ export default defineCheck({
     spendEnabled: true
   }),
   buildingPlan: scenarioWith(BUILD_PLAN_SNAPSHOT),
+  matchedNotBound: scenarioWith({ ...BUILD_PLAN_SNAPSHOT, sessionLocked: false, matchedBy: 'name' }),
   reviewPlanWithSpecs: scenarioWith(REVIEW_PLAN_SNAPSHOT),
   reviewWithoutFindings: scenarioWith({
     ...REVIEW_PLAN_SNAPSHOT,

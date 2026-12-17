@@ -183,7 +183,8 @@ const expandedWorkspace = atom<string | null>(null)
 let revision = 0
 let lastLocale: Locale | null = null
 const openspecToggle = atom('openspecEnabled', '', { persist: 'workspace' })
-const selectedChange = atom('selectedChange', '', { persist: 'workspace' })
+const rebinding = atom(false)
+const resetAsked = atom(false)
 const manualTab = atom<(ChangeRef & { tab: TabId }) | null>(null)
 const spendChangeKey = atom<string | null>(null)
 const spendDetail = atom<ChangeSpendDetail | null>(null)
@@ -215,7 +216,6 @@ const chosenAgent = (): AgentOption | undefined => read(agents).find((agent) => 
 function queryInput(fresh = false) {
   return {
     agent: chosenAgent()?.target.agent ?? null,
-    selectedChange: read(selectedChange) || null,
     fresh,
     locale: currentLocale()
   }
@@ -431,12 +431,45 @@ function selectAgent(choice: string): void {
   void load()
 }
 
-function chooseWorkspaceChange(change: string): void {
-  if (isSending()) return
-  revision++
-  set(selectedChange, change)
-  set(manualTab, null)
-  void load()
+const bindingBusy = (): boolean => isSending() || read(rebinding)
+
+// The worker owns the binding. The panel asks for a change and reloads.
+async function changeBinding(
+  ask: (workspaceId: string, locale: Locale) => Promise<{ done: boolean; message: string }>
+): Promise<void> {
+  const snap = read(snapshot)
+  if (!snap?.workspaceId || bindingBusy()) return
+  set(rebinding, true)
+  set(notice, null)
+  try {
+    const result = await ask(snap.workspaceId, currentLocale())
+    if (read(snapshot)?.workspaceId !== snap.workspaceId) return
+    if (result.done) {
+      set(manualTab, null)
+      set(resetAsked, false)
+    }
+    set(notice, result.message)
+  } catch (error) {
+    set(notice, messageOf(error))
+  } finally {
+    set(rebinding, false)
+    revision++
+    void load(true)
+  }
+}
+
+function bindChange(change: string): Promise<void> {
+  return changeBinding(async (workspaceId, locale) => {
+    const { bound, message } = await plugin.request('workspace.bind', { workspaceId, change, locale }, REQUEST)
+    return { done: bound, message }
+  })
+}
+
+function resetBinding(): Promise<void> {
+  return changeBinding(async (workspaceId, locale) => {
+    const { reset, message } = await plugin.request('workspace.reset', { workspaceId, locale }, REQUEST)
+    return { done: reset, message }
+  })
 }
 
 function switchTab(nextValue: string): void {
@@ -544,7 +577,7 @@ async function submit(action: DraftAction, value: string): Promise<void> {
     if (target.kind === 'new') set(agentChoice, destinationKey(result.target))
     if (result.lock !== 'none') {
       revision++
-      set(snapshot, { ...current, sessionLocked: true, lockPending: result.lock === 'pending' })
+      set(snapshot, { ...current, sessionLocked: true, lockPending: result.lock === 'pending', matchedBy: null })
     }
   } else if (target.kind === 'new' && result.opened?.agent === target.agent) {
     set(agentChoice, destinationKey(result.opened))
@@ -606,6 +639,7 @@ export function setup(ctx: PanelContext): void {
         set(spendDetail, null)
         set(notice, null)
         set(preparedSnippet, null)
+        set(resetAsked, false)
       }
       void bootstrap()
     }),
@@ -765,6 +799,67 @@ function PreflightBanners({ snap, tr }: { snap: WorkspaceSnapshot; tr: Translate
     )
   }
   return null
+}
+
+function MatchedBanner({ snap, change, tr }: { snap: WorkspaceSnapshot; change: string; tr: Translate }) {
+  if (!snap.matchedBy) {
+    return null
+  }
+  const busy = bindingBusy()
+  return (
+    <Callout tone="accent" icon="info" title={tr('binding.matchedTitle', { change })}>
+      <Stack gap="xs">
+        <Text size="xs">{tr(`binding.matchedBy.${snap.matchedBy}`)}</Text>
+        <Row gap="xs" wrap>
+          <Button
+            size="sm"
+            variant="outline"
+            icon="check"
+            disabled={busy}
+            tooltip={tr('binding.bindTooltip')}
+            onPress={() => bindChange(change)}
+          >
+            {tr('binding.bind')}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon="close"
+            disabled={busy}
+            tooltip={tr('binding.notThisChangeTooltip')}
+            onPress={() => (snap.sessionLocked ? set(resetAsked, true) : resetBinding())}
+          >
+            {tr('binding.notThisChange')}
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+function ResetConfirmation({ snap, tr }: { snap: WorkspaceSnapshot; tr: Translate }) {
+  if (!read(resetAsked) || !(snap.sessionLocked || snap.matchedBy)) {
+    return null
+  }
+  const busy = bindingBusy()
+  const title = snap.task
+    ? tr('binding.resetTitleChange', { change: snap.task.change })
+    : tr('binding.resetTitle')
+  return (
+    <Callout tone="warning" icon="warning" title={title}>
+      <Stack gap="xs">
+        <Text size="xs">{tr('binding.resetBody')}</Text>
+        <Row gap="xs" wrap>
+          <Button size="sm" variant="solid" disabled={busy} onPress={resetBinding}>
+            {tr('binding.resetConfirm')}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={busy} onPress={() => set(resetAsked, false)}>
+            {tr('binding.resetCancel')}
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
 }
 
 function StepStepper({ current, completed, tr, locale }: {
@@ -1043,14 +1138,29 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
               <Text muted size="xs">{tr('composer.suggestedChange')}</Text>
               <Code>{start.suggestedSlug}</Code>
             </Row>
-            {!snap.sessionLocked && snap.availableChanges.length > 0 ? (
+            {snap.availableChanges.length === 1 ? (
+              <Row gap="xs" align="center" wrap>
+                <Text muted size="xs">{tr('composer.unclaimedChange')}</Text>
+                <Code>{snap.availableChanges[0]}</Code>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="check"
+                  disabled={bindingBusy()}
+                  tooltip={tr('binding.bindTooltip')}
+                  onPress={() => bindChange(snap.availableChanges[0])}
+                >
+                  {tr('binding.bind')}
+                </Button>
+              </Row>
+            ) : snap.availableChanges.length > 1 ? (
               <Select
                 label={tr('composer.bindExistingLabel')}
                 placeholder={tr('composer.bindExistingPlaceholder')}
-                value={read(selectedChange)}
+                value=""
                 options={snap.availableChanges.map((name) => ({ value: name, label: name }))}
-                disabled={isSending()}
-                onChange={chooseWorkspaceChange}
+                disabled={bindingBusy()}
+                onChange={bindChange}
               />
             ) : null}
           </Stack>
@@ -1676,10 +1786,15 @@ export default function Panel() {
           <Box direction="row" gap="xs" align="center" shrink={false}>
             {snap?.workspaceId ? (
               snap.sessionLocked ? (
-                <Stack gap="none">
-                  <Text weight="semibold" size="sm">🔒 OpenSpec</Text>
-                  <Text muted size="xs">{tr('header.locked')}</Text>
-                </Stack>
+                <Box direction="row" gap="xs" align="center">
+                  <Stack gap="none">
+                    <Text weight="semibold" size="sm">🔒 OpenSpec</Text>
+                    <Text muted size="xs">{tr('header.locked')}</Text>
+                  </Stack>
+                  <IconButton icon="close" size="sm" variant="ghost" label={tr('binding.resetLabel')}
+                    tooltip={tr('binding.resetTooltip')} disabled={bindingBusy()}
+                    onPress={() => set(resetAsked, true)} />
+                </Box>
               ) : (
                 <Switch label="OpenSpec" checked={enabled} disabled={isSending()} onChange={toggleWorkflow} />
               )
@@ -1705,6 +1820,7 @@ export default function Panel() {
         ) : null}
       </Stack>
 
+      {snap?.workspaceId ? <ResetConfirmation snap={snap} tr={tr} /> : null}
       {read(failure) ? <Text tone="danger">{read(failure)}</Text> : null}
       {snap?.lockPending ? (
         <Callout tone="warning">{tr('worker.lockSaveWarning')}</Callout>
@@ -1733,6 +1849,7 @@ export default function Panel() {
       ) : (
         <Stack gap="sm">
           <StepStepper locale={locale} tr={tr} current={snap.task?.step ?? 'start'} completed={snap.workspaceSealed} />
+          {snap.task ? <MatchedBanner snap={snap} change={snap.task.change} tr={tr} /> : null}
           {snap.preflight?.superpowers ? <PreflightBanners tr={tr} snap={snap} /> : null}
           {!snap.workspaceSealed ? <ActionCard tr={tr} locale={locale} snap={snap} /> : (
             <Stack gap="xs">

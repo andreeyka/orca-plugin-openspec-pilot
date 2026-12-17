@@ -22,7 +22,7 @@ The system SHALL resolve the active UI locale automatically from Orca's `env.loc
 - **THEN** the worker defaults to `en` so existing callers and tests remain backward-compatible
 
 ### Requirement: End-to-end UI and worker message localization
-The system SHALL localize all user-facing panel chrome and worker-generated messages in the resolved locale—including stages, tabs, statuses, composer copy, empty states, spend summaries with locale-appropriate pluralization and synthetic keys, procedure labels, disabled reasons, preflight hints, checkpoints, sealed notices, config problems, and delivery notices—while preserving raw external CLI diagnostics such as `openspec validate` messages verbatim.
+The system SHALL localize all user-facing panel chrome and worker-generated messages in the resolved locale—including stages, tabs, statuses, composer copy, empty states, verdicts, counters and agent time with locale-appropriate pluralization, procedure labels, disabled reasons, preflight hints, checkpoints, sealed notices, config problems, and delivery notices—while preserving raw external CLI diagnostics such as `openspec validate` messages verbatim.
 
 #### Scenario: Worker-generated checkpoints and notices render in Russian
 - **WHEN** the active locale is `ru` and the workspace has an uncovered requirement checkpoint, a `board.json` validation problem, and a confirmed chat send
@@ -32,9 +32,9 @@ The system SHALL localize all user-facing panel chrome and worker-generated mess
 - **WHEN** the active locale is `ru` and `openspec validate --strict` returns an `ERROR` issue with an English CLI message
 - **THEN** the checkpoint displays a Russian title and localized action buttons/tooltips while preserving the CLI's raw issue path and message verbatim
 
-#### Scenario: Russian pluralization and synthetic spend labels
-- **WHEN** the active locale is `ru` and the panel renders task counts or agent spend summaries containing `unknown` or `no task` rows
-- **THEN** Russian plural forms match Russian grammar (`1 запуск`, `2 запуска`, `5 запусков`) and synthetic spend keys render in Russian rather than raw English keys
+#### Scenario: Russian pluralization and agent time
+- **WHEN** the active locale is `ru` and the panel renders task counts, specification counters or agent time
+- **THEN** Russian plural forms match Russian grammar (`1 требование`, `2 требования`, `5 требований`) and durations use Russian units (`1 ч 20 мин`)
 
 #### Scenario: Superpowers conflict hides duplicate disabled reason in every locale
 - **WHEN** the active locale is `ru` and a Superpowers conflict blocks guided procedures

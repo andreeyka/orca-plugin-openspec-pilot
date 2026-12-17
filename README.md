@@ -110,7 +110,8 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
   `$openspec-*` (Codex), `/skill:openspec-*` (Kimi and Pi), or natural-language skill prompts
   (Antigravity, Gemini CLI and Rovo Dev).
 - **Review (N)** (**Замечания (N)** in Russian) appears next to Specs and Tasks when there are findings. The count
-  includes individual findings grouped by kind. Clearing the last one hides Review
+  includes individual findings grouped by kind. A kind lists its first five findings
+  and offers to show the rest. Clearing the last one hides Review
   and restores the stage default if it was selected. Review plan is a workflow
   stage and can have zero findings. Selecting a tab does not change stages.
   An action blocked by findings shows the relevant count and a shortcut to Review.
@@ -135,11 +136,18 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
     stands on a green tint. One that does not exist yet has no tint and is dimmed, and
     its tooltip names the file to come and the documents it waits for. The task count
     sits beside the progress bar once there are tasks.
-  - **Specs** shows the proposal’s `Why`, declared capabilities, requirement sections (`ADDED`,
-    `MODIFIED`, `REMOVED`, `RENAMED`) with covering task badges and expandable
-    `WHEN`/`THEN` scenarios, plus design decisions and open questions — each with
-    **To chat ↗** and **Open in editor** actions.
-  - **Tasks** lists all tasks in file order, including checked items, without
+  - **A verdict** opens Specs and Tasks: the number of findings that concern the tab
+    with a count for each kind, or a check mark when nothing needs attention. It keeps
+    the same height either way, and **View** opens Review, where the findings are listed.
+  - **Specs** counts the requirements (with how many are added `+`, modified `~` and
+    removed `−`), the scenarios and the decisions. Under the counters each capability
+    is a row that opens to the names of its requirements; the only capability of a
+    change starts open. A requirement shows its text and `WHEN`/`THEN` scenarios on
+    request. The proposal’s `Why` and the design decisions are rows of the same kind.
+    Requirements, decisions and the proposal keep their **To chat ↗** action, and each
+    opened row offers **Open in editor**.
+  - **Tasks** shows the agent’s time when a run log is configured (see
+    [Agent time](#agent-time-optional)) and lists all tasks in file order, including checked items, without
     collapsible groups. Read-only markers show open (☐) and completed (✓) tasks.
     Edit the checkboxes in `tasks.md` to update them. Use a row’s info button to
     see its section’s `Covers:`, `Files:` and `Depends on:` metadata. The list
@@ -150,8 +158,9 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
   on non-base branches (`github.com` → `gh pr list --head <branch>`, GitLab remotes →
   `glab mr list --source-branch <branch>`), with optional ticket search or opt-out in
   `openspec/board.json`.
-- **Agent spend (optional)**: per-change and monthly spend tables summed from JSON Lines
-  logs when `runs` is enabled in `openspec/board.json`.
+- **Agent time (optional)**: how long the agent has worked on the change and an estimate
+  of how long the open tasks will take, from JSON Lines run logs when `runs` is enabled
+  in `openspec/board.json`.
 - **Automatic UI localization (English & Russian)**: follows Orca's UI language
   (`env.locale` — `ru` / `ru-*` renders Russian, all other locales fall back to English)
   across panel controls, explanatory tooltips, review checkpoints, preflight notices,
@@ -189,7 +198,7 @@ on the same machine. Avoid entering secrets. Draft text is held in panel memory.
 
 ## Version and updates
 
-A button in the second header row, beside **Spend** when it is shown, displays the
+A button in the second header row displays the
 installed version, such as `v1.6.0`. When the plugin's Git repository has a newer
 `vX.Y.Z` tag, the button reads `v1.6.0 → v1.7.0`. Press it to open the version card.
 The card shows the installed version, the newest version on Git and the time of the
@@ -223,8 +232,7 @@ v1.7.0**.
 A green bar and a green caption mark the current stage.
 Centered captions omit the step numbers to keep words intact at 320 px.
 Completed stages show a full bar and a check mark (✓). Upcoming stages show
-an empty bar. With all four inspector tabs visible, the spend tab uses the
-short label **Runs** (**Траты** in Russian). The Russian stage captions are
+an empty bar. The Russian stage captions are
 **Постановка**, **План**, **Ревью плана**, **Код** and **Приёмка**.
 
 | Stage | When | Primary Procedures |
@@ -299,7 +307,7 @@ Fenced examples, HTML comments and the Workflow follow-up section are excluded.
 | `files.exclude` | none | Subfolders inside a change skipped when scanning change markdown artifacts |
 | `runs` | off | `true`, or `{ "file": "agent-runs.jsonl", "folders": ["tmp/agent-runs"] }` |
 
-## Agent spend (optional)
+## Agent time (optional)
 
 Off unless `runs` is set in `openspec/board.json`:
 
@@ -311,11 +319,22 @@ Off unless `runs` is set in `openspec/board.json`:
 { "runs": { "file": "agent-runs.jsonl", "folders": ["tmp/agent-runs"] } }
 ```
 
-Reads up to the last 20,000 JSON Lines entries (`at`, `model`, `agentType`, `task`,
-`costUsd`, `inputTokens`, `cacheWriteTokens`, `cacheReadTokens`, `outputTokens`,
-`durationMs`, `checkFailures`, `isEscalated`) to display a quiet cost summary on the
-task card, per-task/model/agent tables in the **Agent runs** tab, and monthly totals via
-**Spend**. With all four tabs visible, **Agent runs** is labeled **Runs** to fit the sidebar.
+The worker reads up to the last 20,000 lines of the change's run log. A line is a JSON
+object for one agent run; `durationMs` is how long the run took and `task` is the number
+of the task it worked on, as written in `tasks.md` (`1.2`). Other fields are ignored, and
+a line without a positive `durationMs` is skipped.
+
+The **Tasks** tab then shows two figures:
+
+- **spent so far** is the sum of every run in the log.
+- **agent time left** is the number of open tasks at the mean time of a finished task,
+  with a range. A task counts as finished once it is checked and the log has a run for
+  it. Until the change has three such tasks, the estimate also counts the task times of
+  the 30 most recently archived changes and of the `*.jsonl` logs in `folders`. With
+  nothing to go by, a dash stands in place of the estimate.
+
+The estimate is a guide: it assumes the open tasks are about as large as the finished
+ones.
 
 ## Develop
 

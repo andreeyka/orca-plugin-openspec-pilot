@@ -10,6 +10,7 @@ import {
   Collapsible,
   EmptyState,
   env,
+  Grid,
   Heading,
   IconButton,
   Link,
@@ -27,14 +28,12 @@ import {
   Stack,
   Switch,
   Tab,
-  Table,
   Tabs,
   Text,
   Textarea,
   type IconName,
   type OrcaNode,
   type PanelContext,
-  type TableRow,
   type Tone
 } from 'orca'
 import { composeMessage, MAX_NOTE_LENGTH } from './apply'
@@ -45,12 +44,12 @@ import { allTasksComplete } from './changes'
 import { SPECS_OUTPUT } from './openspec-cli'
 import { reviewBlockers } from './spec-parser'
 import { sameTarget } from './protocol'
+import { formatDuration, formatEstimate } from './time-format'
 import type {
   ActiveTaskView,
   AgentModel,
   ArtifactView,
   ChangeRef,
-  ChangeSpendDetail,
   Checkpoint,
   ChildWorkerStatus,
   DeltaKind,
@@ -69,21 +68,11 @@ import type {
   ProcedureId,
   PullRequest,
   SpecRequirement,
-  Spend,
-  SpendHistory,
   TaskPackage,
   TaskPackageItem,
+  WorkTime,
   WorkspaceSnapshot
 } from './protocol'
-import {
-  formatMinutes,
-  formatModelKey,
-  formatMoney,
-  formatSpendKey,
-  formatTokens,
-  MODELS_ON_CARD,
-  spendLine
-} from './spend-format'
 
 const REQUEST = { timeoutMs: 60_000 }
 
@@ -119,11 +108,21 @@ const ARTIFACT_ICON = new Map<string, IconName>([
 // How OpenSpec's pattern for delta specs reads to a person.
 const SPECS_OUTPUT_SHOWN = 'specs/…/spec.md'
 
+const DELTAS: readonly DeltaKind[] = ['ADDED', 'MODIFIED', 'REMOVED', 'RENAMED']
+
+// Amber is kept for findings, so a removal reads as in a diff.
 const DELTA_TONE: Record<DeltaKind, Tone> = {
   ADDED: 'success',
   MODIFIED: 'accent',
-  REMOVED: 'warning',
+  REMOVED: 'danger',
   RENAMED: 'neutral'
+}
+
+const DELTA_MARK: Record<DeltaKind, string> = {
+  ADDED: '+',
+  MODIFIED: '~',
+  REMOVED: '−',
+  RENAMED: '→'
 }
 
 const PR_TONE: Record<PullRequest['state'], Tone> = {
@@ -164,7 +163,7 @@ interface AgentOption {
   state: AgentState | null
 }
 
-const TABS = ['specs', 'tasks', 'review', 'runs'] as const
+const TABS = ['specs', 'tasks', 'review'] as const
 type TabId = (typeof TABS)[number]
 
 const snapshot = atom<WorkspaceSnapshot | null>(null)
@@ -202,10 +201,6 @@ const openspecToggle = atom('openspecEnabled', '', { persist: 'workspace' })
 const rebinding = atom(false)
 const resetAsked = atom(false)
 const manualTab = atom<(ChangeRef & { tab: TabId }) | null>(null)
-const spendChangeKey = atom<string | null>(null)
-const spendDetail = atom<ChangeSpendDetail | null>(null)
-const spendShown = atom(false)
-const spendHistoryData = atom<SpendHistory | null>(null)
 const versionView = atom<PluginVersionView | null>(null)
 const versionShown = atom('versionCard', false, { persist: 'plugin' })
 const versionChecking = atom(false)
@@ -279,56 +274,16 @@ function queryInput(fresh = false) {
   }
 }
 
-async function loadSpendDetail(ref: ChangeRef, force = false): Promise<void> {
-  const key = `${ref.workspaceId}:${ref.change}`
-  if (!force && read(spendChangeKey) === key && read(spendDetail) !== null) {
-    return
-  }
-  set(spendChangeKey, key)
-  if (force) {
-    set(spendDetail, null)
-  }
-  try {
-    const { spend } = await plugin.request('change.spend', ref, REQUEST)
-    if (read(spendChangeKey) === key) {
-      set(spendDetail, spend)
-    }
-  } catch (error) {
-    set(notice, messageOf(error))
-  }
-}
-
-async function loadSpendHistory(): Promise<void> {
-  try {
-    const { history } = await plugin.request('spend.history', undefined, REQUEST)
-    set(spendHistoryData, history)
-  } catch (error) {
-    set(notice, messageOf(error))
-  }
-}
-
 function tabAvailable(tab: TabId, task: ActiveTaskView): boolean {
-  if (tab === 'review') return task.checkpoints.length > 0
-  if (tab === 'runs') return task.spend !== null
-  return true
+  return tab !== 'review' || task.checkpoints.length > 0
 }
 
-function syncTaskTabAndResources(next: WorkspaceSnapshot, forceReload = false): void {
+function syncTaskTab(next: WorkspaceSnapshot): void {
   const task = next.task
   const choice = read(manualTab)
   if (choice && (!task || next.workspaceId !== choice.workspaceId || task.change !== choice.change ||
       !tabAvailable(choice.tab, task))) {
     set(manualTab, null)
-  }
-  if (!task || !next.workspaceId) return
-  const ref: ChangeRef = { workspaceId: next.workspaceId, change: task.change }
-  const key = `${ref.workspaceId}:${ref.change}`
-  if (read(spendChangeKey) && read(spendChangeKey) !== key) {
-    set(spendChangeKey, null)
-    set(spendDetail, null)
-  }
-  if (read(manualTab)?.tab === 'runs' && task.spend !== null) {
-    void loadSpendDetail(ref, forceReload)
   }
 }
 
@@ -360,7 +315,7 @@ const loadPullRequests = singleFlight(async (fresh) => {
     const next = await plugin.request('workspace.pullRequests', queryInput(fresh), REQUEST)
     if (request !== revision || next.workspaceId !== read(snapshot)?.workspaceId) return
     acceptSnapshot(next)
-    syncTaskTabAndResources(next)
+    syncTaskTab(next)
   } catch {
     const current = read(snapshot)
     if (request === revision && current?.pullRequestsPending) {
@@ -383,21 +338,13 @@ const loadWorkspace = singleFlight(async (fresh) => {
     set(failure, messageOf(error))
     return
   }
-  syncTaskTabAndResources(next, fresh)
+  syncTaskTab(next)
   if (next.pullRequestsPending) {
     void loadPullRequests(fresh)
   }
 })
 
 const load = (fresh = false): Promise<void> => loadWorkspace(fresh)
-
-function toggleSpend(): void {
-  const shown = !read(spendShown)
-  set(spendShown, shown)
-  if (shown) {
-    void loadSpendHistory()
-  }
-}
 
 async function loadVersion(fresh = false): Promise<void> {
   if (fresh) {
@@ -441,9 +388,6 @@ function refresh(): void {
   // A listing that failed or went stale is asked for again.
   set(modelCatalog, null)
   void bootstrap(true)
-  if (read(spendShown)) {
-    void loadSpendHistory()
-  }
 }
 
 const LEADING_STATUS_GLYPHS = /^[^\p{L}\p{N}]+/u
@@ -587,9 +531,7 @@ function switchTab(nextValue: string): void {
   const tab = TABS.find(known => known === nextValue)
   const snap = read(snapshot)
   if (!tab || !snap?.task || !snap.workspaceId || !tabAvailable(tab, snap.task)) return
-  const ref = { workspaceId: snap.workspaceId, change: snap.task.change }
-  set(manualTab, { ...ref, tab })
-  if (tab === 'runs') void loadSpendDetail(ref)
+  set(manualTab, { workspaceId: snap.workspaceId, change: snap.task.change, tab })
 }
 
 function recordDispatchResult(result: { message: string; preparedText?: string | null }): void {
@@ -769,10 +711,7 @@ export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     { dispose: () => clearInterval(recheck) },
     plugin.on('plugin.version.changed', () => { void loadVersion() }),
-    plugin.on('board.changed', () => {
-      void load(true)
-      if (read(spendShown)) void loadSpendHistory()
-    }),
+    plugin.on('board.changed', () => { void load(true) }),
     on('workspace.changed', ({ context }) => {
       if (!context || context.workspaceId !== read(snapshot)?.workspaceId) {
         revision++
@@ -780,8 +719,6 @@ export function setup(ctx: PanelContext): void {
         set(snapshot, null)
         set(agents, [])
         set(manualTab, null)
-        set(spendChangeKey, null)
-        set(spendDetail, null)
         set(notice, null)
         set(preparedSnippet, null)
         set(resetAsked, false)
@@ -1502,6 +1439,83 @@ function ActionCard({ snap, free = false, locale, tr }: { snap: WorkspaceSnapsho
   )
 }
 
+// Findings are counted on the tab they belong to: the plan itself on Specs, its split into work on Tasks.
+const SPEC_KINDS: readonly Checkpoint['kind'][] = ['validation-error', 'validation-note', 'question', 'missing-spec']
+
+const VERDICT_MARK = 40
+const VERDICT_KINDS = 24
+
+function byKind(points: Checkpoint[]): [Checkpoint['kind'], Checkpoint[]][] {
+  const groups = new Map<Checkpoint['kind'], Checkpoint[]>()
+  for (const point of points) {
+    const group = groups.get(point.kind)
+    if (group) group.push(point)
+    else groups.set(point.kind, [point])
+  }
+  return [...groups]
+}
+
+// What needs attention on a tab. It keeps one height whatever the count, so a refresh that
+// brings findings or clears them moves nothing below; the findings themselves are in Review.
+function Verdict({ points, tr }: { points: Checkpoint[]; tr: Translate }) {
+  const count = points.length
+  const tone: Tone = count === 0 ? 'success' : points.some((point) => point.tone === 'warning') ? 'warning' : 'accent'
+  return (
+    <Box gap="xs">
+      <Box direction="row" align="center" gap="sm" minHeight={VERDICT_MARK}>
+        <Box minWidth={VERDICT_MARK} minHeight={VERDICT_MARK} paddingX="xs" radius="lg" background={tone}
+          align="center" justify="center" shrink={false}>
+          <Heading level={2}>{count === 0 ? '✓' : String(count)}</Heading>
+        </Box>
+        <Box grow minWidth={0}>
+          <Text weight="semibold">{count === 0 ? tr('verdict.clear') : tr('verdict.attention', { count })}</Text>
+        </Box>
+        {count > 0 ? (
+          <Box shrink={false}>
+            <Button size="sm" variant="solid" tooltip={tr('verdict.openTooltip')} onPress={() => switchTab('review')}>
+              {tr('verdict.open')}
+            </Button>
+          </Box>
+        ) : null}
+      </Box>
+      <Box direction="row" align="center" gap="xs" wrap minHeight={VERDICT_KINDS}>
+        {count === 0 ? <Text muted size="xs">{tr('verdict.none')}</Text> : byKind(points).map(([kind, entries]) => (
+          <Badge key={kind} tone={entries[0].tone}>{`${tr(`verdict.kind.${kind}`)} ${entries.length}`}</Badge>
+        ))}
+      </Box>
+    </Box>
+  )
+}
+
+// One figure and what it counts.
+function Tile({ value, label, level = 2, children }: { value: string; label: string; level?: 2 | 3; children?: OrcaNode }) {
+  return (
+    <Box border radius="md" padding="xs" gap="none" minWidth={0}>
+      <Heading level={level}>{value}</Heading>
+      <Text size="xs" muted truncate>{label}</Text>
+      {children}
+    </Box>
+  )
+}
+
+const MD_LINK = /\[([^\]]+)\]\([^)]*\)/g
+const MD_STRONG = /\*\*([^*]+)\*\*/g
+const MD_CODE = /`([^`]+)`/
+
+// Proposal and spec prose is Markdown. A line of it shows inline code as code, and a link or
+// bold run as its text.
+export function prose(text: string): OrcaNode[] {
+  return text.replace(MD_LINK, '$1').replace(MD_STRONG, '$1').split(MD_CODE).flatMap((part, index) =>
+    part === '' ? [] : [index % 2 === 1 ? <Code key={index}>{part}</Code> : part])
+}
+
+const REVIEW_SHOWN = 5
+const wholeGroups = atom<string[]>([])
+
+function toggled(list: string[], key: string): string[] {
+  return list.includes(key) ? list.filter((entry) => entry !== key) : [...list, key]
+}
+
 function PointsToReview(props: {
   ref: ChangeRef
   checkpoints: Checkpoint[]
@@ -1509,43 +1523,51 @@ function PointsToReview(props: {
   procBlocker: string | null
   tr: Translate
 }) {
-  const groups = new Map<Checkpoint['kind'], Checkpoint[]>()
-  for (const point of props.checkpoints) {
-    const group = groups.get(point.kind)
-    if (group) group.push(point)
-    else groups.set(point.kind, [point])
-  }
   const { tr } = props
   const reconcile: GuidedIntent = { kind: 'procedure', change: props.ref.change, procedure: 'update' }
   return (
     <Stack gap="sm">
-      {Array.from(groups, ([kind, entries]) => (
-        <Callout key={kind} tone={entries[0].tone} title={`${entries[0].title} (${entries.length})`}>
-          <Stack gap="sm">
-            {entries.map(point => {
+      {byKind(props.checkpoints).map(([kind, entries], position) => {
+        const key = `${props.ref.workspaceId}:${props.ref.change}:${kind}`
+        const whole = read(wholeGroups).includes(key)
+        const hidden = entries.length - REVIEW_SHOWN
+        return (
+          <Stack key={kind} gap="xs">
+            {position > 0 ? <Separator /> : null}
+            <Row gap="xs" align="center">
+              <Badge tone={entries[0].tone}>{String(entries.length)}</Badge>
+              <Text weight="semibold" size="sm">{entries[0].title}</Text>
+            </Row>
+            {(whole ? entries : entries.slice(0, REVIEW_SHOWN)).map((point) => {
               const file = point.targetFile
               return (
-                <Stack key={point.id} gap="xs">
-                  <Text size="sm">{point.detail}</Text>
+                <Row key={point.id} gap="xs" align="start" justify="between">
+                  <Box grow minWidth={0}>
+                    <Text size="sm">{point.detail}</Text>
+                  </Box>
                   {file ? (
-                    <Row gap="xs" wrap>
-                      <Button size="xs" variant="outline" icon="terminal"
+                    <Box direction="row" gap="xs" shrink={false}>
+                      <IconButton icon="terminal" size="xs" variant="ghost" label={tr('review.toChat')}
                         disabled={props.chatBlocker !== null}
                         tooltip={props.chatBlocker ?? tr('review.toChatCheckpointTooltip')}
-                        onPress={() => targetChat(props.ref, file, point.targetItem ?? point.title)}>
-                        {tr('review.toChat')}
-                      </Button>
-                      <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, file)}>
-                        {tr('review.openInEditor')}
-                      </Button>
-                    </Row>
+                        onPress={() => targetChat(props.ref, file, point.targetItem ?? point.title)} />
+                      <IconButton icon="edit" size="xs" variant="ghost" label={tr('review.openInEditor')}
+                        tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, file)} />
+                    </Box>
                   ) : null}
-                </Stack>
+                </Row>
               )
             })}
+            {hidden > 0 ? (
+              <Row>
+                <Button size="xs" variant="ghost" onPress={() => set(wholeGroups, toggled(read(wholeGroups), key))}>
+                  {whole ? tr('review.showFewer') : tr('review.showMore', { count: hidden })}
+                </Button>
+              </Row>
+            ) : null}
           </Stack>
-        </Callout>
-      ))}
+        )
+      })}
       {props.checkpoints.some(point => point.fixAction === 'update') ? (
         <Stack gap="xs">
           <Button size="sm" variant="outline" icon="refresh" disabled={props.procBlocker !== null}
@@ -1560,62 +1582,88 @@ function PointsToReview(props: {
   )
 }
 
-function RequirementSection(props: { ref: ChangeRef; req: SpecRequirement; chatBlocker: string | null; tr: Translate }) {
+const SHORT_NAME = 80
+const visibleRequirement = atom<string | null>(null)
+// Sections of the Specs tab the person opened or closed, against how each starts.
+const toggledSections = atom<string[]>([])
+
+function RequirementRow(props: { ref: ChangeRef; req: SpecRequirement; chatBlocker: string | null; tr: Translate }) {
   const { req, tr } = props
+  const key = `${props.ref.workspaceId}:${props.ref.change}:${req.file}:${req.name}`
+  const expanded = read(visibleRequirement) === key
+  const name = req.name.slice(0, SHORT_NAME)
   return (
     <Stack gap="xs">
-      <Text weight="semibold">{req.name}</Text>
-      <Text size="xs" muted>{req.capability}</Text>
-      <Row gap="xs" wrap>
-        <Badge tone={DELTA_TONE[req.delta]}>{req.delta}</Badge>
-        {req.coveringTasks.length > 0 ? (
-          <Badge tone="success">{tr('specsTab.coveredBy', { tasks: req.coveringTasks.join(', ') })}</Badge>
-        ) : (
-          <Badge tone="warning">{tr('specsTab.noTaskYet')}</Badge>
-        )}
+      <Row gap="xs" align="start" justify="between">
+        <Box width={14} shrink={false} align="center">
+          <Text tone={DELTA_TONE[req.delta]} size="sm" weight="semibold">{DELTA_MARK[req.delta]}</Text>
+        </Box>
+        <Box grow minWidth={0}>
+          <Text size="sm">{req.name}</Text>
+        </Box>
+        <Box direction="row" gap="xs" shrink={false}>
+          <IconButton icon={expanded ? 'collapse' : 'info'} variant="ghost" size="xs"
+            label={tr('specsTab.detailsLabel', { name })} tooltip={tr('specsTab.detailsTooltip')}
+            onPress={() => set(visibleRequirement, expanded ? null : key)} />
+          <IconButton icon="terminal" size="xs" variant="ghost" label={tr('specsTab.targetRequirementLabel', { name })}
+            tooltip={props.chatBlocker ?? tr('specsTab.toChatRequirementTooltip')}
+            disabled={props.chatBlocker !== null}
+            onPress={() => targetChat(props.ref, req.file, `Requirement: ${req.name}`)} />
+        </Box>
       </Row>
-      {req.summary ? <Text size="xs">{req.summary}</Text> : null}
-      {req.scenarios.length > 0 ? (
-        <Collapsible title={tr('specsTab.scenariosTitle', { count: req.scenarios.length })} defaultOpen={false}>
-          <Stack gap="xs">
+      {expanded ? (
+        <Box direction="row" gap="xs">
+          <Box width={14} shrink={false} />
+          <Box grow minWidth={0} gap="xs">
+            <Row gap="xs" wrap>
+              <Badge tone={DELTA_TONE[req.delta]}>{req.delta}</Badge>
+            </Row>
+            {req.summary ? <Text size="xs">{prose(req.summary)}</Text> : null}
             {req.scenarios.map((scenario) => (
               <Stack key={scenario.name} gap="none">
                 <Text size="xs" weight="medium">{scenario.name}</Text>
                 {scenario.steps.map((step, index) => (
-                  <Text key={index} size="xs" muted>{step}</Text>
+                  <Text key={index} size="xs" muted>{prose(step)}</Text>
                 ))}
               </Stack>
             ))}
-          </Stack>
-        </Collapsible>
+          </Box>
+        </Box>
       ) : null}
-      <Row gap="xs" wrap>
-        <Button
-          size="xs"
-          variant="outline"
-          icon="terminal"
-          disabled={props.chatBlocker !== null}
-          tooltip={props.chatBlocker ?? tr('specsTab.toChatRequirementTooltip')}
-          onPress={() => targetChat(props.ref, req.file, `Requirement: ${req.name}`)}
-        >
-          {tr('review.toChat')}
-        </Button>
-        <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, req.file)}>
-          {tr('review.openInEditor')}
-        </Button>
-      </Row>
     </Stack>
+  )
+}
+
+function SpecCounters({ parsed, tr }: { parsed: ActiveTaskView['parsed']; tr: Translate }) {
+  const requirements = parsed.requirements
+  const scenarios = requirements.reduce((sum, req) => sum + req.scenarios.length, 0)
+  const deltas = DELTAS.flatMap((delta) => {
+    const count = requirements.filter((req) => req.delta === delta).length
+    return count > 0 ? [{ delta, count }] : []
+  })
+  return (
+    <Grid columns={3} gap="xs">
+      <Tile value={String(requirements.length)} label={tr('specsTab.requirements', { count: requirements.length })}>
+        {deltas.length > 0 ? (
+          <Row gap="xs" wrap>
+            {deltas.map(({ delta, count }) => (
+              <Text key={delta} size="xs" tone={DELTA_TONE[delta]}>{`${DELTA_MARK[delta]}${count}`}</Text>
+            ))}
+          </Row>
+        ) : null}
+      </Tile>
+      <Tile value={String(scenarios)} label={tr('specsTab.scenarios', { count: scenarios })} />
+      <Tile value={String(parsed.decisions.length)} label={tr('specsTab.decisions', { count: parsed.decisions.length })} />
+    </Grid>
   )
 }
 
 function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: string | null; tr: Translate }) {
   const { parsed } = props.task
   const { tr } = props
-  const hasProposal = Boolean(parsed.why) || parsed.declaredCapabilities.length > 0
-  const hasDesign = parsed.decisions.length > 0 || parsed.openQuestions.length > 0
-  const hasReqs = parsed.requirements.length > 0
+  const capabilities = [...new Set([...parsed.declaredCapabilities, ...parsed.requirements.map((req) => req.capability)])]
 
-  if (!hasProposal && !hasDesign && !hasReqs) {
+  if (!parsed.why && parsed.decisions.length === 0 && capabilities.length === 0) {
     return props.task.archived ? (
       <EmptyState
         icon="check"
@@ -1631,99 +1679,110 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; chatBlocker: st
     )
   }
 
+  const prefix = `${props.ref.workspaceId}:${props.ref.change}:`
+  // A section is closed until asked for; the only capability of a change starts open.
+  const section = (id: string, startsOpen = false) => {
+    const key = `${prefix}${id}`
+    return {
+      open: read(toggledSections).includes(key) !== startsOpen,
+      onChange: () => set(toggledSections, toggled(read(toggledSections), key))
+    }
+  }
+  const proposal = section('proposal')
+  const decisions = section('decisions')
   return (
     <Stack gap="sm">
-      {hasProposal ? (
-        <Stack gap="xs">
-          <Text weight="semibold">{tr('specsTab.proposalTitle')}</Text>
-          {parsed.why ? <Text size="xs">{parsed.why}</Text> : null}
-          {parsed.declaredCapabilities.length > 0 ? (
-            <Row gap="xs" wrap>
-              <Text size="xs" muted>{tr('specsTab.capabilitiesLabel')}</Text>
-              {parsed.declaredCapabilities.map((cap) => (
-                <Badge key={cap} tone="accent">{cap}</Badge>
-              ))}
-            </Row>
-          ) : null}
-          <Row gap="xs" wrap>
-            <Button
-              size="xs"
-              variant="outline"
-              icon="terminal"
-              disabled={props.chatBlocker !== null}
-              tooltip={props.chatBlocker ?? tr('specsTab.toChatProposalTooltip')}
-              onPress={() => targetChat(props.ref, 'proposal.md', 'Proposal')}
-            >
-              {tr('review.toChat')}
-            </Button>
-            <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, 'proposal.md')}>
-              {tr('review.openInEditor')}
-            </Button>
-          </Row>
-        </Stack>
-      ) : null}
-
-      {parsed.requirements.map((req, index) => (
-        <Stack key={`${req.file}:${req.name}`} gap="sm">
-          {hasProposal || index > 0 ? <Separator /> : null}
-          <RequirementSection ref={props.ref} req={req} chatBlocker={props.chatBlocker} tr={tr} />
-        </Stack>
-      ))}
-
-      {hasDesign ? (
-        <Stack gap="sm">
-          {hasProposal || hasReqs ? <Separator /> : null}
-          <Text weight="semibold">{tr('specsTab.designTitle')}</Text>
-          {parsed.openQuestions.map((question, index) => (
-            <Stack key={`q-${index}`} gap="xs">
-              <Row gap="xs" align="center" wrap>
-                <Badge tone="warning">{tr('specsTab.openQuestionBadge')}</Badge>
-                <Text size="xs">{question.text}</Text>
-              </Row>
-              <Row gap="xs">
+      <Verdict key="verdict" points={props.task.checkpoints.filter((point) => SPEC_KINDS.includes(point.kind))} tr={tr} />
+      <Separator />
+      <SpecCounters parsed={parsed} tr={tr} />
+      <Separator />
+      <Stack gap="xs">
+        {parsed.why ? (
+          <Collapsible title={tr('specsTab.proposalTitle')} {...proposal}>
+            {proposal.open ? <Stack gap="xs">
+              <Text size="xs">{prose(parsed.why)}</Text>
+              <Row gap="xs" wrap>
                 <Button
                   size="xs"
                   variant="outline"
                   icon="terminal"
                   disabled={props.chatBlocker !== null}
-                  tooltip={props.chatBlocker ?? tr('specsTab.toChatQuestionTooltip')}
-                  onPress={() => targetChat(props.ref, question.source, question.text)}
+                  tooltip={props.chatBlocker ?? tr('specsTab.toChatProposalTooltip')}
+                  onPress={() => targetChat(props.ref, 'proposal.md', 'Proposal')}
                 >
                   {tr('review.toChat')}
                 </Button>
+                <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, 'proposal.md')}>
+                  {tr('review.openInEditor')}
+                </Button>
               </Row>
-            </Stack>
-          ))}
-          {parsed.decisions.map((decision, index) => (
-            <Stack key={`d-${index}`} gap="xs">
-              <Text size="xs">{decision}</Text>
+            </Stack> : null}
+          </Collapsible>
+        ) : null}
+
+        {capabilities.map((capability) => {
+          const requirements = parsed.requirements.filter((req) => req.capability === capability)
+          const files = [...new Set(requirements.map((req) => req.file))]
+          const shown = section(`capability:${capability}`, capabilities.length === 1)
+          return (
+            <Collapsible
+              key={capability}
+              title={capability}
+              description={`${requirements.length} ${tr('specsTab.requirements', { count: requirements.length })}`}
+              disabled={requirements.length === 0}
+              {...shown}
+            >
+              {shown.open ? <Stack gap="xs">
+                {requirements.map((req) => (
+                  <RequirementRow key={`${req.file}:${req.name}`} ref={props.ref} req={req} chatBlocker={props.chatBlocker} tr={tr} />
+                ))}
+                {files.map((file) => (
+                  <Row key={file} gap="xs">
+                    <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, file)}>
+                      {tr('review.openInEditor')}
+                    </Button>
+                  </Row>
+                ))}
+              </Stack> : null}
+            </Collapsible>
+          )
+        })}
+
+        {parsed.decisions.length > 0 ? (
+          <Collapsible
+            title={tr('specsTab.decisionsTitle')}
+            description={`${parsed.decisions.length} ${tr('specsTab.decisions', { count: parsed.decisions.length })}`}
+            {...decisions}
+          >
+            {decisions.open ? <Stack gap="xs">
+              {parsed.decisions.map((decision, index) => (
+                <Row key={index} gap="xs" align="start" justify="between">
+                  <Box grow minWidth={0}>
+                    <Text size="xs">{prose(decision)}</Text>
+                  </Box>
+                  <Box shrink={false}>
+                    <IconButton icon="terminal" size="xs" variant="ghost"
+                      label={tr('specsTab.targetDecisionLabel', { index: index + 1 })}
+                      tooltip={props.chatBlocker ?? tr('specsTab.toChatDecisionTooltip')}
+                      disabled={props.chatBlocker !== null}
+                      onPress={() => targetChat(props.ref, 'design.md', decision)} />
+                  </Box>
+                </Row>
+              ))}
               <Row gap="xs">
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  icon="terminal"
-                  disabled={props.chatBlocker !== null}
-                  tooltip={props.chatBlocker ?? tr('specsTab.toChatDecisionTooltip')}
-                  onPress={() => targetChat(props.ref, 'design.md', decision)}
-                >
-                  {tr('review.toChat')}
+                <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, 'design.md')}>
+                  {tr('review.openInEditor')}
                 </Button>
               </Row>
-            </Stack>
-          ))}
-          <Row gap="xs">
-            <Button size="xs" variant="ghost" icon="edit" tooltip={tr('review.openInEditorTooltip')} onPress={() => editFile(props.ref, 'design.md')}>
-              {tr('review.openInEditor')}
-            </Button>
-          </Row>
-        </Stack>
-      ) : null}
+            </Stack> : null}
+          </Collapsible>
+        ) : null}
+      </Stack>
     </Stack>
   )
 }
 
 const TASK_NUMBER = /^\d+(\.\d+)*/
-const SHORT_NAME = 80
 
 export const taskName = (text: string): string => TASK_NUMBER.exec(text)?.[0] ?? text.slice(0, SHORT_NAME)
 
@@ -1806,11 +1865,31 @@ function TaskRow(props: {
   )
 }
 
+// Agent work time from the run log: what the open tasks may still take, and what the change has taken.
+function TimeTiles({ time, locale, tr }: { time: WorkTime; locale: Locale; tr: Translate }) {
+  if (time.remainingTasks === 0 && time.spentMs === 0) {
+    return null
+  }
+  const estimate = time.estimate ? formatEstimate(time.estimate, locale) : null
+  const hint = estimate ? estimate.range : tr('time.noEstimate')
+  return (
+    <Grid columns={2} gap="xs">
+      {time.remainingTasks > 0 ? (
+        <Tile level={3} value={estimate?.value ?? tr('time.none')} label={tr('time.remaining')}>
+          {hint ? <Text size="xs" muted>{hint}</Text> : null}
+        </Tile>
+      ) : null}
+      <Tile level={3} value={time.spentMs > 0 ? formatDuration(time.spentMs, locale) : tr('time.none')} label={tr('time.spent')} />
+    </Grid>
+  )
+}
+
 function TasksTab(props: {
   ref: ChangeRef
   task: ActiveTaskView
   procBlocker: string | null
   chatBlocker: string | null
+  locale: Locale
   tr: Translate
 }) {
   const { tr } = props
@@ -1819,8 +1898,13 @@ function TasksTab(props: {
       pkg, item, position: `${props.ref.workspaceId}:${props.ref.change}:${section}:${index}`
     }))
   )
+  const points = props.task.checkpoints.filter((point) => !SPEC_KINDS.includes(point.kind))
+  const summarized = rows.length > 0 || points.length > 0
   return (
     <Stack gap="sm">
+      {summarized ? <Verdict key="verdict" points={points} tr={tr} /> : null}
+      {props.task.time ? <TimeTiles key="work-time" time={props.task.time} locale={props.locale} tr={tr} /> : null}
+      {summarized ? <Separator /> : null}
       <ChildWorkers workers={props.task.childWorkers} tr={tr} />
       <ReviewLink action="apply" points={props.task.checkpoints} tr={tr} />
       {rows.length === 0 ? (
@@ -1861,125 +1945,6 @@ function TasksTab(props: {
           ))}
         </Stack>
       )}
-    </Stack>
-  )
-}
-
-const spendRows = (spends: Spend[], label: (key: string) => string): TableRow[] =>
-  spends.map((spend) => ({
-    key: spend.key,
-    cells: { name: label(spend.key), runs: spend.runs, cost: formatMoney(spend.costUsd) }
-  }))
-
-const spendColumns = (nameLabel: string, tr: Translate) =>
-  [
-    { key: 'name', label: nameLabel },
-    { key: 'runs', label: tr('spend.col.runs'), align: 'end' },
-    { key: 'cost', label: tr('spend.col.cost'), align: 'end' }
-  ] as const
-
-const taskColumns = (tr: Translate) =>
-  [
-    { key: 'task', label: tr('spend.col.task') },
-    { key: 'runs', label: tr('spend.col.runs'), align: 'end' },
-    { key: 'cost', label: tr('spend.col.cost'), align: 'end' },
-    { key: 'cacheRead', label: tr('spend.col.cacheRead'), align: 'end', hideBelow: 'md' },
-    { key: 'output', label: tr('spend.col.output'), align: 'end', hideBelow: 'md' },
-    { key: 'minutes', label: tr('spend.col.minutes'), align: 'end', hideBelow: 'sm' },
-    { key: 'failedChecks', label: tr('spend.col.failedChecks'), align: 'end', hideBelow: 'sm' },
-    { key: 'escalated', label: tr('spend.col.escalated'), align: 'end', hideBelow: 'sm' }
-  ] as const
-
-const taskRows = (spends: Spend[], locale: Locale): TableRow[] =>
-  spends.map((spend) => ({
-    key: spend.key,
-    cells: {
-      task: formatSpendKey(spend.key, locale),
-      runs: spend.runs,
-      cost: formatMoney(spend.costUsd),
-      cacheRead: formatTokens(spend.cacheReadTokens),
-      output: formatTokens(spend.outputTokens),
-      minutes: formatMinutes(spend.durationMs),
-      failedChecks: spend.checkFailures,
-      escalated: spend.escalated
-    }
-  }))
-
-const totalText = (total: Spend, tr: Translate): string =>
-  tr('spend.totalCostInRuns', { cost: formatMoney(total.costUsd), count: total.runs })
-
-function ChangeRuns({ locale, tr }: { locale: Locale; tr: Translate }) {
-  const detail = read(spendDetail)
-  if (detail === null) {
-    return <Spinner label={tr('spend.readingRuns')} />
-  }
-  const modelCols = spendColumns(tr('spend.col.model'), tr)
-  const agentCols = spendColumns(tr('spend.col.agent'), tr)
-  return (
-    <Stack gap="md">
-      <Text>{tr('spend.runsSummary', { total: totalText(detail.total, tr) })}</Text>
-      <Table label={tr('spend.byTaskTable')} columns={taskColumns(tr)} rows={taskRows(detail.byTask, locale)} />
-      <Table
-        label={tr('spend.byModelTable')}
-        columns={modelCols}
-        rows={spendRows(detail.byModel, (key) => formatModelKey(key, locale))}
-      />
-      <Table
-        label={tr('spend.byAgentTable')}
-        columns={agentCols}
-        rows={spendRows(detail.byAgent, (key) => formatSpendKey(key, locale))}
-      />
-    </Stack>
-  )
-}
-
-const historyColumns = (tr: Translate) =>
-  [
-    { key: 'month', label: tr('spend.col.month') },
-    { key: 'runs', label: tr('spend.col.runs'), align: 'end' },
-    { key: 'cost', label: tr('spend.col.cost'), align: 'end' },
-    { key: 'cumulative', label: tr('spend.col.cumulative'), align: 'end' },
-    { key: 'models', label: tr('spend.col.topModels'), hideBelow: 'md' }
-  ] as const
-
-function monthRows(history: SpendHistory, locale: Locale): TableRow[] {
-  let running = 0
-  return history.months.map((month) => {
-    running += month.total.costUsd
-    return {
-      key: month.month,
-      cells: {
-        month: formatSpendKey(month.month, locale),
-        runs: month.total.runs,
-        cost: formatMoney(month.total.costUsd),
-        cumulative: formatMoney(running),
-        models: month.byModel
-          .slice(0, MODELS_ON_CARD)
-          .map((model) => `${formatModelKey(model.key, locale)} ${formatMoney(model.costUsd)}`)
-          .join(', ')
-      }
-    }
-  })
-}
-
-function SpendHistoryBlock({ locale, tr }: { locale: Locale; tr: Translate }) {
-  const history = read(spendHistoryData)
-  if (history === null) {
-    return <Spinner label={tr('spend.addingUp')} />
-  }
-  if (history.total.runs === 0) {
-    return <Text muted size="xs">{tr('spend.noRunsFound')}</Text>
-  }
-  const modelCols = spendColumns(tr('spend.col.model'), tr)
-  return (
-    <Stack gap="sm">
-      <Text>{tr('spend.allChangesSummary', { total: totalText(history.total, tr) })}</Text>
-      <Table
-        label={tr('spend.spendByModelTable')}
-        columns={modelCols}
-        rows={spendRows(history.byModel, (key) => formatModelKey(key, locale))}
-      />
-      <Table label={tr('spend.spendByMonthTable')} columns={historyColumns(tr)} rows={monthRows(history, locale)} />
     </Stack>
   )
 }
@@ -2145,24 +2110,19 @@ function ActiveTaskCockpit({
           {readyForVerification ? <Text muted size="xs">{tr('taskCard.readyForVerification')}</Text> : null}
           {task.resume ? <Text size="sm">{tr('taskCard.resumePrefix', { resume: task.resume })}</Text> : null}
           <PullRequestsBlock task={task} pending={snap.pullRequestsPending} tr={tr} />
-          {task.spend ? <Text muted size="xs">{spendLine(task.spend, locale)}</Text> : null}
         </Box>
         <Tabs label={tr('taskCard.inspectorLabel')} value={showing} onChange={switchTab}>
           <InspectorTab value="specs" label={tr('taskCard.specsTab')}>
             <SpecsTab ref={ref} task={task} chatBlocker={chatBlocker} tr={tr} />
           </InspectorTab>
           <InspectorTab value="tasks" label={tr('taskCard.tasksTab')}>
-            <TasksTab ref={ref} task={task} procBlocker={inspectorBlocker('apply')} chatBlocker={chatBlocker} tr={tr} />
+            <TasksTab ref={ref} task={task} procBlocker={inspectorBlocker('apply')} chatBlocker={chatBlocker}
+              locale={locale} tr={tr} />
           </InspectorTab>
           {hasReview ? (
             <InspectorTab value="review" label={tr('taskCard.reviewTab', { count: task.checkpoints.length })}>
               <PointsToReview ref={ref} checkpoints={task.checkpoints} chatBlocker={chatBlocker} tr={tr}
                 procBlocker={inspectorBlocker('update')} />
-            </InspectorTab>
-          ) : null}
-          {tabAvailable('runs', task) ? (
-            <InspectorTab value="runs" label={tr(hasReview ? 'taskCard.shortRunsTab' : 'taskCard.runsTab')}>
-              <ChangeRuns locale={locale} tr={tr} />
             </InspectorTab>
           ) : null}
         </Tabs>
@@ -2189,7 +2149,6 @@ export default function Panel() {
   const ticket = snap?.task?.ticket ?? snap?.emptyStart?.ticket ?? null
   const heading = snap?.workspaceName ?? 'OpenSpec'
   const expanded = !!snap?.workspaceId && read(expandedWorkspace) === snap.workspaceId
-  const shown = read(spendShown)
 
   return (
     <Stack gap="md">
@@ -2235,14 +2194,7 @@ export default function Panel() {
           {ticket && ticket.key !== heading ? (
             ticket.url ? <Link href={ticket.url}>{ticket.key}</Link> : <Badge tone="accent">{ticket.key}</Badge>
           ) : null}
-          <Row gap="xs" wrap align="center">
-            {snap?.spendEnabled ? (
-              <Button size="sm" variant={shown ? 'solid' : 'outline'} icon="bar-chart-3" tooltip={tr('header.spendTooltip')} onPress={toggleSpend}>
-                {tr('header.spendButton')}
-              </Button>
-            ) : null}
-            <VersionButton tr={tr} />
-          </Row>
+          <VersionButton tr={tr} />
         </Row>
       </Stack>
 
@@ -2259,7 +2211,6 @@ export default function Panel() {
       {read(notice) ? <Text muted size="xs">{read(notice)}</Text> : null}
       <PreparedChatSnippet tr={tr} />
       {read(versionShown) ? <VersionCard locale={locale} tr={tr} /> : null}
-      {snap?.spendEnabled && shown ? <SpendHistoryBlock locale={locale} tr={tr} /> : null}
 
       {!snap ? (
         read(failure) ? null : <Spinner label={tr('header.loading')} />

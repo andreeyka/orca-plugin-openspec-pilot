@@ -336,7 +336,7 @@ The panel SHALL keep workspace identity, mode, refresh and all five stage labels
 #### Scenario: A long branch in a narrow header
 - **WHEN** the sidebar is 320 px wide and the workspace and branch names are long
 - **THEN** the branch has a visible Git marker and the mode and refresh controls stay at the right
-- **AND** shortened labels retain access to their full text and optional ticket and Spend controls remain reachable
+- **AND** shortened labels retain access to their full text and the optional ticket control remains reachable
 
 #### Scenario: Progress labels fit without splitting words
 - **WHEN** the stage display is shown at 320, 375 or 450 px

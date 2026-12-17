@@ -15,7 +15,7 @@ import {
   ticketOf,
   type Files
 } from './changes'
-import { CONFIG_FILE, parseConfig, type BoardConfig } from './config'
+import { CONFIG_FILE, parseConfig, type BoardConfig, type RunsRule } from './config'
 import { createTranslator, resolveLocale, t, type Locale, type MessageKey, type Translate } from './i18n/index'
 import {
   artifactViews,
@@ -52,7 +52,7 @@ import type {
 } from './protocol'
 import { branchPullRequestFinder, mentionsKey, type Runner } from './pull-requests'
 import { collectCheckpoints, parseChangeArtifacts } from './spec-parser'
-import { changeSpend, changeSpendDetail, parseRuns, spendHistory, type RunRow } from './spend'
+import { parseRuns, taskDurations, wantsHistory, workTime } from './work-time'
 import {
   archivesOfChange,
   belongsToChange,
@@ -124,6 +124,10 @@ interface TaskState {
 
 const OPENSPEC = 'openspec'
 const RUNS_EXTENSION = '.jsonl'
+// Other changes' run logs change rarely, so their task durations are read at most this often.
+const HISTORY_TTL_MS = 5 * 60_000
+// Only the most recent archived changes say how long a task takes now.
+const HISTORY_CHANGES = 30
 const LOCK_PREFIX = 'workspace-lock:'
 const DRIFT_THRESHOLD_MS = 2_000
 const GIT_TIMEOUT_MS = 5_000
@@ -572,7 +576,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
           emptyStart: null,
           task: null,
           problems: located.missing ? [] : [located.message],
-          spendEnabled: false,
           pullRequestsPending: false,
           checkedAt: Date.now()
         }
@@ -625,7 +628,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
           emptyStart,
           task: null,
           problems: located.problems,
-          spendEnabled: located.config.runs !== null,
           pullRequestsPending: false,
           checkedAt: Date.now()
         }
@@ -742,6 +744,17 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         })
 
     const tasks = countTasks(parsed.packages)
+    const taskStates = parsed.packages.flatMap((pkg) => pkg.tasks)
+    const runRows = parseRuns(runsText ?? '')
+    const time = located.config.runs && fullDir
+      ? workTime({
+          rows: runRows,
+          tasks: taskStates,
+          history: wantsHistory(runRows, taskStates)
+            ? await historyDurations(located, located.config.runs, query?.fresh === true)
+            : []
+        })
+      : null
     const step = pilotStepOf({
       archived,
       status,
@@ -777,7 +790,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       ticket,
       pullRequests,
       pullRequestsUnknown,
-      spend: runsText === null ? null : changeSpend(parseRuns(runsText)),
+      time,
       checkpoints,
       parsed,
       procedures,
@@ -805,7 +818,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         emptyStart: null,
         task,
         problems: located.problems,
-        spendEnabled: located.config.runs !== null,
         pullRequestsPending,
         checkedAt: Date.now()
       }
@@ -819,12 +831,16 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     return (await inspect(query, searchPullRequests)).snapshot
   }
 
-  async function historyRows(located: Located, file: string, folders: string[]): Promise<RunRow[]> {
-    const changesPath = `${located.root}/changes`
-    const active = (await listChanges(io, located.root)) ?? []
-    const archived = (await listArchivedChanges(io, located.root)).map((name) => `${ARCHIVE}/${name}`)
-    const paths = [...active, ...archived].map((name) => `${changesPath}/${name}/${file}`)
-    for (const folder of folders) {
+  // What a task took in archived changes and in the configured folders, each log counted on its own.
+  let taskHistory: { root: string; at: number; durations: number[] } | null = null
+
+  async function historyDurations(located: Located, runs: RunsRule, fresh: boolean): Promise<number[]> {
+    if (taskHistory && taskHistory.root === located.root && !fresh && Date.now() - taskHistory.at < HISTORY_TTL_MS) {
+      return taskHistory.durations
+    }
+    const archived = (await listArchivedChanges(io, located.root)).sort().reverse().slice(0, HISTORY_CHANGES)
+    const paths = archived.map((name) => `${located.root}/changes/${ARCHIVE}/${name}/${runs.file}`)
+    for (const folder of runs.folders) {
       const entries = (await io.list(`${located.workspace.path}/${folder}`)) ?? []
       for (const entry of entries) {
         if (!entry.directory && entry.name.endsWith(RUNS_EXTENSION)) {
@@ -833,7 +849,9 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       }
     }
     const texts = await Promise.all(paths.map((path) => io.text(path)))
-    return texts.flatMap((text) => (text === null ? [] : parseRuns(text)))
+    const durations = texts.flatMap((text) => (text === null ? [] : [...taskDurations(parseRuns(text)).values()]))
+    taskHistory = { root: located.root, at: Date.now(), durations }
+    return durations
   }
 
   // Looking a change up never binds it: a file opens only for the change the
@@ -1118,26 +1136,6 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       }
     }
     return { sent: true, focused, message: tr('worker.preparedInChat', { file: fileWithinChange }) }
-  })
-
-  orca.panels.handle('change.spend', async (ref) => {
-    const found = await targetOf(ref)
-    const runs = found?.located.config.runs
-    const directory = found?.target.directory
-    const text =
-      found && directory && runs ? await io.text(`${found.located.root}/${directory}/${runs.file}`) : null
-    return { spend: text === null ? null : changeSpendDetail(parseRuns(text)) }
-  })
-
-  orca.panels.handle('spend.history', async () => {
-    const located = await locate()
-    const runs = typeof located === 'string' ? null : located.config.runs
-    return {
-      history:
-        typeof located === 'string' || !runs
-          ? null
-          : spendHistory(await historyRows(located, runs.file, runs.folders))
-    }
   })
 
   return () => {

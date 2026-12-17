@@ -2,22 +2,37 @@
 
 ## Purpose
 
-Displays specifications, design decisions, task packages, review checkpoints and child worker status. The inspector prepares discussion references separately from the message composer used to review plan updates and individual tasks.
+Displays specifications, design decisions, task packages, review checkpoints, agent work time and child worker status. The inspector prepares discussion references separately from the message composer used to review plan updates and individual tasks.
 
 ## Requirements
 
 ### Requirement: Structured specification and design card display
-The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md` into structured cards inside a dedicated `Specs` tab alongside `Tasks`, a conditional `Review` tab and optional `Agent runs`, omitting any in-panel raw markdown file-picker tab (`Files`) while providing one-click `Open in editor` buttons to open artifacts in Orca's editor.
+The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md` into a `Specs` tab alongside `Tasks` and a conditional `Review` tab, with no in-panel file-picker tab (`Files`) and with `Open in editor` buttons for the artifacts. The `Specs` tab SHALL lead with a verdict and counters, list each capability as a row that opens to its requirement names, and show the proposal, requirement text, scenarios and decisions only on request.
 
 #### Scenario: Viewing delta requirements during plan review
 - **WHEN** a change in `build-plan` or `review-plan` contains `specs/webhooks/spec.md` with an `ADDED` requirement and scenarios
-- **THEN** the `Specs` tab opens by default, renders the requirement with its delta badge, collapsible `WHEN`/`THEN` scenarios, linked task count, and `Open in editor` action, and no `Files` tab is rendered in the inspector
+- **THEN** the `Specs` tab opens by default and lists the requirement by name under its capability, with a mark for its delta kind
+- **AND** its delta badge, text and `WHEN`/`THEN` scenarios appear when the user asks for its details
+- **AND** the capability offers `Open in editor` for its spec file and no `Files` tab is rendered in the inspector
+
+#### Scenario: The plan at a glance
+- **WHEN** the `Specs` tab shows a change with parsed planning documents
+- **THEN** counters give the number of requirements with how many are added, modified and removed, the number of scenarios and the number of decisions
+- **AND** the proposal, each capability and the decisions are rows that open on a press, and the only capability of a change starts open
+- **AND** a declared capability without requirements is a row that does not open
+- **AND** the tab says nothing about tasks or task coverage
+
+#### Scenario: Verdict above the content
+- **WHEN** the `Specs` or `Tasks` tab is shown
+- **THEN** a verdict gives the number of findings that concern that tab with a count for each kind, or says that nothing needs attention
+- **AND** the verdict keeps the same height with zero, one or many findings
+- **AND** its button opens the `Review` tab, where the findings themselves are listed
 
 #### Scenario: Summary and navigation
 - **WHEN** the panel displays a change with planning artifacts and task progress
 - **THEN** the overall task count appears in one row with the task progress bar below the change name, and a change without tasks shows neither
 - **AND** the inspector tabs immediately follow the summary with no list of findings between them
-- **AND** one shared surface contains the summary, tabs, divider and selected content, including on a narrow panel with all four tabs
+- **AND** one shared surface contains the summary, tabs, divider and selected content, including on a narrow panel with all three tabs
 - **AND** the count is not repeated on the Tasks tab when space is tight
 
 #### Scenario: Ready for verification
@@ -28,7 +43,6 @@ The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md
 #### Scenario: Review appears without taking focus
 - **WHEN** a change with no findings acquires eight findings during refresh
 - **THEN** Review (8) appears after Specs and Tasks without changing the active tab or the workflow stage
-- **AND** the user can still reach Agent runs when spend data exists, including in a narrow panel
 
 #### Scenario: The last finding clears
 - **WHEN** a refresh leaves zero findings, including on the Review plan stage
@@ -81,7 +95,8 @@ The system SHALL present pre-code findings in a non-alarmist localized section (
 #### Scenario: Many advisory findings
 - **WHEN** seven requirements have no task and one finding reports older tasks
 - **THEN** Review (8) groups related findings by kind and shows each group count, with access to every detail and its available actions
-- **AND** these eight findings alone do not disable implementation or occupy the area above Specs or Tasks
+- **AND** a group lists its first five findings and offers to show the rest
+- **AND** these eight findings alone do not disable implementation, and above Specs and Tasks they appear only as counts in the verdict
 
 #### Scenario: Different restrictions for different actions
 - **WHEN** some findings prevent implementation or parallel dispatch
@@ -156,6 +171,31 @@ While a change is in implementation, the `Tasks` view SHALL list any local child
 #### Scenario: Parallel child worktrees are running tasks
 - **WHEN** `workspace.list` with status reports child workspaces matching the current task's branch or key
 - **THEN** the `Tasks` tab displays each child workspace's name and current status (`working`, `permission`, `done`, `active`, or `inactive`)
+
+### Requirement: Agent work time from the run log
+When `runs` is set in `openspec/board.json`, the worker SHALL read run durations from the change's run log, and the `Tasks` tab SHALL show how long the agent has worked on the change and an estimate of how long the open tasks will take. The estimate SHALL be the number of open tasks at the mean time of a finished task, given with a range. Without `runs` the worker SHALL read no run log and the panel SHALL show no time.
+
+#### Scenario: A change with finished tasks
+- **WHEN** the run log records durations for at least three checked tasks and other tasks are open
+- **THEN** the `Tasks` tab shows the estimated time left with its range, and the time spent so far as the sum of every recorded run
+- **AND** the estimate rests on this change's finished tasks alone
+
+#### Scenario: A change that has just started
+- **WHEN** fewer than three checked tasks of the change have a recorded duration and tasks are open
+- **THEN** the estimate also counts the task times in the run logs of the most recently archived changes and in the folders listed in `runs.folders`
+- **AND** with no finished task to go by, a dash stands in place of the estimate with a note that it appears after the first finished task
+
+#### Scenario: A finished change
+- **WHEN** every task is checked and the run log records durations
+- **THEN** the `Tasks` tab shows the time spent and no estimate
+
+#### Scenario: A run without a duration
+- **WHEN** a line of the run log is not a JSON object or carries no positive `durationMs`
+- **THEN** the line is skipped and the remaining lines still count
+
+#### Scenario: No run log configured
+- **WHEN** `runs` is not set in `openspec/board.json`
+- **THEN** the `Tasks` tab shows no time and no cost, token or run tables appear anywhere in the panel
 
 ### Requirement: Reviewable inspector actions
 The inspector SHALL send reconciliation and single-task actions under the same rules as stage actions: on the first press where no review is required, otherwise through the shared action composer. Submission SHALL use the current destination, the active change and an eligible action or open task. A first-press outcome SHALL also appear beside the button that sent it.

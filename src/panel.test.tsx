@@ -2,7 +2,7 @@ import { assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
 import type {
   ActiveTaskView, AgentModel, ChatContext, ChatTarget, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
-  Spend, WorkspaceQueryInput, WorkspaceSnapshot
+  WorkspaceQueryInput, WorkspaceSnapshot, WorkTime
 } from './protocol'
 
 const CLEAN_PREFLIGHT: PreflightReport = {
@@ -43,7 +43,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
       }
     ],
     pullRequestsUnknown: false,
-    spend: null,
+    time: null,
     checkpoints: [
       {
         id: 'open-question-0',
@@ -152,7 +152,6 @@ function makeSnapshot(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnap
     emptyStart: null,
     task: makeTask(),
     problems: [],
-    spendEnabled: false,
     pullRequestsPending: false,
     checkedAt: 0,
     ...overrides
@@ -171,36 +170,7 @@ function assertZeroTextInputsAndNoFilesTab(view: TestPanel): void {
   assert.deepEqual(view.refusals, [])
 }
 
-const spend = (key: string, runs: number, costUsd: number): Spend => ({
-  key,
-  runs,
-  costUsd,
-  inputTokens: 0,
-  cacheWriteTokens: 0,
-  cacheReadTokens: 58367,
-  outputTokens: 1_200_000,
-  durationMs: 90_000,
-  checkFailures: 1,
-  escalated: 2
-})
-
-const MODELS = [spend('claude-sonnet-5-5', 3, 7.1), spend('claude-fable-5-2', 2, 4.9), spend('claude-haiku-5-5', 4, 0.4)]
-
-const DETAIL = {
-  total: spend('total', 9, 12.4),
-  byModel: MODELS,
-  byTask: [spend('1.2', 2, 1.5), spend('1.10', 3, 9.9), spend('no task', 4, 1)],
-  byAgent: [spend('main', 5, 11), spend('Explore', 4, 1.4)]
-}
-
-const HISTORY = {
-  total: spend('total', 14, 15.4),
-  byModel: MODELS,
-  months: [
-    { month: '2026-01', total: spend('2026-01', 5, 3), byModel: [spend('claude-haiku-5-5', 5, 3)] },
-    { month: '2026-02', total: spend('2026-02', 9, 12.4), byModel: MODELS }
-  ]
-}
+const MINUTE = 60_000
 
 interface HostSetup {
   dispatched?: unknown[]
@@ -261,8 +231,6 @@ function hostWith(options: HostSetup = {}) {
         dispatched.push({ kind: 'edit', input })
         return { opened: true, message: `Opened ${input.path}` }
       },
-      'change.spend': () => ({ spend: DETAIL }),
-      'spend.history': () => ({ history: HISTORY }),
       'message.send': (input): SendResult | Promise<SendResult> => {
         dispatched.push({ kind: input.intent.kind, input })
         if (options.onSend) return options.onSend(input)
@@ -401,12 +369,43 @@ test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, 
   assert.equal(view.find({ label: 'Workspace chat' }), null)
   assert.ok(view.find({ type: 'Text', text: 'feat/proj-7-dark-mode' }))
 
+  // Specs says what needs attention and how much the plan holds; findings and task coverage live elsewhere.
   assert.equal(view.find({ text: /Open question to settle/ }), null)
-  assert.ok(view.find({ text: 'Covered by 1.1, 1.2' }))
-  assert.ok(view.find({ text: 'No task yet' }))
-  assert.ok(view.find({ text: 'Store theme token set in CSS custom properties' }))
+  assert.equal(view.find({ text: /Covered by|No task/ }), null)
+  assert.ok(view.find({ text: 'needs attention' }))
+  assert.ok(view.find({ type: 'Badge', text: 'Questions 1' }))
+  assert.equal(view.find({ type: 'Box', testId: 'verdict' })?.text.includes('1'), true)
+  for (const label of ['requirements', 'scenario', 'decision']) {
+    assert.equal(view.find({ type: 'Text', text: label })?.props.truncate, true, label)
+  }
+  assert.equal(view.find({ text: '+1' })?.props.tone, 'success')
+  assert.equal(view.find({ text: '~1' })?.props.tone, 'accent')
 
-  await view.select({ label: 'Inspector' }, 'review')
+  // The only capability starts open: requirement names with a delta mark, and the text on request.
+  assert.equal(view.find({ type: 'Text', text: '+' })?.props.tone, 'success')
+  assert.ok(view.find({ text: 'High Contrast Mode' }))
+  assert.equal(view.find({ text: /persist the chosen theme/ }), null)
+  await view.press({ label: 'Details for Theme Persistence' })
+  assert.ok(view.find({ text: 'The app SHALL persist the chosen theme across reloads.' }))
+  assert.ok(view.find({ text: 'Reload preserves dark mode' }))
+  assert.ok(view.find({ type: 'Badge', text: 'ADDED' }))
+  await view.press({ label: 'Details for Theme Persistence' })
+  assert.equal(view.find({ text: 'Reload preserves dark mode' }), null)
+  await view.toggle({ type: 'Collapsible', label: 'dark-theme' })
+  assert.equal(view.find({ text: 'High Contrast Mode' }), null)
+
+  // The proposal and the decisions open on request.
+  assert.equal(view.find({ text: 'People working late need a low-glare theme.' }), null)
+  await view.toggle({ type: 'Collapsible', label: 'Proposal' })
+  assert.ok(view.find({ text: 'People working late need a low-glare theme.' }))
+  assert.equal(view.find({ text: 'Store theme token set in CSS custom properties' }), null)
+  await view.toggle({ type: 'Collapsible', label: 'Decisions' })
+  assert.ok(view.find({ text: 'Store theme token set in CSS custom properties' }))
+  await view.toggle({ type: 'Collapsible', label: 'Proposal' })
+  await view.toggle({ type: 'Collapsible', label: 'Decisions' })
+
+  await view.press({ text: 'View' })
+  assert.equal(view.find({ label: 'Inspector' })?.props.value, 'review')
   assert.ok(view.find({ text: /Open question to settle/ }))
   await view.press({ text: 'Reconcile' })
   assert.deepEqual(dispatched, [])
@@ -420,7 +419,7 @@ test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, 
     }
   })
 
-  const toChatButtons = view.findAll({ text: 'To chat ↗' })
+  const toChatButtons = view.findAll({ type: 'IconButton', label: 'To chat ↗' })
   assert.equal(toChatButtons.length, 2)
   await view.press(toChatButtons[0])
   assert.deepEqual(dispatched[1], {
@@ -440,14 +439,12 @@ test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, 
 })
 
 test('the summary, tab strip and selected sections share a single inspector surface', async () => {
-  const view = await mount(panel, { host: hostWith({ snapshot: makeSnapshot({
-    task: makeTask({ spend: { total: spend('total', 9, 12.4), byModel: MODELS } })
-  }) }) })
+  const view = await mount(panel, { host: hostWith() })
   const inspector = { type: 'Box', testId: 'change-inspector' }
   const tabs = { type: 'Tabs', label: 'Inspector' }
   const content = {
-    specs: 'Proposal', tasks: '1.1 store the flag', review: 'Should dark mode follow prefers-color-scheme on first launch?',
-    runs: 'Agent runs: $12.40 in 9 runs'
+    specs: 'Theme Persistence', tasks: '1.1 store the flag',
+    review: 'Should dark mode follow prefers-color-scheme on first launch?'
   }
   for (const [tab, expected] of Object.entries(content)) {
     await view.select(tabs, tab)
@@ -599,10 +596,21 @@ test('Review follows findings without stealing a manual selection or leaving an 
   assert.equal(selected(), 'tasks')
   assert.equal(view.find({ text: 'Uncovered 0' }), null)
   assert.ok(view.find({ label: 'Review (8)' }))
-  await view.select(tabs, 'review')
-  assert.equal(view.findAll({ type: 'Callout' }).length, 2)
+  // Tasks counts its own findings by kind and leads to Review; the list opens there, five of a kind at first.
+  assert.ok(view.find({ text: 'need attention' }))
+  assert.ok(view.find({ type: 'Badge', text: 'No task 7' }))
+  assert.ok(view.find({ type: 'Badge', text: 'Outdated tasks 1' }))
+  await view.press({ text: 'View' })
+  assert.equal(selected(), 'review')
+  assert.equal(view.findAll({ type: 'Callout' }).length, 0)
+  assert.ok(view.find({ type: 'Badge', text: '7' }))
+  assert.ok(view.find({ text: 'Older tasks' }))
+  assert.equal(view.findAll({ text: /^Uncovered / }).length, 5)
+  await view.press({ text: 'Show 2 more' })
   assert.equal(view.findAll({ text: /^Uncovered / }).length, 7)
-  assert.equal(view.findAll({ text: 'Open in editor' }).length, 7)
+  assert.equal(view.findAll({ type: 'IconButton', label: 'Open in editor' }).length, 7)
+  await view.press({ text: 'Show fewer' })
+  assert.equal(view.findAll({ text: /^Uncovered / }).length, 5)
   assert.equal(view.findAll({ text: 'Reconcile' }).length, 1)
   task = makeTask({ step: 'apply', checkpoints: [] })
   await view.press({ label: 'Refresh' })
@@ -630,8 +638,8 @@ test('blockers lead to Review with the right count and no ambiguous file action'
   assert.ok(view.find({ text: 'Review 1 blocking issue' }))
   await view.press({ text: 'Review 2 blocking issues' })
   assert.equal(view.find({ label: 'Inspector' })?.props.value, 'review')
-  assert.equal(view.find({ text: 'Open in editor' }), null)
-  assert.equal(view.find({ text: 'To chat ↗' }), null)
+  assert.equal(view.find({ type: 'IconButton', label: 'Open in editor' }), null)
+  assert.equal(view.find({ type: 'IconButton', label: 'To chat ↗' }), null)
   assert.equal(view.find({ text: 'Reconcile' })?.disabled, false)
   await view.unmount()
 })
@@ -753,7 +761,7 @@ test('native chat is selected by Orca ID, accepts a note and leaves To chat as a
       command: '/openspec-apply-change proj-7-dark-mode', note: 'Keep the tests', locale: 'en'
     }
   })
-  await view.press(view.findAll({ text: 'To chat ↗' })[0])
+  await view.press({ label: 'Target Theme Persistence in chat' })
   assert.ok(view.find({ text: /Ready for Orca chat/ }))
   await view.press({ text: 'Dismiss' })
   assert.equal(view.find({ text: /Ready for Orca chat/ }), null)
@@ -1200,40 +1208,43 @@ test('pending pull requests show progress first and recover cleanly if workspace
   await failedView.unmount()
 })
 
-test('Agent runs tab and Spend history render tables when enabled and stay hidden when disabled', async () => {
-  const offView = await mount(panel, { host: hostWith() })
+test('agent time shows on Tasks when the board reads a run log, and nowhere without one', async () => {
+  const offView = await mount(panel, { host: hostWith({ snapshot: makeSnapshot({ task: makeTask({ step: 'apply' }) }) }) })
+  assert.equal(offView.find({ label: 'Inspector' })?.props.value, 'tasks')
+  assert.equal(offView.find({ text: 'agent time left' }), null)
+  assert.equal(offView.find({ text: 'spent so far' }), null)
   assert.equal(offView.find({ text: 'Spend' }), null)
-  assert.equal(offView.find({ text: /^Agent runs:/ }), null)
+  assert.deepEqual(offView.findAll({ type: 'Tab' }).map(tab => tab.label), ['Specs', 'Tasks', 'Review (2)'])
   await offView.unmount()
 
-  const withSpend = makeSnapshot({
-    spendEnabled: true,
-    task: makeTask({ spend: { total: spend('total', 9, 12.4), byModel: MODELS } })
-  })
-  const view = await mount(panel, { host: hostWith({ snapshot: withSpend }) })
+  let time: WorkTime = { spentMs: 24 * MINUTE, remainingTasks: 1, estimate: { ms: 50 * MINUTE, lowMs: 35 * MINUTE, highMs: 55 * MINUTE } }
+  const view = await mount(panel, { host: hostWith({ snapshot: () => makeSnapshot({ task: makeTask({ step: 'apply', time }) }) }) })
   assertZeroTextInputsAndNoFilesTab(view)
+  assert.ok(view.find({ type: 'Heading', text: '~50 min' }))
+  assert.ok(view.find({ text: '35–55 min' }))
+  assert.ok(view.find({ text: 'agent time left' }))
+  assert.ok(view.find({ type: 'Heading', text: '24 min' }))
+  assert.ok(view.find({ text: 'spent so far' }))
+  // The tiles sit under the verdict and above the task list
+  const shown = view.findAll({ type: 'Text' }).map((text) => text.text)
+  const order = ['needs attention', 'agent time left', '1.1 store the flag'].map((text) => shown.indexOf(text))
+  assert.ok(order[0] >= 0 && order[0] < order[1] && order[1] < order[2], order.join(' '))
 
-  assert.ok(view.find({ text: 'Agent runs: $12.40 · sonnet-5-5 $7.10 · fable-5-2 $4.90 · haiku-5-5 $0.40' }))
+  // Before a task has finished there is nothing to go by
+  time = { spentMs: 0, remainingTasks: 2, estimate: null }
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.findAll({ type: 'Heading', text: '—' }).length, 2)
+  assert.ok(view.find({ text: 'after the first finished task' }))
 
-  assert.deepEqual(view.findAll({ type: 'Tab' }).map(tab => tab.label), ['Specs', 'Tasks', 'Review (2)', 'Runs'])
-  await view.select({ label: 'Inspector' }, 'runs')
-  const byTask = view.find({ type: 'Table', label: 'Agent runs by task' })
-  assert.equal((byTask?.props.rows as unknown[]).length, 3)
-  const byModel = view.find({ type: 'Table', label: 'Agent runs by model' })
-  assert.equal((byModel?.props.rows as { cells: { name: string } }[])[0].cells.name, 'sonnet-5-5')
-  const byAgent = view.find({ type: 'Table', label: 'Agent runs by agent type' })
-  assert.deepEqual(byAgent?.props.rows, [
-    { key: 'main', cells: { name: 'main', runs: 5, cost: '$11.00' } },
-    { key: 'Explore', cells: { name: 'Explore', runs: 4, cost: '$1.40' } }
-  ])
+  // A finished change keeps what it took
+  time = { spentMs: 90 * MINUTE, remainingTasks: 0, estimate: null }
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.find({ text: 'agent time left' }), null)
+  assert.ok(view.find({ type: 'Heading', text: '1 h 30 min' }))
 
-  await view.press({ text: 'Spend' })
-  assert.ok(view.find({ text: 'Agent spend, all changes: $15.40 in 14 runs' }))
-  const months = view.find({ type: 'Table', label: 'Spend by month' })
-  assert.equal((months?.props.rows as unknown[]).length, 2)
-  await view.press({ text: 'Spend' })
-  assert.equal(view.find({ type: 'Table', label: 'Spend by month' }), null)
-
+  time = { spentMs: 0, remainingTasks: 0, estimate: null }
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.find({ text: 'spent so far' }), null)
   await view.unmount()
 })
 
@@ -1397,7 +1408,7 @@ test('preparing a reference preserves a draft and a removed action prevents subm
   await view.press({ text: 'Start implementation' })
   const field = { label: 'Additional instructions' }
   await view.type(field, 'Use the existing tokens')
-  await view.press(view.findAll({ text: 'To chat ↗' })[0])
+  await view.press({ label: 'Target Theme Persistence in chat' })
   assert.ok(view.find({ text: /Ready for Orca chat/ }))
   assert.equal(view.valueOf(field), 'Use the existing tokens')
   task = makeTask({ procedures: [], step: 'build-plan' })
@@ -1449,7 +1460,7 @@ test('a busy chat offers a queue hint only before an eligible submission', async
   assert.ok(view.find({ type: 'Card', text: /Sent to chat/ }))
   assert.equal(view.findAll({ type: 'Callout', text: /retry saving/ }).length, 1)
   await view.press({ text: 'Open in editor' })
-  assert.ok(view.find({ text: /Opened proposal/ }))
+  assert.ok(view.find({ text: /Opened specs\/dark-theme\/spec\.md/ }))
   assert.ok(view.find({ text: 'Sent to chat.' }))
   lockPending = false
   await view.press({ label: 'Refresh' })
@@ -1640,11 +1651,11 @@ test('the title from the chat tab gets its own expandable line and follows renam
   await view.unmount()
 })
 
-test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Superpowers banner, and keeps prompts/pointers English', async () => {
+test('Russian locale localizes stages, tooltips, hybrid tokens, agent time, Superpowers banner, and keeps prompts/pointers English', async () => {
   const dispatched: unknown[] = []
   const seenLocales: (string | undefined)[] = []
   const ruTask = makeTask({
-    spend: { total: DETAIL.total, byModel: MODELS },
+    time: { spentMs: 24 * MINUTE, remainingTasks: 1, estimate: { ms: 50 * MINUTE, lowMs: 35 * MINUTE, highMs: 55 * MINUTE } },
     procedures: [
       {
         id: 'apply',
@@ -1663,7 +1674,7 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
       }
     ]
   })
-  const ruSnap = makeSnapshot({ spendEnabled: true, task: ruTask })
+  const ruSnap = makeSnapshot({ task: ruTask })
   const view = await mount(panel, {
     locale: 'ru-RU',
     host: hostWith({
@@ -1701,11 +1712,20 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
   )
   assert.ok(view.find({ type: 'IconButton', label: 'Решения' }))
   assert.ok(view.find({ type: 'IconButton', label: 'Задачи' }))
+  assert.deepEqual(view.findAll({ type: 'Tab' }).map(tab => tab.label), ['Спеки', 'Задачи', 'Замечания (2)'])
+  // The verdict, the counters and the sections speak Russian; delta names stay as OpenSpec writes them
+  assert.ok(view.find({ text: 'требует внимания' }))
+  assert.ok(view.find({ type: 'Badge', text: 'Вопросы 1' }))
+  assert.equal(view.find({ text: 'Смотреть' })?.props.tooltip, 'Открыть вкладку «Замечания» со всеми замечаниями')
+  for (const label of ['требования', 'сценарий', 'решение']) {
+    assert.ok(view.find({ type: 'Text', text: label }), label)
+  }
+  assert.equal(view.find({ type: 'Collapsible', label: 'dark-theme' })?.props.description, '2 требования')
+  assert.ok(view.find({ type: 'Collapsible', label: 'Описание' }))
+  assert.equal(view.find({ type: 'Collapsible', label: 'Решения' })?.props.description, '1 решение')
+  await view.press({ label: 'Подробности: Theme Persistence' })
   assert.ok(view.find({ type: 'Badge', text: 'ADDED' }))
-  assert.ok(view.find({ type: 'Badge', text: 'MODIFIED' }))
-  assert.deepEqual(view.findAll({ type: 'Tab' }).map(tab => tab.label), ['Спеки', 'Задачи', 'Замечания (2)', 'Траты'])
-  assert.ok(view.find({ text: 'Покрыто: 1.1, 1.2' }))
-  assert.ok(view.find({ text: 'Пока без задачи' }))
+  assert.equal(view.find({ type: 'Badge', text: 'MODIFIED' }), null)
 
   // Explanatory Russian tooltips (never raw Preview command)
   const applyBtn = view.find({ text: 'Начать реализацию' })
@@ -1737,8 +1757,8 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
 
   // "В чат ↗" keeps English pointer and shows Russian snippet chrome
   await view.select({ type: 'Tabs', label: 'Инспектор' }, 'review')
-  assert.match(String(view.find({ text: 'В чат ↗' })?.props.tooltip), /замечание/)
-  await view.press(view.findAll({ text: 'В чат ↗' })[0])
+  assert.match(String(view.find({ type: 'IconButton', label: 'В чат ↗' })?.props.tooltip), /замечание/)
+  await view.press(view.findAll({ type: 'IconButton', label: 'В чат ↗' })[0])
   assert.ok(view.find({ text: /Готово для вставки в чат Orca/ }))
   assert.equal(view.find({ type: 'CodeView' })?.props.code, 'Regarding design.md: ')
   await view.press({ text: 'Скрыть' })
@@ -1749,14 +1769,13 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
   assert.ok(view.find({ text: 'Покрывает: dark-theme/Theme Persistence' }))
   assert.ok(view.find({ text: 'Файлы: src/theme.ts, src/toggle.tsx' }))
 
-  // Spend tab & history localize pluralization and synthetic keys
-  await view.select({ type: 'Tabs', label: 'Инспектор' }, 'runs')
-  assert.ok(view.find({ text: 'Запуски агентов: $12.40 за 9 запусков' }))
-  const taskTable = view.find({ type: 'Table', label: 'Запуски агентов по задачам' })
-  const rows = (taskTable?.props.rows as { key: string; cells: Record<string, unknown> }[]) ?? []
-  assert.equal(rows.find((row) => row.key === 'no task')?.cells.task, 'без задачи')
-  await view.press({ text: 'Расходы' })
-  assert.ok(view.find({ text: 'Расходы агентов по всем изменениям: $15.40 за 14 запусков' }))
+  // Agent time speaks Russian on the Tasks tab, and nothing is left of spend
+  assert.ok(view.find({ type: 'Heading', text: '~50 мин' }))
+  assert.ok(view.find({ text: '35–55 мин' }))
+  assert.ok(view.find({ text: 'осталось агенту' }))
+  assert.ok(view.find({ type: 'Heading', text: '24 мин' }))
+  assert.ok(view.find({ text: 'уже ушло' }))
+  assert.equal(view.find({ text: 'Расходы' }), null)
 
   await view.unmount()
 

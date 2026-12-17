@@ -927,36 +927,45 @@ test('a single open task is translated for the target agent; completed or foreig
 
 const RUN_LINE = (fields: Record<string, unknown>): string => `${JSON.stringify(fields)}\n`
 
-test('spend detail and monthly history work across active, archived, and configured folders', async () => {
-  const spendTree = {
+const MINUTE = 60_000
+
+test('agent time comes from the run log, with other changes filling in until the change has its own tasks', async () => {
+  const archivedRuns = `${PATH}/openspec/changes/archive/2025-12-01-old/agent-runs.jsonl`
+  const tree: Record<string, string> = {
     ...TREE,
     [`${PATH}/openspec/board.json`]: JSON.stringify({
       ...JSON.parse(BOARD_JSON),
       runs: { folders: ['tmp/agent-runs'] }
     }),
     [`${CHANGE}/agent-runs.jsonl`]:
-      RUN_LINE({ at: '2026-01-10T10:00:00Z', model: 'claude-sonnet-5-5', agentType: 'main', task: '1.1', costUsd: 2 }) +
-      RUN_LINE({ at: '2026-01-11T10:00:00Z', model: 'claude-haiku-5-5', agentType: 'Explore', task: '1.2', costUsd: 0.5 }),
-    [`${PATH}/openspec/changes/archive/2025-12-01-old/agent-runs.jsonl`]: RUN_LINE({
-      at: '2025-12-05T10:00:00Z',
-      model: 'claude-sonnet-5-5',
-      costUsd: 1
-    }),
-    [`${PATH}/tmp/agent-runs/loose.jsonl`]: RUN_LINE({
-      at: '2026-02-01T10:00:00Z',
-      model: 'claude-haiku-5-5',
-      costUsd: 0.25
-    })
+      RUN_LINE({ task: '1.1', durationMs: 3 * MINUTE, costUsd: 2 }) +
+      RUN_LINE({ task: '1.1', durationMs: MINUTE }) +
+      RUN_LINE({ durationMs: MINUTE }) +
+      RUN_LINE({ task: '1.2', costUsd: 0.5 }),
+    [archivedRuns]: RUN_LINE({ task: '1.1', durationMs: 8 * MINUTE }),
+    [`${PATH}/tmp/agent-runs/loose.jsonl`]: RUN_LINE({ task: 'a', durationMs: 6 * MINUTE }),
+    [`${PATH}/tmp/agent-runs/notes.txt`]: RUN_LINE({ task: 'b', durationMs: 600 * MINUTE })
   }
-  const { host, main } = setUp({ tree: spendTree })
+  const { host, main } = setUp({ tree })
   const worker = await mountWorker(main, { host })
-  const snap = await worker.request('workspace.get', undefined)
-  assert.equal(snap.spendEnabled, true)
-  assert.equal(snap.task?.spend?.total.costUsd, 2.5)
-  const detail = await worker.request('change.spend', { workspaceId: 'w1', change: 'proj-7-dark-mode' })
-  assert.deepEqual(detail.spend?.byTask.map((t) => t.key), ['1.1', '1.2'])
-  const { history } = await worker.request('spend.history', undefined)
-  assert.equal(history?.total.costUsd, 3.75)
+  const time = async (fresh = false) => (await worker.request('workspace.get', { agent: null, fresh })).task?.time
+  // 1.1 is done and took 4 minutes; 1.2 is open and is estimated from 1.1 and the two other logs.
+  assert.deepEqual(await time(), { spentMs: 5 * MINUTE, remainingTasks: 1, estimate: { ms: 6 * MINUTE, lowMs: 4 * MINUTE, highMs: 8 * MINUTE } })
+
+  // Other changes are read again on a refresh, not on every look.
+  tree[archivedRuns] = RUN_LINE({ task: '1.1', durationMs: 20 * MINUTE })
+  assert.equal((await time())?.estimate?.ms, 6 * MINUTE)
+  assert.equal((await time(true))?.estimate?.ms, 10 * MINUTE)
+
+  tree[`${CHANGE}/tasks.md`] = TASKS_MD.replace('[ ]', '[x]')
+  assert.deepEqual(await time(true), { spentMs: 5 * MINUTE, remainingTasks: 0, estimate: null })
+  await worker.deactivate()
+})
+
+test('without a run log the change carries no time', async () => {
+  const { host, main } = setUp({ tree: { ...TREE, [`${CHANGE}/agent-runs.jsonl`]: RUN_LINE({ task: '1.1', durationMs: MINUTE }) } })
+  const worker = await mountWorker(main, { host })
+  assert.equal((await worker.request('workspace.get', undefined)).task?.time, null)
   await worker.deactivate()
 })
 

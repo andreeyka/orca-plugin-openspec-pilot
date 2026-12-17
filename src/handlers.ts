@@ -26,7 +26,7 @@ import {
 } from './openspec-cli'
 import { checkPreflight } from './preflight'
 import { instructionFor } from './message'
-import { chatContext, matchesWorkspaceId, sendToChat } from './orca-chat'
+import { chatContext, sendToChat } from './orca-chat'
 import { sameTarget } from './protocol'
 import type {
   ActiveTaskView,
@@ -118,7 +118,7 @@ function pickFocused(
   displayName: string
 ): WorkspaceRow | string {
   if (workspaceId) {
-    return workspaces.find((w) => matchesWorkspaceId(w, workspaceId)) ?? 'Orca did not list the focused workspace'
+    return workspaces.find((w) => w.id === workspaceId) ?? 'Orca did not list the focused workspace'
   }
   const named = workspaces.filter((w) => w.name === displayName)
   const exact = named.filter((w) => (w.branch ?? '') === branch)

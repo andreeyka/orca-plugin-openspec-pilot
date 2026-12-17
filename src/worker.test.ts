@@ -97,6 +97,7 @@ const BRANCH_PR_JSON = JSON.stringify([
 ])
 
 interface SetupOptions {
+  workspaceId?: string
   focusedId?: () => string
   agent?: string
   noAgent?: boolean
@@ -128,7 +129,7 @@ interface SetupOptions {
 
 const response = (result: unknown) => JSON.stringify({ ok: true, result })
 const chat = (agent: string, orcaSessionId: string) => ({
-  kind: 'chat', agent, title: 'Plan', state: 'working', hostId: 'local', worktreeId: 'w1', orcaSessionId
+  kind: 'chat', agent, title: 'Plan', state: 'working', hostId: 'local', worktreeId: `p1::${PATH}`, orcaSessionId
 })
 const accepted = (orcaSessionId: string) => response({
   status: 'accepted', receipt: { orcaSessionId, requestId: 'request-1', delivery: 'admitted_queued' }
@@ -175,7 +176,7 @@ function setUp(options: SetupOptions = {}) {
     results: {
       ...(options.rejectStorage ? { 'storage.set': () => { throw new Error('Storage unavailable') } } : {}),
       'workspace.readContext': () => ({
-        workspaceId: options.focusedId?.() ?? 'w1',
+        workspaceId: options.focusedId?.() ?? options.workspaceId ?? 'w1',
         branch,
         displayName,
         terminals: terminalId ? [{ id: terminalId, title: agent }] : []
@@ -183,7 +184,7 @@ function setUp(options: SetupOptions = {}) {
       'workspace.list': {
         workspaces: [
           {
-            id: 'w1',
+            id: options.workspaceId ?? 'w1',
             kind: 'worktree',
             name: displayName,
             projectId: 'p1',
@@ -843,6 +844,24 @@ test('multiple chats are addressed by Orca ID, never by position, working state 
   await worker.deactivate()
 })
 
+test('Orca workspace identity selects a chat whose CLI worktree ID combines the repository and path', async () => {
+  const workspaceId = 'identity:wt2:local:00000000-0000-4000-8000-000000000001'
+  const { host, main, runs } = setUp({ workspaceId, terminalId: null, agent: 'codex', tree: FRESH_TREE })
+  const worker = await mountWorker(main, { host })
+  const snapshot = await worker.request('chat.context', undefined)
+  assert.equal(snapshot.workspaceId, workspaceId)
+  assert.equal(snapshot.context.kind, 'current')
+  assert.deepEqual(host.callsOf('agents.list'), [{ workspaceId }])
+  assert.equal(runs.find((row) => row[2] === 'list')?.[4], workspaceId)
+  const result = await worker.request('message.send', {
+    workspaceId, target: { kind: 'chat', agent: 'codex', sessionId: 'orca-chat-1' },
+    intent: { kind: 'free' }, command: '', note: 'Hello'
+  })
+  assert.equal(result.sent, true)
+  assert.equal(runs.find((row) => row[2] === 'send')?.[4], 'orca_session_id:orca-chat-1')
+  await worker.deactivate()
+})
+
 test('incomplete, duplicate and foreign native sessions never become message destinations', async () => {
   const mine = chat('claude', 'mine')
   for (const list of [
@@ -852,6 +871,8 @@ test('incomplete, duplicate and foreign native sessions never become message des
     { agents: [mine, mine] },
     { agents: [{ ...mine, orcaSessionId: '' }] },
     { agents: [{ ...mine, worktreeId: 'other' }] },
+    { agents: [{ ...mine, worktreeId: `p2::${PATH}` }] },
+    { agents: [{ ...mine, worktreeId: 'p1::/work/other' }] },
     { agents: [{ ...mine, hostId: 'remote' }] }
   ]) {
     const { host, main, runs } = setUp({

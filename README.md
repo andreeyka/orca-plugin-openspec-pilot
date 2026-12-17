@@ -130,7 +130,7 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
   into the target agent's syntax — `/openspec-*` (Claude Code and default slash agents),
   `$openspec-*` (Codex), `/skill:openspec-*` (Kimi and Pi), or natural-language skill prompts
   (Antigravity, Gemini CLI and Rovo Dev).
-- **Review (N)** (**Замечания (N)** in Russian) appears next to Specs and Tasks when there are findings. The count
+- **Review (N)** (**Замечания (N)** in Russian) appears after the other tabs when there are findings. The count
   includes individual findings grouped by kind. A kind lists its first five findings
   and offers to show the rest. Clearing the last one hides Review
   and restores the stage default if it was selected. Review plan is a workflow
@@ -176,9 +176,16 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
     or a green `✓ 3/3` when finished, that opens to its tasks. A task is one line with a
     read-only marker for open (☐) or completed (✓), and a completed one is dimmed. Edit
     the checkboxes in `tasks.md` to update them. A row holds no buttons: tasks are
-    started from the stage actions. The tab shows live **Parallel Orca workers** status
-    badges (`working`, `permission`, `done`, `active`, `inactive`) for child worktrees
-    working on the same change or ticket.
+    started from the stage actions.
+  - **Workers (N)** (**Воркеры (N)** in Russian) appears after Tasks while child
+    worktrees work on the same change or ticket, without taking the selection, and goes
+    when the last of them does. A worktree is one line: a mark of its live status, its
+    name and the status in words at the right edge (`working` with a spinner,
+    `permission`, `done`, `active`, `inactive`); a finished or inactive one is dimmed.
+    Like the section in work on Tasks, a card leads the tab: a yellow **Waiting for you**
+    with the worktrees that ask for permission, or, while nobody waits, a green
+    **Working now** with those at work, each with its count such as `1 of 3`. On a
+    narrow panel the four tab names do not fit, so the tabs scroll sideways.
   - **A press on a requirement, a decision or a task** shows the line it stands on in
     Orca's editor; the whole row is the target. The panel does not repeat the text of a
     document: a long name is cut to one line with an ellipsis, and requirement text,

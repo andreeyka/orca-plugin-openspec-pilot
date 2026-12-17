@@ -139,12 +139,12 @@ const PR_TONE: Record<PullRequest['state'], Tone> = {
   closed: 'neutral'
 }
 
-const WORKER_STATE_TONE: Record<ChildWorkerStatus['state'], Tone> = {
-  working: 'accent',
-  permission: 'warning',
-  done: 'success',
-  active: 'neutral',
-  inactive: 'neutral'
+// A worker's state as its mark at the left of the row; one that works has a spinner instead.
+const WORKER_MARK: Record<Exclude<ChildWorkerStatus['state'], 'working'>, { mark: string; tone?: Tone }> = {
+  permission: { mark: '●', tone: 'warning' },
+  done: { mark: '✓', tone: 'success' },
+  active: { mark: '○' },
+  inactive: { mark: '◌' }
 }
 
 export const AGENT_STATE_LABEL: Record<AgentState, string> = {
@@ -171,7 +171,7 @@ interface AgentOption {
   running?: MessageIntent
 }
 
-const TABS = ['specs', 'tasks', 'review'] as const
+const TABS = ['specs', 'tasks', 'workers', 'review'] as const
 type TabId = (typeof TABS)[number]
 
 const snapshot = atom<WorkspaceSnapshot | null>(null)
@@ -290,8 +290,11 @@ function queryInput(fresh = false) {
   }
 }
 
+// Workers and Review are there only while they have something to list.
 function tabAvailable(tab: TabId, task: ActiveTaskView): boolean {
-  return tab !== 'review' || task.checkpoints.length > 0
+  if (tab === 'workers') return task.childWorkers.length > 0
+  if (tab === 'review') return task.checkpoints.length > 0
+  return true
 }
 
 function syncTaskTab(next: WorkspaceSnapshot): void {
@@ -1830,23 +1833,64 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; tr: Translate }
   )
 }
 
-function ChildWorkers({ workers, tr }: { workers: ChildWorkerStatus[]; tr: Translate }) {
-  if (workers.length === 0) {
-    return null
-  }
+// One line for a worker: its mark, its name and, at the right edge, its state in words.
+// A finished or inactive worker recedes; one on the card stands in stronger type.
+function WorkerRow({ worker, lifted, tr }: { worker: ChildWorkerStatus; lifted: boolean; tr: Translate }) {
+  const { state } = worker
+  const word = tr(`workerState.${state}`)
+  const mark = state === 'working' ? null : WORKER_MARK[state]
   return (
-    <Stack gap="xs">
-      <Text weight="semibold">{tr('tasksTab.childWorkersTitle', { count: workers.length })}</Text>
-      {workers.map((worker) => (
-        <Row key={worker.id} justify="between" align="center" gap="xs" wrap>
-          <Row gap="xs" align="center" wrap>
-            <Text size="xs" weight="medium">{worker.name}</Text>
-            {worker.branch ? <Code>{worker.branch}</Code> : null}
-          </Row>
-          <Badge tone={WORKER_STATE_TONE[worker.state]}>{tr(`workerState.${worker.state}`)}</Badge>
-        </Row>
-      ))}
-      <Separator />
+    <ListItem>
+      <Box direction="row" align="center" gap="sm">
+        <Box width={16} height={20} shrink={false} align="center" justify="center">
+          {mark ? (
+            <Text key="worker-state" size={state === 'done' ? 'md' : 'xs'} weight="semibold" tone={mark.tone}
+              muted={!mark.tone}>{mark.mark}</Text>
+          ) : <Spinner key="worker-state" label={word} labelHidden />}
+        </Box>
+        <RowText text={worker.name} muted={!lifted && (state === 'done' || state === 'inactive')} strong={lifted} />
+        <Box shrink={false}>
+          <Text size="xs" tone={state === 'permission' ? 'warning' : state === 'done' ? 'success' : undefined}
+            muted={state === 'active' || state === 'inactive'}
+            weight={state === 'working' || state === 'permission' ? 'semibold' : state === 'done' ? 'medium' : 'regular'}>
+            {state === 'done' ? `✓ ${word}` : word}
+          </Text>
+        </Box>
+      </Box>
+    </ListItem>
+  )
+}
+
+// Like the section in work on Tasks: whoever waits for the person stands on a yellow card, and
+// while nobody waits, whoever works stands on a green one. Every other worker is a line below.
+function WorkersTab({ workers, tr }: { workers: ChildWorkerStatus[]; tr: Translate }) {
+  const label = tr('taskCard.workersTab', { count: workers.length })
+  const waiting = workers.filter((worker) => worker.state === 'permission')
+  const working = workers.filter((worker) => worker.state === 'working')
+  const card = waiting.length > 0 ? { tone: 'warning' as const, title: 'workersTab.waiting' as const, shown: waiting }
+    : working.length > 0 ? { tone: 'success' as const, title: 'workersTab.working' as const, shown: working }
+    : null
+  const rest = card ? workers.filter((worker) => !card.shown.includes(worker)) : workers
+  return (
+    <Stack gap="sm">
+      {card ? (
+        <Box key="workers-card" background={card.tone} border={card.tone} radius="lg" paddingX="sm" paddingY="sm" gap="xs">
+          <Box direction="row" justify="between" align="center" gap="sm">
+            <Heading level={3}>{tr(card.title, { count: card.shown.length })}</Heading>
+            <Text size="xs" weight="semibold">{tr('workersTab.ofTotal', { count: card.shown.length, total: workers.length })}</Text>
+          </Box>
+          {card.shown.map((worker) => (
+            <Box key={worker.id} background="card" border radius="md">
+              <List label={label}><WorkerRow key={worker.id} worker={worker} lifted tr={tr} /></List>
+            </Box>
+          ))}
+        </Box>
+      ) : null}
+      {rest.length > 0 ? (
+        <List label={label}>
+          {rest.map((worker) => <WorkerRow key={worker.id} worker={worker} lifted={false} tr={tr} />)}
+        </List>
+      ) : null}
     </Stack>
   )
 }
@@ -1908,7 +1952,6 @@ function TasksTab(props: { ref: ChangeRef; task: ActiveTaskView; locale: Locale;
       {summarized ? <Verdict key="verdict" points={points} tr={tr} /> : null}
       {props.task.time ? <TimeTiles key="work-time" time={props.task.time} locale={props.locale} tr={tr} /> : null}
       {summarized ? <Separator /> : null}
-      <ChildWorkers workers={props.task.childWorkers} tr={tr} />
       <ReviewLink action="apply" points={props.task.checkpoints} tr={tr} />
       {packages.length === 0 ? (
         props.task.archived ? (
@@ -2083,6 +2126,7 @@ function ActiveTaskCockpit({
   const readyForVerification = task.step === 'verify-finish' && !task.archived &&
     !snap.workspaceSealed && allTasksComplete(task.tasks)
   const showing = read(manualTab)?.tab ?? defaultTabForStep(task.step)
+  const hasWorkers = tabAvailable('workers', task)
   const hasReview = tabAvailable('review', task)
 
   return (
@@ -2108,12 +2152,10 @@ function ActiveTaskCockpit({
             <ArtifactButtons ref={ref} artifacts={task.artifacts} tr={tr} />
           </Box>
           <ArtifactFiles ref={ref} artifacts={task.artifacts} tr={tr} />
-          {task.archived || task.childWorkers.length > 0 ? (
+          {/* Workers are counted in the name of their tab, not here. */}
+          {task.archived ? (
             <Row gap="xs" wrap>
-              {task.archived ? <Badge tone="success">{tr('taskCard.archivedBadge')}</Badge> : null}
-              {task.childWorkers.length > 0 ? (
-                <Badge tone="accent">{tr('taskCard.workersBadge', { count: task.childWorkers.length })}</Badge>
-              ) : null}
+              <Badge tone="success">{tr('taskCard.archivedBadge')}</Badge>
             </Row>
           ) : null}
           {task.tasks.total > 0 ? (
@@ -2130,8 +2172,9 @@ function ActiveTaskCockpit({
           {task.resume ? <Text size="sm">{tr('taskCard.resumePrefix', { resume: task.resume })}</Text> : null}
           <PullRequestsBlock task={task} pending={snap.pullRequestsPending} tr={tr} />
         </Box>
-        {/* The tab names stand 4 px in, and the content 8 px further: 12 px from the edge like the summary above. */}
-        <Box paddingX="xs">
+        {/* The tab names stand 4 px in, and the content 8 px further: 12 px from the edge like the summary above.
+            Four tab names are wider than a narrow panel, so the strip scrolls sideways there. */}
+        <Box paddingX="xs" scroll="x">
           <Tabs label={tr('taskCard.inspectorLabel')} value={showing} onChange={switchTab}>
             <InspectorTab value="specs" label={tr('taskCard.specsTab')}>
               <SpecsTab ref={ref} task={task} tr={tr} />
@@ -2139,6 +2182,11 @@ function ActiveTaskCockpit({
             <InspectorTab value="tasks" label={tr('taskCard.tasksTab')}>
               <TasksTab ref={ref} task={task} locale={locale} tr={tr} />
             </InspectorTab>
+            {hasWorkers ? (
+              <InspectorTab value="workers" label={tr('taskCard.workersTab', { count: task.childWorkers.length })}>
+                <WorkersTab workers={task.childWorkers} tr={tr} />
+              </InspectorTab>
+            ) : null}
             {hasReview ? (
               <InspectorTab value="review" label={tr('taskCard.reviewTab', { count: task.checkpoints.length })}>
                 <PointsToReview ref={ref} checkpoints={task.checkpoints} chatBlocker={chatBlocker} tr={tr}

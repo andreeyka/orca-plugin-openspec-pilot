@@ -219,6 +219,10 @@
   "specsTab.decisions_other": "decisions",
   "specsTab.decisionsTitle": "Decisions",
 
+  "tasksTab.now": "Now",
+  "tasksTab.first": "First",
+  "tasksTab.sectionProgress": "{done} of {total}",
+  "tasksTab.sectionProgressLabel": "Tasks done in {section}",
   "tasksTab.childWorkersTitle": "Parallel Orca workers ({count})",
   "tasksTab.archivedTitle": "All tasks completed",
   "tasksTab.archivedDescription": "This workspace task was archived on the branch.",

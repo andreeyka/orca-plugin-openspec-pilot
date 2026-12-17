@@ -159,6 +159,10 @@ function makeSnapshot(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnap
   }
 }
 
+// The current stage is the one green box with a border; finished documents are tinted without one.
+const stageBars = (view: TestPanel) => view.findAll({ type: 'Box' })
+  .filter((box) => box.props.background === 'success' && box.props.border === 'success')
+
 function assertZeroTextInputsAndNoFilesTab(view: TestPanel): void {
   assert.equal(view.findAll({ type: 'Input' }).length, 0)
   assert.equal(view.findAll({ type: 'Textarea' }).length, 0)
@@ -350,7 +354,7 @@ test('the green bar follows the current stage from Scope through Verify & MR', a
       snapshot = makeSnapshot({ task: makeTask({ step }) })
       await view.press({ label: 'Refresh' })
     }
-    const bars = view.findAll({ type: 'Box' }).filter((box) => box.props.background === 'success')
+    const bars = stageBars(view)
     assert.equal(bars.length, 1)
     assert.equal(bars[0].props.height, 8)
     assert.equal(view.find({ text: 'Now' }), null)
@@ -486,12 +490,13 @@ test('each planning document is an icon beside the change name that opens its fi
 
   // The count sits in one row with its bar, and the icons in one row with the name.
   const rowOf = (path: string): string => path.split('/').slice(0, -2).join('/')
+  const tileOf = (path: string): string => path.split('/').slice(0, -1).join('/')
   const bar = view.find({ type: 'Progress', label: 'proj-7-dark-mode tasks' })
   const count = view.find({ type: 'Text', text: '1 of 2 tasks' })
   const name = view.find({ type: 'Text', text: 'proj-7-dark-mode' })
   assert.equal(bar?.props.value, 50)
   assert.equal(rowOf(bar!.path), rowOf(count!.path))
-  assert.equal(rowOf(name!.path), rowOf(icons[0].path))
+  assert.equal(rowOf(name!.path), rowOf(tileOf(icons[0].path)))
   assert.notEqual(rowOf(name!.path), rowOf(bar!.path))
   assert.ok(rowOf(bar!.path).startsWith(surface!.path))
   assert.deepEqual(view.errors, [])
@@ -557,6 +562,17 @@ test('a document without a file is a disabled icon that names the file to come a
   assert.equal(hint('notes')?.tooltip, 'notes: no file yet. notes.md is created later')
   assert.equal(hint('adr')?.tooltip, 'adr: ready, but its file is not among the files of this change')
   assert.equal(hint('adr')?.disabled, true)
+
+  // Only a finished document stands on the green tint, whether or not its file can be opened.
+  const tint = (label: string) => {
+    const icon = view.find({ type: 'IconButton', label })
+    return view.findAll({ type: 'Box' }).find(box => icon?.path === `${box.path}/#0`)?.props.background
+  }
+  assert.deepEqual(
+    ['Proposal', 'adr', 'research', 'Design', 'Tasks', 'notes'].map(tint),
+    ['success', 'success', 'none', 'none', 'none', 'none']
+  )
+  assert.equal(stageBars(view).length, 1)
 
   await view.press({ type: 'IconButton', label: 'Design' }).catch(() => undefined)
   assert.deepEqual(dispatched, [])
@@ -1022,7 +1038,7 @@ test('sealed completed workspace marks all 5 stages done, blocks second change, 
   assertZeroTextInputsAndNoFilesTab(view)
 
   assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
-  assert.equal(view.findAll({ type: 'Box' }).filter((box) => box.props.background === 'success').length, 0)
+  assert.equal(stageBars(view).length, 0)
   for (const { index, label } of panel.PILOT_STEPS) {
     assert.ok(view.find({ type: 'Row', text: `${label} ✓` }))
     assert.equal(view.find({ type: 'Text', text: `${label.split(' ').at(-1)} ✓` })?.props.tone, 'neutral')
@@ -1667,7 +1683,7 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
   })
 
   assert.equal(seenLocales[0], 'ru')
-  assert.equal(view.findAll({ type: 'Box' }).filter((box) => box.props.background === 'success').length, 1)
+  assert.equal(stageBars(view).length, 1)
   assert.ok(view.find({ text: 'Постановка ✓' }))
   assert.ok(view.find({ text: 'План ✓' }))
   assert.ok(view.find({ text: 'Ревью плана' }))

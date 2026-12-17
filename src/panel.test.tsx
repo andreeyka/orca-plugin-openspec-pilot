@@ -1,8 +1,8 @@
 import { assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
 import type {
-  ActiveTaskView, ChatContext, ChatTarget, SendMessage, SendResult, PreflightReport, Spend,
-  WorkspaceQueryInput, WorkspaceSnapshot
+  ActiveTaskView, ChatContext, ChatTarget, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
+  Spend, WorkspaceQueryInput, WorkspaceSnapshot
 } from './protocol'
 
 const CLEAN_PREFLIGHT: PreflightReport = {
@@ -207,6 +207,8 @@ interface HostSetup {
   focusedId?: () => string
   onBind?: (change: string) => { bound: boolean; message: string }
   onReset?: () => { reset: boolean; message: string }
+  version?: (input?: PluginVersionInput) => PluginVersionView
+  update?: () => { started: boolean; message: string }
 }
 
 function hostWith(options: HostSetup = {}) {
@@ -263,9 +265,39 @@ function hostWith(options: HostSetup = {}) {
         return input.target.kind !== 'terminal'
           ? { sent: false, focused: false, preparedText: `Regarding ${input.file}: `, message: 'Pointer ready below' }
           : { sent: true, focused: true, message: `Prepared ${input.file} in chat` }
-      }
+      },
+      ...(options.version ? {
+        'plugin.version': (input?: PluginVersionInput) => {
+          dispatched.push({ kind: 'version', input })
+          return options.version!(input)
+        }
+      } : {}),
+      ...(options.update ? {
+        'plugin.update': () => {
+          dispatched.push({ kind: 'update' })
+          return options.update!()
+        }
+      } : {})
     }
   })
+}
+
+function versionView(overrides: Partial<PluginVersionView> = {}): PluginVersionView {
+  return {
+    installed: '1.3.3',
+    latest: 'v1.4.0',
+    comparison: 'newer',
+    checkedAt: Date.UTC(2026, 11, 17, 9, 30),
+    check: 'ok',
+    checkProblem: null,
+    autoCheck: true,
+    releaseUrl: 'https://github.com/example-org/orca-plugin-openspec-pilot/releases/tag/v1.4.0',
+    canUpdate: true,
+    updateBlocker: null,
+    updating: false,
+    outcome: null,
+    ...overrides
+  }
 }
 
 test('while a load runs a new one waits and runs once, and the fresh flag is kept', async () => {
@@ -1643,5 +1675,158 @@ test('unsupported Orca locale falls back cleanly to English with explanatory too
   assert.ok(applyBtn)
   assert.equal(String(applyBtn.props.tooltip ?? '').startsWith('Preview '), false)
   assert.match(String(applyBtn.props.tooltip ?? ''), /implementing/i)
+  await view.unmount()
+})
+
+test('a newer Git version shows in the header and the card updates through Orca', async () => {
+  const dispatched: unknown[] = []
+  let current = versionView()
+  const view = await mount(panel, { host: hostWith({
+    dispatched,
+    version: () => current,
+    update: () => {
+      current = versionView({ updating: true, canUpdate: false })
+      return { started: true, message: 'Updating to v1.4.0. Orca reloads the panel when the update finishes.' }
+    }
+  }) })
+  const button = view.find({ type: 'Button', text: 'v1.3.3 → v1.4.0' })
+  assert.ok(button)
+  assert.equal(button.props.tone, 'accent')
+  assert.equal(view.find({ type: 'Card', label: 'OpenSpec Pilot version' }), null)
+  await view.press(button)
+  const card = view.find({ type: 'Card', label: 'OpenSpec Pilot version' })
+  assert.ok(card)
+  assert.match(card.text, /Installed\s*1\.3\.3/)
+  assert.match(card.text, /On Git\s*v1\.4\.0/)
+  assert.match(card.text, /A newer version is available\./)
+  assert.match(card.text, /Checked /)
+  assert.equal(view.find({ type: 'Link', text: 'Open v1.4.0 on GitHub' })?.props.href,
+    'https://github.com/example-org/orca-plugin-openspec-pilot/releases/tag/v1.4.0')
+  const update = view.find({ type: 'Button', text: 'Update to v1.4.0' })
+  assert.equal(update?.disabled, false)
+  assert.equal(view.find({ text: 'Start implementation' })?.disabled, false)
+  await view.press({ type: 'Button', text: 'Update to v1.4.0' })
+  assert.deepEqual(dispatched.filter((entry) => (entry as { kind: string }).kind === 'update'), [{ kind: 'update' }])
+  assert.ok(view.find({ text: 'Updating to v1.4.0. Orca reloads the panel when the update finishes.' }))
+  assert.ok(view.find({ type: 'Spinner' }))
+  assert.equal(view.find({ type: 'Button', text: 'Update to v1.4.0' }), null)
+  assert.equal(view.find({ type: 'Button', text: 'Check now' })?.disabled, true)
+  const held = view.find({ text: 'Start implementation' })
+  assert.equal(held?.disabled, true)
+  assert.equal(held?.props.tooltip, 'OpenSpec Pilot is updating. Wait until the update finishes.')
+  await view.unmount()
+})
+
+test('up to date, Git behind, no tags and a failed check never offer an update', async () => {
+  const cases: [Partial<PluginVersionView>, string, RegExp][] = [
+    [{ installed: '1.4.0', comparison: 'same', releaseUrl: null, canUpdate: false }, 'v1.4.0', /Up to date\./],
+    [{ latest: 'v1.1.0', comparison: 'behind', releaseUrl: null, canUpdate: false }, 'v1.3.3', /newer than the newest tag on Git/],
+    [{ latest: null, comparison: 'unknown', releaseUrl: null, canUpdate: false }, 'v1.3.3', /On Git\s*no version tags/],
+    [{ latest: null, comparison: 'unknown', check: 'failed', releaseUrl: null, canUpdate: false,
+      checkProblem: 'Could not read the version tags from github.com.' }, 'v1.3.3', /On Git\s*unavailable.*Could not read the version tags from github\.com\./s]
+  ]
+  for (const [overrides, label, expected] of cases) {
+    const view = await mount(panel, { host: hostWith({ version: () => versionView(overrides) }) })
+    const button = view.find({ type: 'Button', text: label })
+    assert.ok(button, label)
+    assert.equal(button.props.tone, 'neutral')
+    await view.press(button)
+    assert.match(view.find({ type: 'Card', label: 'OpenSpec Pilot version' })?.text ?? '', expected)
+    assert.equal(view.find({ type: 'Button', text: /^Update to / }), null)
+    assert.equal(view.find({ type: 'Link', text: /on GitHub$/ }), null)
+    await view.unmount()
+  }
+})
+
+test('with the automatic check off the card says so and Check now asks for a fresh check', async () => {
+  const dispatched: unknown[] = []
+  const view = await mount(panel, { host: hostWith({
+    dispatched,
+    version: (input) => input?.fresh
+      ? versionView({ autoCheck: false })
+      : versionView({ autoCheck: false, check: 'never', latest: null, comparison: 'unknown', checkedAt: null, releaseUrl: null, canUpdate: false })
+  }) })
+  await view.press({ type: 'Button', text: 'v1.3.3' })
+  const card = () => view.find({ type: 'Card', label: 'OpenSpec Pilot version' })?.text ?? ''
+  assert.match(card(), /On Git\s*not checked yet/)
+  assert.match(card(), /The automatic check is off/)
+  await view.press({ type: 'Button', text: 'Check now' })
+  const requests = dispatched.filter((entry) => (entry as { kind: string }).kind === 'version') as { input?: PluginVersionInput }[]
+  assert.deepEqual(requests.map((entry) => entry.input?.fresh), [false, true])
+  assert.match(card(), /On Git\s*v1\.4\.0/)
+  assert.ok(view.find({ type: 'Button', text: 'Update to v1.4.0' }))
+  await view.unmount()
+})
+
+test('a development folder explains why there is no update button', async () => {
+  const blocker = 'OpenSpec Pilot is loaded from a development folder. Update the folder with Git and reload it in Orca.'
+  const view = await mount(panel, { host: hostWith({ version: () => versionView({ canUpdate: false, updateBlocker: blocker }) }) })
+  await view.press({ type: 'Button', text: 'v1.3.3 → v1.4.0' })
+  assert.ok(view.find({ type: 'Callout', text: blocker }))
+  assert.equal(view.find({ type: 'Button', text: /^Update to / }), null)
+  await view.unmount()
+})
+
+test('an outcome opens the card once: an update after reload and an approval with its command', async () => {
+  let outcome: PluginVersionView['outcome'] = { tone: 'success', message: 'Updated from 1.3.3 to 1.4.0.', detail: null, command: null }
+  const reloaded = await mount(panel, { host: hostWith({
+    version: () => {
+      const answer = versionView({ installed: '1.4.0', comparison: 'same', canUpdate: false, releaseUrl: null, outcome })
+      outcome = null
+      return answer
+    }
+  }) })
+  const card = reloaded.find({ type: 'Card', label: 'OpenSpec Pilot version' })
+  assert.ok(card)
+  assert.equal(reloaded.find({ type: 'Callout', label: 'Last update' })?.props.tone, 'success')
+  assert.match(card.text, /Updated from 1\.3\.3 to 1\.4\.0\./)
+  assert.ok(reloaded.find({ type: 'Button', text: 'v1.4.0' }))
+  await reloaded.unmount()
+
+  const approval = await mount(panel, { host: hostWith({
+    version: () => versionView({
+      outcome: {
+        tone: 'warning',
+        message: 'Version v1.4.0 asks for more access and needs your approval.',
+        detail: 'OpenSpec Pilot 1.4.0 asks for new access',
+        command: 'orca plugin update example-org.openspec-pilot'
+      }
+    })
+  }) })
+  assert.equal(approval.find({ type: 'Callout', label: 'Last update' })?.props.tone, 'warning')
+  assert.equal(approval.find({ type: 'CodeView' })?.props.code, 'orca plugin update example-org.openspec-pilot')
+  assert.ok(approval.find({ text: 'OpenSpec Pilot 1.4.0 asks for new access' }))
+  await approval.unmount()
+})
+
+test('the version button stays without a focused workspace and before the worker answers', async () => {
+  const view = await mount(panel, { host: hostWith({
+    snapshot: makeSnapshot({ workspaceId: null, workspaceName: null, branch: null, task: null, sessionLocked: false }),
+    version: () => versionView()
+  }) })
+  assert.ok(view.find({ type: 'Button', text: 'v1.3.3 → v1.4.0' }))
+  await view.unmount()
+
+  const silent = await mount(panel, { host: hostWith() })
+  assert.ok(silent.find({ type: 'Button', text: /^v\d+\.\d+\.\d+$/ }))
+  await silent.press({ type: 'Button', text: /^v\d+\.\d+\.\d+$/ })
+  assert.match(silent.find({ type: 'Card', label: 'OpenSpec Pilot version' })?.text ?? '', /On Git\s*unknown/)
+  await silent.unmount()
+})
+
+test('the version card speaks Russian', async () => {
+  const view = await mount(panel, {
+    locale: 'ru-RU',
+    host: hostWith({ version: () => versionView({ updateBlocker: null }) })
+  })
+  await view.press({ type: 'Button', text: 'v1.3.3 → v1.4.0' })
+  const card = view.find({ type: 'Card', label: 'Версия OpenSpec Pilot' })
+  assert.ok(card)
+  assert.match(card.text, /Установлена\s*1\.3\.3/)
+  assert.match(card.text, /На Git\s*v1\.4\.0/)
+  assert.match(card.text, /Доступна новая версия\./)
+  assert.ok(view.find({ type: 'Button', text: 'Обновить до v1.4.0' }))
+  assert.ok(view.find({ type: 'Button', text: 'Проверить' }))
+  assert.ok(view.find({ type: 'Link', text: 'Открыть v1.4.0 на GitHub' }))
   await view.unmount()
 })

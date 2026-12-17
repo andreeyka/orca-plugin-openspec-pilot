@@ -27,7 +27,8 @@ import {
 } from './openspec-cli'
 import { checkPreflight } from './preflight'
 import { instructionFor } from './message'
-import { chatContext, sendToChat } from './orca-chat'
+import { chatContext, ORCA_CLI, sendToChat } from './orca-chat'
+import { registerPluginUpdate, type PluginAbout } from './plugin-update'
 import { sameTarget } from './protocol'
 import type {
   ActiveTaskView,
@@ -60,6 +61,8 @@ export interface Io extends Files {
   run: Runner
   watch(path: string, onChange: () => void): () => void
   homeDir?: string
+  /** The running plugin's own version and repository; tests replace it. */
+  plugin?: PluginAbout
 }
 
 interface WorkspaceStatusInfo {
@@ -870,6 +873,14 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
   })
 
   const sending = new Set<string>()
+  const updates = registerPluginUpdate({
+    orca,
+    run: io.run,
+    homeDir,
+    cli: ORCA_CLI,
+    about: io.plugin,
+    isSending: () => sending.size > 0
+  })
 
   async function sendMessage(input: SendMessage): Promise<SendResult> {
     const { workspaceId, intent, target, note } = input
@@ -934,6 +945,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
 
   orca.panels.handle('message.send', async (input): Promise<SendResult> => {
     if (sending.has(input.workspaceId)) return { kind: 'refused', reason: t(input.locale, 'worker.alreadySending') }
+    if (updates.updating()) return { kind: 'refused', reason: t(input.locale, 'worker.pluginUpdating') }
     sending.add(input.workspaceId)
     try {
       return await sendMessage(input)

@@ -40,6 +40,12 @@ test('run supports cwd and optional non-zero stdout capture for JSON validators'
   assert.equal(await diskIo.run('nonexistent-orca-binary-xyz', [], { allowNonZeroStdout: true }), null)
 })
 
+test('run adds per-command environment variables without dropping the inherited ones', async () => {
+  const script = 'process.stdout.write(JSON.stringify([process.env.GIT_TERMINAL_PROMPT, process.env.GIT_ASKPASS, Boolean(process.env.PATH)]))'
+  const output = await diskIo.run('node', ['-e', script], { env: { GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '' } })
+  assert.deepEqual(JSON.parse(output ?? 'null'), ['0', '', true])
+})
+
 test('mtime returns a positive timestamp for an existing file and null for a missing file', async () => {
   const existing = await diskIo.mtime?.('orca-plugin.json')
   assert.equal(typeof existing, 'number')

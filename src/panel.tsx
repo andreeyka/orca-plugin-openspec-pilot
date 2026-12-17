@@ -40,6 +40,7 @@ import {
 import { composeMessage, MAX_NOTE_LENGTH } from './apply'
 import { createTranslator, en, resolveLocale, type Locale, type Translate } from './i18n/index'
 import { instructionFor, procedureInstruction } from './message'
+import { PLUGIN_ABOUT } from './plugin-update'
 import { allTasksComplete } from './changes'
 import { reviewBlockers } from './spec-parser'
 import { sameTarget } from './protocol'
@@ -60,6 +61,8 @@ import type {
   SendMessage,
   SendResult,
   PilotStep,
+  PluginUpdateOutcome,
+  PluginVersionView,
   ProcedureAction,
   ProcedureId,
   PullRequest,
@@ -190,6 +193,11 @@ const spendChangeKey = atom<string | null>(null)
 const spendDetail = atom<ChangeSpendDetail | null>(null)
 const spendShown = atom(false)
 const spendHistoryData = atom<SpendHistory | null>(null)
+const versionView = atom<PluginVersionView | null>(null)
+const versionShown = atom('versionCard', false, { persist: 'plugin' })
+const versionChecking = atom(false)
+const versionNotice = atom<string | null>(null)
+const versionOutcome = atom<PluginUpdateOutcome | null>(null)
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -339,6 +347,44 @@ function toggleSpend(): void {
   if (shown) {
     void loadSpendHistory()
   }
+}
+
+async function loadVersion(fresh = false): Promise<void> {
+  if (fresh) {
+    set(versionChecking, true)
+    set(versionNotice, null)
+  }
+  try {
+    const view = await plugin.request('plugin.version', { fresh, locale: currentLocale() }, REQUEST)
+    set(versionView, view)
+    if (view.outcome) {
+      set(versionOutcome, view.outcome)
+      set(versionShown, true)
+    }
+  } catch (error) {
+    if (fresh) set(versionNotice, messageOf(error))
+  } finally {
+    if (fresh) set(versionChecking, false)
+  }
+}
+
+function toggleVersion(): void {
+  const shown = !read(versionShown)
+  set(versionShown, shown)
+  if (shown && !read(versionView)) void loadVersion()
+}
+
+async function updatePlugin(): Promise<void> {
+  if (isSending() || read(versionView)?.updating) return
+  set(versionOutcome, null)
+  set(versionNotice, null)
+  try {
+    const result = await plugin.request('plugin.update', { locale: currentLocale() }, REQUEST)
+    set(versionNotice, result.message)
+  } catch (error) {
+    set(versionNotice, messageOf(error))
+  }
+  await loadVersion()
 }
 
 function refresh(): void {
@@ -619,11 +665,15 @@ const bootstrap = singleFlight(async (fresh) => {
 export function setup(ctx: PanelContext): void {
   lastLocale = currentLocale()
   void bootstrap()
+  void loadVersion()
   const recheck = setInterval(() => {
     if (read(ctx.visible)) void bootstrap()
+    // A worker restart can end an update without the event reaching this panel.
+    if (read(versionView)?.updating) void loadVersion()
   }, RECHECK_MS)
   ctx.subscriptions.push(
     { dispose: () => clearInterval(recheck) },
+    plugin.on('plugin.version.changed', () => { void loadVersion() }),
     plugin.on('board.changed', () => {
       void load(true)
       if (read(spendShown)) void loadSpendHistory()
@@ -649,6 +699,7 @@ export function setup(ctx: PanelContext): void {
 
 function destinationBlocker(tr: Translate): string | null {
   if (isSending()) return tr('blockers.sending')
+  if (read(versionView)?.updating) return tr('blockers.pluginUpdating')
   if (read(destinationsWorkspace) !== read(snapshot)?.workspaceId) {
     return read(destinationProblem) ?? tr('blockers.checkingWorkspace')
   }
@@ -662,10 +713,111 @@ function procedureBlocker(snap: WorkspaceSnapshot, tr: Translate): string | null
   if (snap.workspaceSealed) return tr('blockers.workspaceSealed')
   if (snap.preflight?.superpowers) return tr('blockers.superpowers')
   if (isSending()) return tr('blockers.sending')
+  if (read(versionView)?.updating) return tr('blockers.pluginUpdating')
   const destination = chosenAgent()
   if (!destination) return null
   if (read(previewAgent) !== destination.target.agent) return tr('blockers.checkingAgent')
   return destinationBlocker(tr)
+}
+
+function VersionButton({ tr }: { tr: Translate }) {
+  const view = read(versionView)
+  const installed = view?.installed ?? PLUGIN_ABOUT.version
+  const newer = view?.comparison === 'newer' && view.latest ? view.latest : null
+  return (
+    <Button
+      size="sm"
+      variant={read(versionShown) ? 'solid' : newer ? 'outline' : 'ghost'}
+      tone={newer ? 'accent' : 'neutral'}
+      icon="package"
+      tooltip={newer ? tr('version.buttonTooltipNewer', { latest: newer }) : tr('version.buttonTooltip')}
+      onPress={toggleVersion}
+    >
+      {newer ? `v${installed} → ${newer}` : `v${installed}`}
+    </Button>
+  )
+}
+
+function gitVersionLabel(view: PluginVersionView | null, tr: Translate): string {
+  if (!view) return tr('version.unknown')
+  if (view.check === 'never') return tr('version.notChecked')
+  if (view.check !== 'ok') return tr('version.unavailable')
+  return view.latest ?? tr('version.noTags')
+}
+
+function VersionCard({ locale, tr }: { locale: Locale; tr: Translate }) {
+  const view = read(versionView)
+  const installed = view?.installed ?? PLUGIN_ABOUT.version
+  const checking = read(versionChecking)
+  const updating = view?.updating === true
+  const outcome = read(versionOutcome)
+  const notice = read(versionNotice)
+  const latest = view?.latest ?? null
+  const status = !view || view.check !== 'ok' ? null
+    : view.comparison === 'newer' ? tr('version.status.newer')
+      : view.comparison === 'same' ? tr('version.status.same')
+        : view.comparison === 'behind' ? tr('version.status.behind') : null
+  const checkedAt = view?.checkedAt
+    ? new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(view.checkedAt))
+    : null
+  return (
+    <Card title={tr('version.title')}>
+      <Stack gap="sm">
+        <Row gap="lg" wrap>
+          <Stack gap="none">
+            <Text muted size="xs">{tr('version.installed')}</Text>
+            <Text weight="semibold">{installed}</Text>
+          </Stack>
+          <Stack gap="none">
+            <Text muted size="xs">{tr('version.onGit')}</Text>
+            <Text weight="semibold" tone={view?.comparison === 'newer' ? 'accent' : undefined}>{gitVersionLabel(view, tr)}</Text>
+          </Stack>
+        </Row>
+        {status ? <Text size="sm">{status}</Text> : null}
+        {view?.checkProblem ? <Text size="sm" tone="warning">{view.checkProblem}</Text> : null}
+        {checkedAt ? <Text muted size="xs">{tr('version.checkedAt', { time: checkedAt })}</Text> : null}
+        {view && !view.autoCheck ? <Text muted size="xs">{tr('version.autoCheckOff')}</Text> : null}
+        {view?.updateBlocker ? <Callout tone="neutral" icon="info">{view.updateBlocker}</Callout> : null}
+        {updating ? <Spinner label={tr('version.updating', { latest: latest ?? '' })} /> : null}
+        {outcome ? (
+          <Callout tone={outcome.tone} title={tr('version.outcomeTitle')}>
+            <Stack gap="xs">
+              <Text>{outcome.message}</Text>
+              {outcome.detail ? <Text muted size="xs">{outcome.detail}</Text> : null}
+              {outcome.command ? <CodeView code={outcome.command} language="shell" wrap /> : null}
+            </Stack>
+          </Callout>
+        ) : null}
+        {notice ? <Text muted size="xs">{notice}</Text> : null}
+        <Row gap="xs" align="center" wrap>
+          <Button
+            size="sm"
+            variant="outline"
+            icon="refresh"
+            disabled={checking || updating}
+            tooltip={tr('version.checkTooltip')}
+            onPress={() => void loadVersion(true)}
+          >
+            {checking ? tr('version.checking') : tr('version.checkNow')}
+          </Button>
+          {view?.canUpdate && latest ? (
+            <Button
+              size="sm"
+              variant="solid"
+              tone="accent"
+              icon="download"
+              disabled={isSending() || updating || checking}
+              tooltip={isSending() ? tr('blockers.sending') : tr('version.updateTooltip', { latest })}
+              onPress={updatePlugin}
+            >
+              {tr('version.update', { latest })}
+            </Button>
+          ) : null}
+          {view?.releaseUrl && latest ? <Link href={view.releaseUrl}>{tr('version.openTag', { latest })}</Link> : null}
+        </Row>
+      </Stack>
+    </Card>
+  )
 }
 
 function DestinationPicker({ header, tr }: { header: boolean; tr: Translate }) {
@@ -1806,18 +1958,19 @@ export default function Panel() {
         {expanded && snap?.sessionLocked ? (
           <Text muted size="xs">{tr('header.lockDetails')}</Text>
         ) : null}
-        {(ticket && ticket.key !== heading) || snap?.spendEnabled ? (
-          <Row gap="xs" wrap align="center" justify="between">
-            {ticket && ticket.key !== heading ? (
-              ticket.url ? <Link href={ticket.url}>{ticket.key}</Link> : <Badge tone="accent">{ticket.key}</Badge>
-            ) : null}
+        <Row gap="xs" wrap align="center" justify="between">
+          {ticket && ticket.key !== heading ? (
+            ticket.url ? <Link href={ticket.url}>{ticket.key}</Link> : <Badge tone="accent">{ticket.key}</Badge>
+          ) : null}
+          <Row gap="xs" wrap align="center">
             {snap?.spendEnabled ? (
               <Button size="sm" variant={shown ? 'solid' : 'outline'} icon="bar-chart-3" tooltip={tr('header.spendTooltip')} onPress={toggleSpend}>
                 {tr('header.spendButton')}
               </Button>
             ) : null}
+            <VersionButton tr={tr} />
           </Row>
-        ) : null}
+        </Row>
       </Stack>
 
       {snap?.workspaceId ? <ResetConfirmation snap={snap} tr={tr} /> : null}
@@ -1832,6 +1985,7 @@ export default function Panel() {
       ))}
       {read(notice) ? <Text muted size="xs">{read(notice)}</Text> : null}
       <PreparedChatSnippet tr={tr} />
+      {read(versionShown) ? <VersionCard locale={locale} tr={tr} /> : null}
       {snap?.spendEnabled && shown ? <SpendHistoryBlock locale={locale} tr={tr} /> : null}
 
       {!snap ? (

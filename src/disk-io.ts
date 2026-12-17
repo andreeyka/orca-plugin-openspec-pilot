@@ -11,6 +11,7 @@ const SETTLE_MS = 700
 
 function normalizeRunOptions(options?: number | RunOptions): Required<Pick<RunOptions, 'timeoutMs' | 'allowNonZeroStdout'>> & {
   cwd?: string
+  env?: Record<string, string>
 } {
   if (typeof options === 'number') {
     return { timeoutMs: options, allowNonZeroStdout: false }
@@ -18,7 +19,8 @@ function normalizeRunOptions(options?: number | RunOptions): Required<Pick<RunOp
   return {
     cwd: options?.cwd,
     timeoutMs: options?.timeoutMs ?? RUN_TIMEOUT_MS,
-    allowNonZeroStdout: options?.allowNonZeroStdout === true
+    allowNonZeroStdout: options?.allowNonZeroStdout === true,
+    env: options?.env
   }
 }
 
@@ -56,12 +58,12 @@ export const diskIo: Io = {
     }
   },
   run: (command, args, options) => {
-    const { cwd, timeoutMs, allowNonZeroStdout } = normalizeRunOptions(options)
+    const { cwd, timeoutMs, allowNonZeroStdout, env } = normalizeRunOptions(options)
     return new Promise((resolve) => {
       execFile(
         command,
         args,
-        { cwd, env: { ...process.env, PATH }, timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES },
+        { cwd, env: { ...process.env, PATH, ...env }, timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES },
         (error, stdout) => {
           if (!error) {
             resolve(stdout)

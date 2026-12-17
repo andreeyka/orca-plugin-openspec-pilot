@@ -336,7 +336,7 @@ test('status glyphs and a trailing state are cut from an agent title', () => {
   assert.equal(panel.cleanTitle(null), '')
 })
 
-test('the green bar follows the current stage from Start through Verify & MR', async () => {
+test('the green bar follows the current stage from Scope through Verify & MR', async () => {
   let snapshot = makeSnapshot({ sessionLocked: false, task: null })
   const view = await mount(panel, { host: hostWith({ snapshot: () => snapshot }) })
 
@@ -1035,7 +1035,7 @@ test('Not this change resets at once before the lock; a locked workspace asks fi
   await view.unmount()
 })
 
-test('several unclaimed changes are bound from the Start select, and a refusal is shown without binding', async () => {
+test('several unclaimed changes are bound from the Scope select, and a refusal is shown without binding', async () => {
   const dispatched: unknown[] = []
   const view = await mount(panel, {
     host: hostWith({
@@ -1566,12 +1566,12 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
 
   assert.equal(seenLocales[0], 'ru')
   assert.equal(view.findAll({ type: 'Box' }).filter((box) => box.props.background === 'success').length, 1)
-  assert.ok(view.find({ text: 'Старт ✓' }))
+  assert.ok(view.find({ text: 'Постановка ✓' }))
   assert.ok(view.find({ text: 'План ✓' }))
-  assert.ok(view.find({ text: 'Ревью' }))
-  assert.ok(view.find({ text: 'Реализация' }))
-  assert.ok(view.find({ text: 'Проверка и MR' }))
-  assert.ok(view.find({ text: 'Действия: ревью' }))
+  assert.ok(view.find({ text: 'Ревью плана' }))
+  assert.ok(view.find({ text: 'Код' }))
+  assert.ok(view.find({ text: 'Приёмка' }))
+  assert.ok(view.find({ text: 'Действия: ревью плана' }))
   assert.ok(view.find({ text: 'Antigravity · занят' }))
 
   // Hybrid tokens preserved while UI & metadata are localized
@@ -1579,7 +1579,7 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
   assert.ok(view.find({ type: 'Badge', text: 'specs ✓' }))
   assert.ok(view.find({ type: 'Badge', text: 'ADDED' }))
   assert.ok(view.find({ type: 'Badge', text: 'MODIFIED' }))
-  assert.deepEqual(view.findAll({ type: 'Tab' }).map(tab => tab.label), ['Спеки', 'Задачи', 'Ревью (2)', 'Траты'])
+  assert.deepEqual(view.findAll({ type: 'Tab' }).map(tab => tab.label), ['Спеки', 'Задачи', 'Замечания (2)', 'Траты'])
   assert.ok(view.find({ text: 'Покрыто: 1.1, 1.2' }))
   assert.ok(view.find({ text: 'Пока без задачи' }))
 
@@ -1677,7 +1677,7 @@ test('unsupported Orca locale falls back cleanly to English with explanatory too
     })
   })
   assert.equal(seenLocales[0], 'en')
-  assert.ok(view.find({ text: 'Start ✓' }))
+  assert.ok(view.find({ text: 'Scope ✓' }))
   assert.ok(view.find({ text: 'Verify & MR' }))
   const applyBtn = view.find({ text: 'Start implementation' })
   assert.ok(applyBtn)

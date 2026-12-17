@@ -88,11 +88,11 @@ const REQUEST = { timeoutMs: 60_000 }
 
 // Reserve each locale's longest word and completion mark. The bar insets leave the full 296 px for captions at 320 px.
 export const PILOT_STEPS: { step: PilotStep; index: number; label: string; minWidth: Record<Locale, number> }[] = [
-  { step: 'start', index: 1, label: en['steps.start'], minWidth: { en: 43, ru: 48 } },
+  { step: 'start', index: 1, label: en['steps.start'], minWidth: { en: 52, ru: 85 } },
   { step: 'build-plan', index: 2, label: en['steps.build-plan'], minWidth: { en: 43, ru: 48 } },
-  { step: 'review-plan', index: 3, label: en['steps.review-plan'], minWidth: { en: 53, ru: 52 } },
-  { step: 'apply', index: 4, label: en['steps.apply'], minWidth: { en: 75, ru: 85 } },
-  { step: 'verify-finish', index: 5, label: en['steps.verify-finish'], minWidth: { en: 50, ru: 63 } }
+  { step: 'review-plan', index: 3, label: en['steps.review-plan'], minWidth: { en: 53, ru: 50 } },
+  { step: 'apply', index: 4, label: en['steps.apply'], minWidth: { en: 75, ru: 40 } },
+  { step: 'verify-finish', index: 5, label: en['steps.verify-finish'], minWidth: { en: 50, ru: 68 } }
 ]
 
 const PROCEDURE_ICON: Record<ProcedureId, IconName> = {

@@ -323,7 +323,7 @@ export function resolveWorkspaceTask(input: {
   }
 
   // 6. The only active change this branch touched. An untouched change is never
-  //    guessed, even when it is the only one: the Start step offers it instead.
+  //    guessed, even when it is the only one: the Scope step offers it instead.
   const touchedActive = unclaimedActive.filter((name) => touchesDir(normalizedPaths, `openspec/changes/${name}`))
   if (touchedActive.length === 1) {
     return matched(touchedActive[0], 'touched')

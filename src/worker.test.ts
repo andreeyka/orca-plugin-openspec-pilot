@@ -304,18 +304,18 @@ test('the Russian panel follows worker findings and names the active procedure t
   try {
     const inspector = { label: 'Инспектор' }
     const refresh = () => view.press({ label: 'Обновить' })
-    const ready = { text: 'Все задачи выполнены. Можно переходить к проверке.' }
+    const ready = { text: 'Все задачи выполнены. Можно переходить к приёмке.' }
     assert.equal(view.find(ready), null)
-    assert.equal(view.find({ type: 'Text', text: 'Реализация' })?.props.tone, 'success')
-    assert.ok(view.find({ type: 'Tab', label: 'Ревью (1)' }))
+    assert.equal(view.find({ type: 'Text', text: 'Код' })?.props.tone, 'success')
+    assert.ok(view.find({ type: 'Tab', label: 'Замечания (1)' }))
     await view.select(inspector, 'review')
     assert.ok(view.find({ text: /Открытый вопрос/ }))
     assert.ok(view.find({ text: /Should high-contrast follow OS settings/ }))
     tree[`${CHANGE}/design.md`] = '# Design'
     tree[`${CHANGE}/tasks.md`] = TASKS_MD.replace('[ ]', '[x]')
     await refresh()
-    assert.equal(view.find({ type: 'Text', text: 'Проверка' })?.props.tone, 'success')
-    assert.equal(view.find({ type: 'Tab', label: /Ревью/ }), null)
+    assert.equal(view.find({ type: 'Text', text: 'Приёмка' })?.props.tone, 'success')
+    assert.equal(view.find({ type: 'Tab', label: /Замечания/ }), null)
     assert.equal(view.valueOf(inspector), 'tasks')
     assert.ok(view.find(ready))
     await view.press({ text: 'Завершить и архивировать' })
@@ -340,7 +340,7 @@ test('the Russian panel follows worker findings and names the active procedure t
   }
 })
 
-test('a live panel follows a single change from locked Start to the last task with an early PR', async () => {
+test('a live panel follows a single change from locked Scope to the last task with an early PR', async () => {
   const tree: Record<string, string> = {
     ...BASE_SKILLS, [`${PATH}/openspec/board.json`]: BOARD_JSON, [`${CHANGE}/.openspec.yaml`]: 'schema: spec-driven'
   }
@@ -372,8 +372,8 @@ test('a live panel follows a single change from locked Start to the last task wi
     const taskMarks = () => view.findAll({ testId: 'task-state' }).map(mark => mark.text)
     const readiness = { text: 'All tasks complete. Ready for verification.' }
     assert.ok(view.find({ text: '🔒 OpenSpec' }))
-    assert.ok(view.find({ text: 'Start actions' }))
-    assert.equal(view.find({ text: 'Start ✓' }), null)
+    assert.ok(view.find({ text: 'Scope actions' }))
+    assert.equal(view.find({ text: 'Scope ✓' }), null)
     assert.deepEqual(tabs(), ['Specs', 'Tasks'])
     // A stage action would leave at once here, so the note goes in through the composer.
     await view.press({ text: 'Add instructions…' })
@@ -382,7 +382,7 @@ test('a live panel follows a single change from locked Start to the last task wi
     tree[`${CHANGE}/proposal.md`] = PROPOSAL_MD
     await refresh()
     assert.ok(view.find({ text: 'Build plan actions' }))
-    assert.ok(view.find({ text: 'Start ✓' }))
+    assert.ok(view.find({ text: 'Scope ✓' }))
     assert.equal(view.find({ text: 'Send to terminal' })?.disabled, true)
     assert.equal(view.valueOf(field), 'Keep accessible colors')
 
@@ -437,7 +437,7 @@ test('a live panel follows a single change from locked Start to the last task wi
   }
 })
 
-test('a bound Start can continue only the selected plan, including after an external edit', async () => {
+test('a bound Scope can continue only the selected plan, including after an external edit', async () => {
   let done = false
   const { main, host } = setUp({
     tree: { ...BASE_SKILLS, [`${CHANGE}/.openspec.yaml`]: 'schema: spec-driven' },

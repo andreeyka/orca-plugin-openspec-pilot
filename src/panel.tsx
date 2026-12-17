@@ -2265,11 +2265,13 @@ export default function Panel() {
         read(failure) ? null : <Spinner label={tr('header.loading')} />
       ) : !snap.workspaceId ? (
         snap.problems.length > 0 ? null : snap.workspaceMissing === 'notLocal' ? (
-          <EmptyState
-            icon="cloud"
-            title={tr('header.notLocalTitle')}
-            description={tr('header.notLocalDescription')}
-          />
+          // Orca draws `description` as one paragraph, so the hint goes on a line of its own as a child.
+          <EmptyState icon="cloud" title={tr('header.notLocalTitle')}>
+            <Stack gap="none" align="center">
+              <Text muted size="xs">{tr('header.notLocalDescription')}</Text>
+              <Text muted size="xs">{tr('header.notLocalHint')}</Text>
+            </Stack>
+          </EmptyState>
         ) : (
           <EmptyState
             icon="info"

@@ -33,8 +33,9 @@
   "header.loading": "Загрузка состояния OpenSpec",
   "header.noWorkspaceTitle": "Воркспейс не выбран",
   "header.noWorkspaceDescription": "Выберите локальный воркспейс в Orca, чтобы работать с OpenSpec Pilot.",
-  "header.notLocalTitle": "Воркспейс не на этом компьютере",
-  "header.notLocalDescription": "OpenSpec Pilot читает только локальные воркспейсы. Выберите воркспейс на этом компьютере.",
+  "header.notLocalTitle": "Воркспейс не найден",
+  "header.notLocalDescription": "OpenSpec Pilot читает только локальные воркспейсы.",
+  "header.notLocalHint": "Выберите воркспейс на этом компьютере.",
 
   "destinations.chatTitle": "Название чата",
   "destinations.defaultAgent": "Агент",

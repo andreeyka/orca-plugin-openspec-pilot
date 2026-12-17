@@ -276,3 +276,13 @@ test('disabled local Codex plugin overrides the same plugin globally and indepen
   const report = await checkPreflight({ io, workspacePath: WS, homeDir: HOME, agent: 'codex' })
   assert.equal(report.superpowers, null)
 })
+
+test('checkPreflight localizes hints and remediation text in Russian', async () => {
+  const io = makeIo(
+    { [`${HOME}/.claude/settings.json`]: '{"enabledPlugins":{"superpowers@example":true}}' },
+    null
+  )
+  const report = await checkPreflight({ io, workspacePath: WS, homeDir: HOME, agent: 'claude', locale: 'ru' })
+  assert.ok(report.superpowers?.remediation.includes('# или в .claude/settings.local.json'))
+  assert.ok(report.profileHint?.includes('Установите OpenSpec CLI'))
+})

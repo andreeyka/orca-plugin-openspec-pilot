@@ -1,5 +1,6 @@
 import { ticketOf } from './changes'
 import type { BoardConfig } from './config'
+import { createTranslator, type Locale } from './i18n/index'
 import type { Ticket, WorkspaceLockRecord } from './protocol'
 import { mentionsKey } from './pull-requests'
 
@@ -141,7 +142,9 @@ export function resolveWorkspaceTask(input: {
   archivedDirs: string[]
   git: { committedPaths: string[]; dirtyPaths: string[] }
   config: BoardConfig
+  locale?: Locale
 }): ResolvedTask {
+  const tr = createTranslator(input.locale)
   const allActive = [...input.activeChanges].sort()
   const onDiskArchiveSet = new Set(input.archivedDirs)
   const committed = input.git.committedPaths.map(normalizePath)
@@ -176,7 +179,7 @@ export function resolveWorkspaceTask(input: {
     )
     const sealedNotice =
       intruding.length > 0
-        ? `This workspace already completed "${completedChange}". Create a new Orca workspace for "${intruding[0]}" instead of reusing this one.`
+        ? tr('workspaceTask.sealedSecondChange', { completed: completedChange, intruding: intruding[0] })
         : null
     return {
       kind: 'archived',

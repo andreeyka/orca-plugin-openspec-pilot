@@ -1,3 +1,4 @@
+import { createTranslator, type Locale } from './i18n/index'
 import type { ValidationIssue } from './openspec-cli'
 
 export type DeltaKind = 'ADDED' | 'MODIFIED' | 'REMOVED' | 'RENAMED'
@@ -303,7 +304,8 @@ function cleanRenamedTarget(raw: string): string {
   return unquoted.replace(/^#{1,6}\s+Requirement:\s*/i, '').replace(/^Requirement:\s*/i, '').trim()
 }
 
-function parseSpecFile(spec: { path: string; text: string }): SpecRequirement[] {
+function parseSpecFile(spec: { path: string; text: string }, locale?: Locale): SpecRequirement[] {
+  const tr = createTranslator(locale)
   const capability = capabilityFromSpecPath(spec.path)
   const lines = stripHtmlCommentsOutsideFences(spec.text).split('\n')
   const requirements: SpecRequirement[] = []
@@ -390,7 +392,7 @@ function parseSpecFile(spec: { path: string; text: string }): SpecRequirement[] 
             file: spec.path,
             delta: 'RENAMED',
             name: toName,
-            summary: pendingFrom ? `Renamed from ${pendingFrom}` : '',
+            summary: pendingFrom ? tr('specsTab.renamedFrom', { from: pendingFrom }) : '',
             scenarios: [],
             coveringTasks: []
           })
@@ -672,10 +674,11 @@ export function parseChangeArtifacts(input: {
   design: string | null
   tasks: string | null
   specs: { path: string; text: string }[]
+  locale?: Locale
 }): ParsedChange {
   const proposal = parseProposal(input.proposal)
   const design = parseDesign(input.design)
-  const requirements = input.specs.flatMap((spec) => parseSpecFile(spec))
+  const requirements = input.specs.flatMap((spec) => parseSpecFile(spec, input.locale))
   const packages = parseTasks(input.tasks)
   linkCoveringTasks(requirements, packages)
 
@@ -876,7 +879,9 @@ export function collectCheckpoints(input: {
   validation: { valid: boolean; issues: ValidationIssue[] } | null
   planDirtyForParallel: boolean
   tasksOlderThanSpecs: boolean
+  locale?: Locale
 }): Checkpoint[] {
+  const tr = createTranslator(input.locale)
   const checkpoints: Checkpoint[] = []
 
   const validationIssues = input.validation?.issues ?? []
@@ -886,7 +891,7 @@ export function collectCheckpoints(input: {
       id: `validation-${index}`,
       tone: isError ? 'warning' : 'accent',
       blockingApply: isError,
-      title: isError ? 'Spec validation needs attention' : 'Spec validation note',
+      title: tr(isError ? 'checkpoints.validationErrorTitle' : 'checkpoints.validationNoteTitle'),
       detail: issue.path ? `${issue.path}: ${issue.message}` : issue.message,
       targetFile: 'specs',
       targetItem: issue.path || null,
@@ -899,7 +904,7 @@ export function collectCheckpoints(input: {
       id: `open-question-${index}`,
       tone: 'accent',
       blockingApply: false,
-      title: 'Open question to settle',
+      title: tr('checkpoints.openQuestionTitle'),
       detail: question.text,
       targetFile: question.source,
       targetItem: question.text,
@@ -915,8 +920,8 @@ export function collectCheckpoints(input: {
           id: `missing-spec-${slugId(capability)}`,
           tone: 'warning',
           blockingApply: false,
-          title: 'Capability spec not drafted yet',
-          detail: `proposal.md lists capability "${capability}", and no requirements were found under specs/${capability}/spec.md.`,
+          title: tr('checkpoints.missingSpecTitle'),
+          detail: tr('checkpoints.missingSpecDetail', { capability }),
           targetFile: 'proposal.md',
           targetItem: capability,
           fixAction: 'update'
@@ -932,8 +937,8 @@ export function collectCheckpoints(input: {
           id: `uncovered-req-${slugId(req.capability)}-${slugId(req.name)}-${index}`,
           tone: 'warning',
           blockingApply: false,
-          title: 'Requirement has no linked task yet',
-          detail: `${req.capability}: "${req.name}" is not linked to a task in tasks.md yet.`,
+          title: tr('checkpoints.uncoveredReqTitle'),
+          detail: tr('checkpoints.uncoveredReqDetail', { capability: req.capability, name: req.name }),
           targetFile: req.file,
           targetItem: `Requirement: ${req.name}`,
           fixAction: 'update'
@@ -972,8 +977,12 @@ export function collectCheckpoints(input: {
           id: `parallel-overlap-${a.index}-${b.index}`,
           tone: 'warning',
           blockingApply: false,
-          title: 'Parallel packages share file scope',
-          detail: `${a.title} and ${b.title} can run in parallel and overlap on ${overlaps.join(', ')}.`,
+          title: tr('checkpoints.parallelOverlapTitle'),
+          detail: tr('checkpoints.parallelOverlapDetail', {
+            titleA: a.title,
+            titleB: b.title,
+            overlaps: overlaps.join(', ')
+          }),
           targetFile: 'tasks.md',
           targetItem: `${a.title} / ${b.title}`,
           fixAction: 'update'
@@ -987,9 +996,8 @@ export function collectCheckpoints(input: {
       id: 'parallel-plan-uncommitted',
       tone: 'warning',
       blockingApply: false,
-      title: 'Commit plan before parallel dispatch',
-      detail:
-        'Uncommitted changes remain under openspec/changes/. Commit the plan before starting parallel Orca workers so each worktree shares the same baseline.',
+      title: tr('checkpoints.uncommittedPlanTitle'),
+      detail: tr('checkpoints.uncommittedPlanDetail'),
       targetFile: 'tasks.md',
       targetItem: null,
       fixAction: null
@@ -1001,8 +1009,8 @@ export function collectCheckpoints(input: {
       id: 'tasks-older-than-specs',
       tone: 'accent',
       blockingApply: false,
-      title: 'Tasks may lag behind recent spec edits',
-      detail: 'tasks.md is older than recent spec or design edits. Run update to reconcile the task list with the latest plan.',
+      title: tr('checkpoints.tasksOlderTitle'),
+      detail: tr('checkpoints.tasksOlderDetail'),
       targetFile: 'tasks.md',
       targetItem: null,
       fixAction: 'update'

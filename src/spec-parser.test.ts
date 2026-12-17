@@ -395,3 +395,44 @@ Depends on: serial
   assert.equal(checkpoints.some((cp) => cp.id === 'parallel-plan-uncommitted'), false)
   assert.equal(checkpoints.some((cp) => cp.id === 'tasks-older-than-specs'), false)
 })
+
+test('collectCheckpoints and parseChangeArtifacts localize checkpoint copy in Russian while preserving raw CLI validation text', () => {
+  const parsed = parseChangeArtifacts({
+    proposal: SAMPLE_PROPOSAL,
+    design: '# Design\n\n## Open Questions\n- Should we cache tokens?\n',
+    tasks: `# Tasks\n\n## 1. First\nFiles: src/a.ts\nDepends on: none\n- [ ] 1.1 One\n\n## 2. Second\nFiles: src/a.ts\nDepends on: none\n- [ ] 2.1 Two\n`,
+    specs: [
+      {
+        path: 'specs/offline-queue/spec.md',
+        text: `## ADDED Requirements\n\n### Requirement: Local Edit Queue\nMust queue edits.\n\n## RENAMED Requirements\n- FROM: \`Old Queue\`\n- TO: \`New Queue\`\n`
+      }
+    ],
+    locale: 'ru'
+  })
+
+  const renamed = parsed.requirements.find((r) => r.delta === 'RENAMED')
+  assert.equal(renamed?.summary, 'Переименовано из Old Queue')
+
+  const checkpoints = collectCheckpoints({
+    parsed,
+    hasTasksFile: true,
+    skipSpecs: false,
+    validation: {
+      valid: false,
+      issues: [{ level: 'ERROR', path: 'specs/offline-queue/spec.md', message: 'Requirement must contain SHALL' }]
+    },
+    planDirtyForParallel: true,
+    tasksOlderThanSpecs: true,
+    locale: 'ru'
+  })
+
+  const byId = new Map(checkpoints.map((cp) => [cp.id, cp]))
+  assert.equal(byId.get('validation-0')?.title, 'Спека требует внимания')
+  assert.equal(byId.get('validation-0')?.detail, 'specs/offline-queue/spec.md: Requirement must contain SHALL')
+  assert.equal(byId.get('open-question-0')?.title, 'Открытый вопрос')
+  assert.equal(byId.get('missing-spec-billing')?.title, 'Спецификация возможности ещё не написана')
+  assert.match(byId.get('missing-spec-billing')?.detail ?? '', /billing/)
+  assert.equal(byId.get('parallel-overlap-1-2')?.title, 'Пересечение файлов в параллельных пакетах')
+  assert.equal(byId.get('parallel-plan-uncommitted')?.title, 'Закоммитьте план перед параллельным запуском')
+  assert.equal(byId.get('tasks-older-than-specs')?.title, 'Задачи могут отставать от правок в спеках')
+})

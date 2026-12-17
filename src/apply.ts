@@ -1,4 +1,5 @@
 import { agentProfile } from './agent-profile'
+import { createTranslator, type Locale } from './i18n/index'
 import type { Ticket } from './protocol'
 
 const LINE_SEPARATORS = String.fromCharCode(0x2028, 0x2029)
@@ -62,11 +63,13 @@ export interface TemplateVars {
 export function buildCommand(
   template: string,
   vars: TemplateVars,
-  agent: string | null = null
+  agent: string | null = null,
+  locale?: Locale
 ): { text: string } | { refused: string } {
+  const tr = createTranslator(locale)
   const change = vars.change ?? ''
   if (template.includes('{ticket}') && !vars.ticket) {
-    return { refused: `The command needs a ticket, and "${change}" does not match the ticket pattern` }
+    return { refused: tr('applyRefusals.needsTicket', { change }) }
   }
   const values: Record<string, string> = {
     change,
@@ -77,13 +80,13 @@ export function buildCommand(
   }
   for (const [name, value] of Object.entries(values)) {
     if (CONTROL.test(value)) {
-      return { refused: `The ${name} name holds a control character, so nothing was typed` }
+      return { refused: tr('applyRefusals.varControlChar', { name }) }
     }
   }
   const filled = template.replace(/\{(change|ticket|task|artifact|branch)\}/g, (_, name: string) => values[name])
   const text = agent === null ? filled : translateOpsx(filled, agent)
   if (CONTROL.test(text)) {
-    return { refused: 'The command holds a control character, so nothing was typed' }
+    return { refused: tr('applyRefusals.commandControlChar') }
   }
   return { text }
 }
@@ -91,8 +94,10 @@ export function buildCommand(
 export function buildTargetPrefix(
   changeOrDirectory: string,
   file: string,
-  item: string | null
+  item: string | null,
+  locale?: Locale
 ): { text: string } | { refused: string } {
+  const tr = createTranslator(locale)
   const inputs: [string, string][] = [
     ['change', changeOrDirectory],
     ['file', file],
@@ -100,14 +105,14 @@ export function buildTargetPrefix(
   ]
   for (const [name, value] of inputs) {
     if (CONTROL.test(value)) {
-      return { refused: `The ${name} holds a control character, so nothing was typed` }
+      return { refused: tr('applyRefusals.targetInputControlChar', { name }) }
     }
   }
   const dir = changeOrDirectory.startsWith('changes/') ? changeOrDirectory : `changes/${changeOrDirectory}`
   const suffix = item && item.trim() !== '' ? ` (${item.trim()})` : ''
   const text = `Regarding openspec/${dir}/${file}${suffix}: `
   if (CONTROL.test(text)) {
-    return { refused: 'The target holds a control character, so nothing was typed' }
+    return { refused: tr('applyRefusals.targetControlChar') }
   }
   return { text }
 }
@@ -116,22 +121,27 @@ export function applyText(
   template: string,
   change: string,
   ticket: Ticket | null,
-  task: string | null = null
+  task: string | null = null,
+  locale?: Locale
 ): { text: string } | { refused: string } {
-  return buildCommand(template, { change, ticket, task }, null)
+  return buildCommand(template, { change, ticket, task }, null, locale)
 }
 
 export const MAX_NOTE_LENGTH = 8000
 
-export function composeMessage(command: string, note: string, terminal: boolean): { text: string } | { refused: string } {
+export function composeMessage(
+  command: string,
+  note: string,
+  terminal: boolean,
+  locale?: Locale
+): { text: string } | { refused: string } {
+  const tr = createTranslator(locale)
   if (typeof note !== 'string' || note.length > MAX_NOTE_LENGTH) {
-    return { refused: `Enter up to ${MAX_NOTE_LENGTH} characters.` }
+    return { refused: tr('applyRefusals.maxNoteLength', { max: MAX_NOTE_LENGTH }) }
   }
   if (CONTROL.test(command) || CONTROL.test(terminal ? note : note.replace(/\n/g, ''))) {
-    return { refused: terminal
-      ? 'Use a single line without control characters for a terminal.'
-      : 'Remove control characters from the message.' }
+    return { refused: tr(terminal ? 'applyRefusals.terminalSingleLine' : 'applyRefusals.removeControlChars') }
   }
   const text = [command, note.trim()].filter(Boolean).join(terminal ? ' ' : '\n\n')
-  return text ? { text } : { refused: 'Enter a message.' }
+  return text ? { text } : { refused: tr('applyRefusals.enterMessage') }
 }

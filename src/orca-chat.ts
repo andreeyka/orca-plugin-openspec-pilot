@@ -1,3 +1,4 @@
+import { createTranslator, type Locale } from './i18n/index'
 import { isRecord, parseJsonObject } from './json'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { AgentState, ChatContext, ChatTarget, NewChatTarget, OpenSession, SendResult } from './protocol'
@@ -28,13 +29,13 @@ function isState(value: unknown): value is AgentState {
   return value === 'waiting' || value === 'done' || value === 'working' || value === 'blocked'
 }
 
-const UNAVAILABLE = 'Could not confirm the chat in this workspace. Check the local Orca CLI and refresh.'
-
 export async function chatContext(
   orca: OrcaWorkerApi,
   run: Runner,
-  workspace: LocalWorkspace
+  workspace: LocalWorkspace,
+  locale?: Locale
 ): Promise<ChatContext> {
+  const tr = createTranslator(locale)
   const [{ agents }, live] = await Promise.all([
     orca.host.call('agents.list', { workspaceId: workspace.id }),
     agentCommand(run, workspace, ['list', ...scope(workspace)])
@@ -45,12 +46,12 @@ export async function chatContext(
   if (Array.isArray(live?.agents)) {
     const seen = new Set<string>()
     for (const row of live.agents) {
-      if (!isRecord(row)) return { kind: 'unavailable', problem: UNAVAILABLE }
+      if (!isRecord(row)) return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
       if (row.kind !== 'chat') continue
       if (row.hostId !== 'local' || typeof row.agent !== 'string' || !row.agent ||
           (workspace.kind === 'worktree' && (!worktreeId || row.worktreeId !== worktreeId)) ||
           typeof row.orcaSessionId !== 'string' || !row.orcaSessionId || seen.has(row.orcaSessionId) || !isState(row.state)) {
-        return { kind: 'unavailable', problem: UNAVAILABLE }
+        return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
       }
       seen.add(row.orcaSessionId)
       sessions.push({
@@ -61,7 +62,7 @@ export async function chatContext(
     }
   }
   if (live?.truncated || agents.filter((agent) => !agent.terminalId).length > sessions.length) {
-    return { kind: 'unavailable', problem: UNAVAILABLE }
+    return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
   }
   if (sessions.length) return { kind: 'current', sessions }
   // Never mix terminals with native chats, or offer a new launch over an open chat.
@@ -74,9 +75,9 @@ export async function chatContext(
     })
   }
   if (sessions.length) return { kind: 'current', sessions }
-  if (!Array.isArray(live?.agents)) return { kind: 'unavailable', problem: UNAVAILABLE }
+  if (!Array.isArray(live?.agents)) return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
   const available = await agentCommand(run, workspace, ['installed', ...scope(workspace)])
-  if (!Array.isArray(available?.agents)) return { kind: 'unavailable', problem: UNAVAILABLE }
+  if (!Array.isArray(available?.agents)) return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
   const installed: Extract<ChatContext, { kind: 'start' }>['agents'] = []
   for (const row of available.agents) {
     if (!isRecord(row) || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string') continue
@@ -84,15 +85,17 @@ export async function chatContext(
   }
   return installed.length
     ? { kind: 'start', agents: installed }
-    : { kind: 'unavailable', problem: 'Install a chat agent in Orca and refresh.' }
+    : { kind: 'unavailable', problem: tr('orcaChat.installAgent') }
 }
 
 export async function sendToChat(
   run: Runner,
   workspace: LocalWorkspace,
   target: ChatTarget | NewChatTarget,
-  text: string
+  text: string,
+  locale?: Locale
 ): Promise<SendResult> {
+  const tr = createTranslator(locale)
   let opened: ChatTarget | undefined
   let sessionId: string
   if (target.kind === 'new') {
@@ -104,7 +107,7 @@ export async function sendToChat(
     const outcome = launch?.outcome
     if (!isRecord(outcome) || outcome.kind !== 'structured' || typeof outcome.handle !== 'string' ||
         !outcome.handle.startsWith(SESSION_PREFIX) || outcome.handle.length === SESSION_PREFIX.length) {
-      return { sent: false, message: 'Orca did not confirm a new chat. No message sent. Check the agent’s chat support and refresh.' }
+      return { sent: false, message: tr('orcaChat.launchNotConfirmed') }
     }
     sessionId = outcome.handle.slice(SESSION_PREFIX.length)
     opened = { kind: 'chat', agent: target.agent, sessionId }
@@ -116,11 +119,11 @@ export async function sendToChat(
   ], 15_000)
   const receipt = result?.receipt
   if (result?.status !== 'accepted' || !isRecord(receipt) || receipt.orcaSessionId !== sessionId) {
-    return { sent: false, opened, message: 'Delivery was not confirmed. Check the chat before sending again.' }
+    return { sent: false, opened, message: tr('orcaChat.deliveryNotConfirmed') }
   }
   return {
     sent: true,
     opened,
-    message: receipt.delivery === 'admitted_queued' ? 'Message queued in chat.' : opened ? 'Chat started.' : 'Sent to chat.'
+    message: receipt.delivery === 'admitted_queued' ? tr('orcaChat.queued') : opened ? tr('orcaChat.started') : tr('orcaChat.sent')
   }
 }

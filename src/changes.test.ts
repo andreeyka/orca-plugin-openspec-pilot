@@ -16,7 +16,7 @@ import {
 } from './changes'
 import { DEFAULT_CONFIG, parseConfig } from './config'
 import { fakeFiles } from './fake-files'
-import { fallbackChangeStatus } from './openspec-cli'
+import { fallbackChangeStatus, type CliChangeStatus } from './openspec-cli'
 import type { PreflightReport, PullRequest } from './protocol'
 import { parseChangeArtifacts } from './spec-parser'
 
@@ -246,4 +246,54 @@ test('change files stop at the cap', async () => {
   const result = await listChangeFiles(fakeFiles(tree), ROOT, 'big', [])
   assert.equal(result.files.length, MAX_FILES)
   assert.equal(result.truncated, true)
+})
+
+test('procedures localize labels, tooltips, and blockers in Russian while keeping English commands', () => {
+  const startActions = emptyStartProcedures({
+    hasOpenspecRoot: true,
+    suggestedSlug: 'add-dark-mode',
+    ticket: null,
+    branch: 'feat/add-dark-mode',
+    config: DEFAULT_CONFIG,
+    preflight: CLEAN_PREFLIGHT,
+    agent: 'claude',
+    locale: 'ru'
+  })
+  assert.equal(startActions[0].label, 'Обсудить задачу')
+  assert.match(startActions[0].tooltip ?? '', /без правки кода/)
+  assert.match(startActions[0].previewCommand, /^\/openspec-explore Plan the change "add-dark-mode"/)
+
+  const partialStatus: CliChangeStatus = {
+    schemaName: 'spec-driven',
+    isPlanningComplete: false,
+    applyRequires: ['tasks'],
+    artifacts: [
+      { id: 'proposal', status: 'done', requires: [] },
+      { id: 'specs', status: 'ready', requires: ['proposal'] }
+    ]
+  }
+  const conflictPreflight: PreflightReport = {
+    ...CLEAN_PREFLIGHT,
+    superpowers: { source: '~/.claude/settings.json', remediation: 'claude plugin disable superpowers' }
+  }
+  const buildActions = activeTaskProcedures({
+    change: 'add-dark-mode',
+    archived: false,
+    step: 'build-plan',
+    status: partialStatus,
+    tasks: { done: 0, total: 0 },
+    checkpoints: [],
+    parsed: parseChangeArtifacts({ proposal: '# P', design: null, tasks: null, specs: [] }),
+    planDirty: false,
+    ticket: null,
+    branch: 'feat/add-dark-mode',
+    config: DEFAULT_CONFIG,
+    preflight: conflictPreflight,
+    agent: 'codex',
+    locale: 'ru'
+  })
+  assert.equal(buildActions[0].label, 'Следующий артефакт: specs')
+  assert.match(buildActions[0].tooltip ?? '', /specs/)
+  assert.equal(buildActions[0].previewCommand, '$openspec-continue-change add-dark-mode')
+  assert.match(buildActions[0].disabledReason ?? '', /Отключите Superpowers/)
 })

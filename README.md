@@ -90,6 +90,14 @@ Hover over the info icon or press it to read a long title.
   `openspec/board.json`.
 - **Agent spend (optional)**: per-change and monthly spend tables summed from JSON Lines
   logs when `runs` is enabled in `openspec/board.json`.
+- **Automatic UI localization (English & Russian)**: follows Orca's UI language
+  (`env.locale` — `ru` / `ru-*` renders Russian, all other locales fall back to English)
+  across panel controls, explanatory tooltips, review checkpoints, preflight notices,
+  and status messages using zero-dependency JSON catalogs (`src/i18n/en.json`,
+  `src/i18n/ru.json`) with `Intl.PluralRules`. Guided commands, built-in prompts, and
+  **To chat ↗** (`Regarding openspec/...: `) pointers remain in English while user notes
+  are sent verbatim in any language. Panel and setting titles in `orca-plugin.json`
+  remain English because Orca 1.4.312 does not localize plugin manifest strings.
 
 ## Install
 

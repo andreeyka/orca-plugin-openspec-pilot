@@ -169,7 +169,7 @@ function scenarioWith(
   const context = options?.chat ?? (snapshot.emptyStart ? NEW_CHAT : CURRENT_CHAT)
   function load(input?: WorkspaceQueryInput): WorkspaceSnapshot {
     const { branch, preflight, task, emptyStart } = snapshot
-    const common = { agent: input?.agent ?? null, config: DEFAULT_CONFIG, branch, preflight }
+    const common = { agent: input?.agent ?? null, config: DEFAULT_CONFIG, branch, preflight, locale: input?.locale }
     if (emptyStart) {
       const procedures = emptyStartProcedures({ ...emptyStart, ...common })
       return { ...snapshot, emptyStart: { ...emptyStart, procedures } }

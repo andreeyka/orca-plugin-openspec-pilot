@@ -1,3 +1,5 @@
+import { createTranslator, type Locale, type Translate } from './i18n/index'
+
 export interface TicketRule {
   pattern: RegExp
   key: string
@@ -115,33 +117,33 @@ const isObject = (value: unknown): value is Raw => typeof value === 'object' && 
 const isStringList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === 'string')
 
-function compile(source: unknown, field: string, problems: string[]): RegExp | null {
+function compile(source: unknown, field: string, problems: string[], tr: Translate): RegExp | null {
   if (typeof source !== 'string' || source === '') {
-    problems.push(`${field} must be a non-empty regular expression`)
+    problems.push(tr('configProblems.regexNonEmpty', { field }))
     return null
   }
   try {
     return new RegExp(source, 'm')
   } catch {
-    problems.push(`${field} is not a valid regular expression`)
+    problems.push(tr('configProblems.regexInvalid', { field }))
     return null
   }
 }
 
 const isWebUrlTemplate = (value: string): boolean => /^https?:\/\/[^\s]+$/.test(value)
 
-function parseTicket(raw: unknown, problems: string[]): TicketRule | null {
+function parseTicket(raw: unknown, problems: string[], tr: Translate): TicketRule | null {
   if (!isObject(raw)) {
-    problems.push('ticket must be an object with pattern and key')
+    problems.push(tr('configProblems.ticketObject'))
     return null
   }
-  const pattern = compile(raw.pattern, 'ticket.pattern', problems)
+  const pattern = compile(raw.pattern, 'ticket.pattern', problems, tr)
   if (typeof raw.key !== 'string' || raw.key === '') {
-    problems.push('ticket.key must be a non-empty string such as "PROJ-$1"')
+    problems.push(tr('configProblems.ticketKey'))
     return null
   }
   if (raw.url !== undefined && (typeof raw.url !== 'string' || !isWebUrlTemplate(raw.url))) {
-    problems.push('ticket.url must be an http(s) address containing {ticket}')
+    problems.push(tr('configProblems.ticketUrl'))
     return null
   }
   return pattern ? { pattern, key: raw.key, url: typeof raw.url === 'string' ? raw.url : null } : null
@@ -149,7 +151,8 @@ function parseTicket(raw: unknown, problems: string[]): TicketRule | null {
 
 function parsePullRequestsField(
   raw: unknown,
-  problems: string[]
+  problems: string[],
+  tr: Translate
 ): { legacy: PullRequestRule | null; modern: PullRequestsConfig } {
   if (raw === false) {
     return { legacy: null, modern: { mode: 'off' } }
@@ -158,7 +161,7 @@ function parsePullRequestsField(
     return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
   }
   if (!isObject(raw)) {
-    problems.push('pullRequests must be true, false, or an object configuring provider, owner, or search')
+    problems.push(tr('configProblems.pullRequestsType'))
     return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
   }
   let provider: 'github' | 'gitlab' = 'github'
@@ -166,7 +169,7 @@ function parsePullRequestsField(
     if (raw.provider === 'github' || raw.provider === 'gitlab') {
       provider = raw.provider
     } else {
-      problems.push('pullRequests.provider must be "github" or "gitlab"')
+      problems.push(tr('configProblems.pullRequestsProvider'))
       return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
     }
   }
@@ -178,16 +181,16 @@ function parsePullRequestsField(
     if (typeof raw.owner === 'string' && OWNER.test(raw.owner)) {
       owner = raw.owner
     } else {
-      problems.push('pullRequests.owner must be a GitHub user or organisation name')
+      problems.push(tr('configProblems.pullRequestsOwner'))
       return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
     }
   } else if (provider === 'github') {
-    problems.push('pullRequests.owner must be a GitHub user or organisation name')
+    problems.push(tr('configProblems.pullRequestsOwner'))
     return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
   }
   const search = raw.search === undefined ? '{ticket}' : raw.search
   if (typeof search !== 'string' || !search.includes('{ticket}')) {
-    problems.push('pullRequests.search must contain {ticket}')
+    problems.push(tr('configProblems.pullRequestsSearch'))
     return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
   }
   const legacy = provider === 'github' && owner ? { owner, search } : null
@@ -198,7 +201,7 @@ const isSafeSegment = (value: string): boolean => SAFE_PATH_PART.test(value) && 
 
 const isSafeFolder = (value: string): boolean => value.split('/').every(isSafeSegment)
 
-function parseRunsRule(raw: unknown, problems: string[]): RunsRule | null {
+function parseRunsRule(raw: unknown, problems: string[], tr: Translate): RunsRule | null {
   if (raw === false) {
     return null
   }
@@ -206,7 +209,7 @@ function parseRunsRule(raw: unknown, problems: string[]): RunsRule | null {
     return { file: DEFAULT_RUNS_FILE, folders: [] }
   }
   if (!isObject(raw)) {
-    problems.push('runs must be true or an object with file and folders')
+    problems.push(tr('configProblems.runsType'))
     return null
   }
   let file = DEFAULT_RUNS_FILE
@@ -214,7 +217,7 @@ function parseRunsRule(raw: unknown, problems: string[]): RunsRule | null {
     if (typeof raw.file === 'string' && isSafeSegment(raw.file)) {
       file = raw.file
     } else {
-      problems.push(`runs.file must be one file name inside a change, such as "${DEFAULT_RUNS_FILE}"`)
+      problems.push(tr('configProblems.runsFile', { defaultFile: DEFAULT_RUNS_FILE }))
     }
   }
   let folders: string[] = []
@@ -222,30 +225,30 @@ function parseRunsRule(raw: unknown, problems: string[]): RunsRule | null {
     if (isStringList(raw.folders) && raw.folders.every(isSafeFolder)) {
       folders = raw.folders
     } else {
-      problems.push('runs.folders must be a list of folders inside the workspace, such as "tmp/agent-runs"')
+      problems.push(tr('configProblems.runsFolders'))
     }
   }
   return { file, folders }
 }
 
-function parseProcedures(raw: unknown, base: ProcedureTemplates, problems: string[]): ProcedureTemplates {
+function parseProcedures(raw: unknown, base: ProcedureTemplates, problems: string[], tr: Translate): ProcedureTemplates {
   if (!isObject(raw)) {
-    problems.push('procedures must be an object mapping procedure names to non-empty command templates')
+    problems.push(tr('configProblems.proceduresObject'))
     return base
   }
   const next: ProcedureTemplates = { ...base }
   for (const [key, value] of Object.entries(raw)) {
     if (!PROCEDURE_KEYS.includes(key as keyof ProcedureTemplates)) {
-      problems.push(`procedures.${key} is not a known procedure name`)
+      problems.push(tr('configProblems.proceduresUnknown', { key }))
       continue
     }
     const typedKey = key as keyof ProcedureTemplates
     if (typeof value !== 'string' || value.trim() === '') {
-      problems.push(`procedures.${key} must be a non-empty command template`)
+      problems.push(tr('configProblems.proceduresTemplate', { key }))
       continue
     }
     if (typedKey === 'task' && !value.includes('{task}')) {
-      problems.push('procedures.task must contain {task}')
+      problems.push(tr('configProblems.proceduresTaskPlaceholder'))
       continue
     }
     next[typedKey] = value
@@ -253,7 +256,8 @@ function parseProcedures(raw: unknown, base: ProcedureTemplates, problems: strin
   return next
 }
 
-export function parseConfig(text: string | null): { config: BoardConfig; problems: string[] } {
+export function parseConfig(text: string | null, locale?: Locale): { config: BoardConfig; problems: string[] } {
+  const tr = createTranslator(locale)
   if (text === null) {
     return { config: { ...DEFAULT_CONFIG, procedures: { ...DEFAULT_PROCEDURES } }, problems: [] }
   }
@@ -263,13 +267,13 @@ export function parseConfig(text: string | null): { config: BoardConfig; problem
   } catch {
     return {
       config: { ...DEFAULT_CONFIG, procedures: { ...DEFAULT_PROCEDURES } },
-      problems: [`${CONFIG_FILE} is not valid JSON; using the defaults`]
+      problems: [tr('configProblems.invalidJson', { file: CONFIG_FILE })]
     }
   }
   if (!isObject(raw)) {
     return {
       config: { ...DEFAULT_CONFIG, procedures: { ...DEFAULT_PROCEDURES } },
-      problems: [`${CONFIG_FILE} must hold a JSON object; using the defaults`]
+      problems: [tr('configProblems.notJsonObject', { file: CONFIG_FILE })]
     }
   }
   const problems: string[] = []
@@ -279,20 +283,20 @@ export function parseConfig(text: string | null): { config: BoardConfig; problem
     if (isStringList(raw.requiredArtifacts) && raw.requiredArtifacts.every((name) => SAFE_PATH_PART.test(name))) {
       config.requiredArtifacts = raw.requiredArtifacts
     } else {
-      problems.push('requiredArtifacts must be a list of file or folder names inside a change')
+      problems.push(tr('configProblems.requiredArtifacts'))
     }
   }
   if (raw.complete !== undefined) {
-    problems.push('complete is no longer read: a change is Complete once every task is ticked and no pull request is open')
+    problems.push(tr('configProblems.completeRemoved'))
   }
   if (raw.resumeLine !== undefined) {
-    config.resumeLine = compile(raw.resumeLine, 'resumeLine', problems)
+    config.resumeLine = compile(raw.resumeLine, 'resumeLine', problems, tr)
   }
   if (raw.ticket !== undefined) {
-    config.ticket = parseTicket(raw.ticket, problems)
+    config.ticket = parseTicket(raw.ticket, problems, tr)
   }
   if (raw.pullRequests !== undefined) {
-    const parsed = parsePullRequestsField(raw.pullRequests, problems)
+    const parsed = parsePullRequestsField(raw.pullRequests, problems, tr)
     config.pullRequests = parsed.legacy
     config.pullRequestsConfig = parsed.modern
   }
@@ -301,7 +305,7 @@ export function parseConfig(text: string | null): { config: BoardConfig; problem
       config.apply = raw.apply
       config.procedures.apply = raw.apply
     } else {
-      problems.push('apply must be a non-empty command such as "/opsx:apply {change}"')
+      problems.push(tr('configProblems.applyTemplate'))
     }
   }
   if (raw.finish !== undefined) {
@@ -309,7 +313,7 @@ export function parseConfig(text: string | null): { config: BoardConfig; problem
       config.finish = raw.finish
       config.procedures.finish = raw.finish
     } else {
-      problems.push('finish must be a non-empty command or prompt, such as "/opsx:archive {change}"')
+      problems.push(tr('configProblems.finishTemplate'))
     }
   }
   if (raw.task !== undefined) {
@@ -317,11 +321,11 @@ export function parseConfig(text: string | null): { config: BoardConfig; problem
       config.task = raw.task
       config.procedures.task = raw.task
     } else {
-      problems.push('task must be a command containing {task}, such as "/opsx:apply {change} only task {task}"')
+      problems.push(tr('configProblems.taskTemplate'))
     }
   }
   if (raw.procedures !== undefined) {
-    config.procedures = parseProcedures(raw.procedures, config.procedures, problems)
+    config.procedures = parseProcedures(raw.procedures, config.procedures, problems, tr)
     config.apply = config.procedures.apply
     config.finish = config.procedures.finish
     config.task = config.procedures.task
@@ -330,25 +334,25 @@ export function parseConfig(text: string | null): { config: BoardConfig; problem
     if (typeof raw.agent === 'string' && AGENT.test(raw.agent)) {
       config.agent = raw.agent
     } else {
-      problems.push('agent must be the name of an agent Orca starts, such as "claude" or "codex"')
+      problems.push(tr('configProblems.agentName'))
     }
   }
   if (raw.applyAnywhere !== undefined) {
     if (typeof raw.applyAnywhere === 'boolean') {
       config.applyAnywhere = raw.applyAnywhere
     } else {
-      problems.push('applyAnywhere must be true or false')
+      problems.push(tr('configProblems.applyAnywhere'))
     }
   }
   if (raw.runs !== undefined) {
-    config.runs = parseRunsRule(raw.runs, problems)
+    config.runs = parseRunsRule(raw.runs, problems, tr)
   }
   if (raw.files !== undefined) {
     const exclude = isObject(raw.files) ? raw.files.exclude : undefined
     if (isStringList(exclude) && exclude.every((name) => SAFE_PATH_PART.test(name))) {
       config.exclude = exclude
     } else {
-      problems.push('files.exclude must be a list of folder names')
+      problems.push(tr('configProblems.filesExclude'))
     }
   }
   return { config, problems }

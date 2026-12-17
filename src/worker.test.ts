@@ -947,3 +947,87 @@ test('a storage error after acceptance keeps the lock in memory without repeated
   assert.equal(runs.some((row) => row[2] === 'send'), false)
   await worker.deactivate()
 })
+
+test('worker localizes snapshot, checkpoints, send, target, edit, and chat errors in Russian while keeping commands and pointers English', async () => {
+  const { host, main, runs } = setUp({
+    tree: {
+      ...TREE,
+      [`${CHANGE}/tasks.md`]: TASKS_MD.replace('- [x] 1.1', '- [ ] 1.1'),
+      [`${PATH}/openspec/board.json`]: JSON.stringify({
+        complete: 'legacy',
+        ticket: { pattern: '^proj-(\\d+)', key: 'PROJ-$1', url: 'https://tracker.example.com/browse/{ticket}' }
+      })
+    },
+    agent: 'claude',
+    terminalId: null,
+    commandResponder(command, args) {
+      if (args[0] === 'agent' && args[1] === 'list') return response({ agents: [chat('claude', 'orca-chat-1')] })
+      if (args[0] === 'agent' && args[1] === 'send') return accepted('orca-chat-1')
+      if (command === 'openspec' && args[0] === 'validate') {
+        return JSON.stringify({
+          items: [{ valid: false, issues: [{ level: 'ERROR', path: 'specs/dark-theme/spec.md', message: 'Missing SHALL keyword' }] }]
+        })
+      }
+      return defaultResponder(command, args)
+    }
+  })
+  const worker = await mountWorker(main, { host })
+
+  const ruSnap = await worker.request('workspace.get', { agent: 'claude', locale: 'ru' })
+  assert.ok(ruSnap.problems.some((p) => p.includes('больше не читается')))
+  assert.equal(ruSnap.task?.procedures[0].id, 'update')
+  assert.equal(ruSnap.task?.procedures[0].label, 'Исправить ошибки плана')
+  assert.match(ruSnap.task?.procedures[0].tooltip ?? '', /Согласовать спеки/)
+  assert.equal(ruSnap.task?.procedures[0].previewCommand, '/openspec-update-change proj-7-dark-mode')
+  const valCp = ruSnap.task?.checkpoints.find((c) => c.id === 'validation-0')
+  assert.equal(valCp?.title, 'Спека требует внимания')
+  assert.equal(valCp?.detail, 'specs/dark-theme/spec.md: Missing SHALL keyword')
+
+  const enSnap = await worker.request('workspace.get', { agent: 'claude' })
+  assert.equal(enSnap.task?.procedures[0].label, 'Fix plan issues')
+  assert.equal(enSnap.task?.checkpoints.find((c) => c.id === 'validation-0')?.title, 'Spec validation needs attention')
+
+  const target = { kind: 'chat', agent: 'claude', sessionId: 'orca-chat-1' } as const
+  const sent = await worker.request('message.send', {
+    workspaceId: 'w1',
+    target,
+    intent: { kind: 'procedure', procedure: 'update', change: 'proj-7-dark-mode' },
+    command: '/openspec-update-change proj-7-dark-mode',
+    note: 'Поправь формулировки',
+    locale: 'ru'
+  })
+  assert.equal(sent.sent, true)
+  assert.equal(sent.message, 'Сообщение поставлено в очередь чата.')
+  assert.ok(runs.some((row) => row[2] === 'send' && row[5] === '--text=/openspec-update-change proj-7-dark-mode\n\nПоправь формулировки'))
+
+  const pointer = await worker.request('chat.target', {
+    workspaceId: 'w1',
+    change: 'proj-7-dark-mode',
+    file: 'proposal.md',
+    item: 'Proposal',
+    target,
+    locale: 'ru'
+  })
+  assert.equal(pointer.preparedText, 'Regarding openspec/changes/proj-7-dark-mode/proposal.md (Proposal): ')
+  assert.match(pointer.message, /Ссылка на proposal\.md подготовлена ниже/)
+
+  const edited = await worker.request('change.edit', {
+    workspaceId: 'w1',
+    change: 'proj-7-dark-mode',
+    path: 'proposal.md',
+    locale: 'ru'
+  })
+  assert.equal(edited.opened, true)
+  assert.equal(edited.message, 'Открыт файл proposal.md')
+
+  const missingFile = await worker.request('change.edit', {
+    workspaceId: 'w1',
+    change: 'proj-7-dark-mode',
+    path: '../secret.md',
+    locale: 'ru'
+  })
+  assert.equal(missingFile.opened, false)
+  assert.match(missingFile.message, /не относится к изменению/)
+
+  await worker.deactivate()
+})

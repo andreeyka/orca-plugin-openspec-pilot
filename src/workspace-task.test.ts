@@ -383,3 +383,27 @@ test('resolveWorkspaceTask locks Step 0 empty state once Explore/Init lock recor
     sealedNotice: null
   })
 })
+
+test('resolveWorkspaceTask localizes sealed second-change notice in Russian', () => {
+  const sealed = resolveWorkspaceTask({
+    workspaceName: 'work',
+    branch: 'feat/unrelated-name',
+    selectedChange: null,
+    hasOpenspecRoot: true,
+    activeChanges: ['proj-43-second'],
+    archivedDirs: ['2026-12-17-proj-42-webhooks'],
+    git: {
+      committedPaths: [
+        'openspec/changes/archive/2026-12-17-proj-42-webhooks/proposal.md',
+        'openspec/changes/proj-43-second/proposal.md'
+      ],
+      dirtyPaths: []
+    },
+    config: ticketConfig,
+    locale: 'ru'
+  })
+  assert.equal(sealed.workspaceSealed, true)
+  assert.match(sealed.sealedNotice ?? '', /proj-42-webhooks/)
+  assert.match(sealed.sealedNotice ?? '', /proj-43-second/)
+  assert.match(sealed.sealedNotice ?? '', /новый воркспейс Orca/)
+})

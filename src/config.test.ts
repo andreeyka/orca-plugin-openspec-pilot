@@ -135,3 +135,20 @@ test('procedures accepts custom pilot command templates and syncs top-level appl
   assert.equal(broken.problems.length, 1)
   assert.equal(broken.config.procedures.explore, DEFAULT_CONFIG.procedures.explore)
 })
+
+test('parseConfig localizes validation problems in Russian while keeping English procedure defaults', () => {
+  const brokenJson = parseConfig('{bad', 'ru')
+  assert.match(brokenJson.problems[0], /корректным JSON/)
+  assert.equal(brokenJson.config.procedures.explore, DEFAULT_CONFIG.procedures.explore)
+
+  const invalid = parseConfig(
+    JSON.stringify({
+      complete: 'done',
+      procedures: { unknownProc: '/x', task: '/opsx:apply {change}' }
+    }),
+    'ru'
+  )
+  assert.ok(invalid.problems.some((p) => p.includes('complete')))
+  assert.ok(invalid.problems.some((p) => p.includes('неизвестное имя процедуры')))
+  assert.ok(invalid.problems.some((p) => p.includes('{task}')))
+})

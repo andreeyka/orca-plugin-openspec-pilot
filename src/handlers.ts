@@ -345,7 +345,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       return !unsavedLocks.has(workspaceId)
     }
     try {
-      await orca.storage.set(`${LOCK_PREFIX}${workspaceId}`, storedLock(next))
+      await orca.storage.set(`${LOCK_PREFIX}${workspaceId}`, { ...storedLock(next) })
       unsavedLocks.delete(workspaceId)
       return true
     } catch {

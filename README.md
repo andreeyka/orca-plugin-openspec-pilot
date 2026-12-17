@@ -218,6 +218,15 @@ On macOS with ImageMagick installed, create the `docs/` directory before running
 `scripts/screenshots.sh` to regenerate images from `src/panel.check.ts` demo states.
 The script temporarily hides the Orca window. See [AGENTS.md](AGENTS.md) for repository rules.
 
+### Releasing
+
+Orca installs and updates this plugin from its newest `vX.Y.Z` Git tag, so every
+release needs a tag. Raise `version` in `orca-plugin.json` with the change. After the
+merge, the **Release tag** workflow runs `scripts/release-tag.sh` on `main`. The script
+tags the merge commit `v<version>` and pushes the tag. It does nothing when the tag
+exists and fails when the version is lower than the newest tag. Run
+`scripts/release-tag.sh --dry-run` to see what it would do.
+
 ## Licence
 
 MIT

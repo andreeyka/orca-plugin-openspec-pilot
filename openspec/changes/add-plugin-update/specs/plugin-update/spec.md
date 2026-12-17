@@ -74,6 +74,10 @@ The plugin SHALL update itself only when the user presses **Update**. It SHALL a
 - **WHEN** the panel is sending a guided message or Free chat message
 - **THEN** **Update** is unavailable until delivery finishes, so a worker restart cannot interrupt delivery
 
+#### Scenario: An update is running
+- **WHEN** the user submits a message while an update is running
+- **THEN** the worker refuses to deliver it and says that the plugin is updating, and the panel keeps the draft
+
 ### Requirement: New access approved only by the user
 When a newer version asks for more access than the installed one, the plugin SHALL NOT approve it. The running version SHALL stay in place. The card SHALL say that the new version needs approval and give the Orca command the user can run to review the requested access and approve it.
 

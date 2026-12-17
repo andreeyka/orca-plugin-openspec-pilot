@@ -2,15 +2,15 @@
 
 ## Why
 
-Users cannot see which OpenSpec Pilot version is installed or whether a newer release exists. Updating means finding the plugin key and running `orca plugin update` by hand. Orca's plugin settings take only typed values, so a button cannot go there. The repository also has no version tags after `v1.1.0`, while the manifest is at `1.3.3`. Orca updates a Git install to the newest `vX.Y.Z` tag, so a Git install stays on `v1.1.0`.
+Users cannot see which OpenSpec Pilot version is installed or whether a newer release exists. Updating means finding the plugin key and running `orca plugin update` by hand. Orca's plugin settings take only typed values, so a button cannot go there. Orca updates a Git install to the newest `vX.Y.Z` tag, but releases `1.2.0`–`1.3.4` were never tagged, so Git installs stayed on `v1.1.0`.
 
 ## What Changes
 
 - Show the installed plugin version and the newest version tag on the plugin's Git repository in the panel, whether or not a workspace is focused. A header button names the installed version, adds the newer one when it exists and opens a version card.
 - Check the repository's version tags read-only: automatically at most once a day while the new `checkForUpdates` setting is on, and whenever the user presses **Check now**.
 - Add an **Update** button that asks the local Orca to update this plugin and reports the outcome. It appears only for a single Git installation with a newer tag. The plugin never approves new access: when the new version asks for more, it explains how to review and approve the update in Orca.
-- Tag every release: CI creates the missing `v<version>` tag for the manifest version on `main`. The maintainer adds the missing `v1.2.0`–`v1.3.3` tags once.
-- Add the `checkForUpdates` setting (on by default) and release the feature as version `1.4.0`. The manifest asks for no new capability, so an update keeps its approval.
+- Tag every release: CI creates the missing `v<version>` tag for the manifest version on `main`. The missing `v1.2.0`–`v1.3.4` tags were added once by hand.
+- Add the `checkForUpdates` setting (on by default) and release the feature as version `1.5.0`, because `v1.4.0` is already taken. The manifest asks for no new capability, so an update keeps its approval.
 
 ## Capabilities
 

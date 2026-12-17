@@ -1,17 +1,20 @@
 import { createTranslator, type Locale, type MessageKey } from './i18n/index'
-import type { AgentState, MessageIntent, ProcedureId, WorkspaceSnapshot } from './protocol'
+import type { AgentState, MessageIntent, OpenSession, ProcedureId, WorkspaceSnapshot } from './protocol'
 
 type Instruction = { text: string } | { refused: string }
 
-export function agentBlocker(state: AgentState): MessageKey | null {
-  switch (state) {
-    case 'waiting':
-    case 'done':
-      return null
-    case 'working':
-    case 'blocked':
-      return `blockers.agent.${state}`
-  }
+const TERMINAL_BLOCKERS: Record<Exclude<AgentState, 'done'>, MessageKey> = {
+  working: 'blockers.terminalWorking',
+  blocked: 'blockers.terminalBlocked',
+  waiting: 'blockers.terminalWaiting'
+}
+
+// A waiting terminal may be prompting for an answer. Even a reference without Enter can disrupt it.
+export function agentBlocker(kind: OpenSession['target']['kind'], state: AgentState | null | undefined): MessageKey | null {
+  if (state === 'done') return null
+  if (!state || !Object.hasOwn(TERMINAL_BLOCKERS, state)) return 'worker.targetClosedOrUnavailable'
+  if (kind === 'terminal') return TERMINAL_BLOCKERS[state]
+  return state === 'waiting' ? null : `blockers.agent.${state}`
 }
 
 export function procedureInstruction(snap: WorkspaceSnapshot, id: ProcedureId, locale?: Locale): Instruction {

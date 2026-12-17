@@ -74,10 +74,13 @@ export async function chatContext(
   locale?: Locale
 ): Promise<ChatContext> {
   const tr = createTranslator(locale)
-  const [{ agents }, { result: live }] = await Promise.all([
-    orca.host.call('agents.list', { workspaceId: workspace.id }),
+  const [listed, { result: live }] = await Promise.all([
+    orca.host.call('agents.list', { workspaceId: workspace.id }).catch(() => null),
     agentCommand(run, workspace, ['list', ...scope(workspace)])
   ])
+  // The host can reject the whole listing if a terminal has no valid state.
+  if (!listed) return { kind: 'unavailable', problem: tr('worker.targetClosedOrUnavailable') }
+  const { agents } = listed
   const sessions: OpenSession[] = []
   // Even when selected by identity, agent list returns <repo-id>::<path>.
   const worktreeId = workspace.projectId ? `${workspace.projectId}::${workspace.path}` : null

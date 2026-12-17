@@ -1,6 +1,7 @@
 import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
-import * as panel from './panel'
+import type { HostMethods } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
+import * as panel from './panel'
 import { SUPERPOWERS_BLOCK_REASON } from './changes'
 import { fakeFiles } from './fake-files'
 import { register } from './handlers'
@@ -174,8 +175,8 @@ function setUp(options: SetupOptions = {}) {
   const branch = options.branch ?? 'feat/proj-7-dark-mode'
   const displayName = options.displayName ?? 'PROJ-7'
   const agent = options.agent ?? 'claude'
-  const agentState = options.agentState ?? 'waiting'
   const terminalId = options.noAgent ? null : options.terminalId === undefined ? 't1' : options.terminalId
+  const agentState = options.agentState ?? (terminalId ? 'done' : 'waiting')
   const responder = options.commandResponder ?? defaultResponder
 
   const host = mockHost({
@@ -1595,6 +1596,113 @@ test('a storage error after acceptance keeps the lock in memory without repeated
 
 const lockOf = (host: { data(): { storage: Record<string, unknown> } }): WorkspaceLockRecord | undefined =>
   host.data().storage['workspace-lock:w1'] as WorkspaceLockRecord | undefined
+
+for (const agentState of ['waiting', 'blocked', 'working', 'done'] as const) {
+  test(`terminal in ${agentState} checks Free chat, review references and guided sends`, async () => {
+    const { host, main } = setUp({ agentState })
+    const worker = await mountWorker(main, { host })
+    const { task } = await worker.request('workspace.get', { agent: 'claude' })
+    const apply = task?.procedures.find(action => action.id === 'apply')
+    assert.ok(task && apply)
+    const destination = {
+      workspaceId: 'w1', locale: 'ru', target: { kind: 'terminal', terminalId: 't1', agent: 'claude' }
+    } as const
+    const free = await worker.request('message.send', {
+      ...destination, intent: { kind: 'free' }, command: '', note: 'Hello'
+    })
+    const reference = await worker.request('chat.target', {
+      ...destination, change: task.change, file: 'design.md', item: null
+    })
+    assert.equal(lockOf(host), undefined)
+    const guided = await worker.request('message.send', {
+      ...destination, intent: { kind: 'procedure', procedure: 'apply', change: task.change },
+      command: apply.previewCommand, note: ''
+    })
+    if (agentState === 'done') {
+      assert.equal(free.kind, 'confirmed')
+      assert.equal(reference.sent, true)
+      assert.equal(guided.kind, 'confirmed')
+      assert.equal(lockOf(host)?.boundChange, task.change)
+      assert.deepEqual(host.callsOf('terminal.sendText'), [
+        { terminalId: 't1', text: 'Hello', enter: true },
+        { terminalId: 't1', text: 'Regarding openspec/changes/proj-7-dark-mode/design.md: ', enter: false },
+        { terminalId: 't1', text: apply.previewCommand, enter: true }
+      ])
+      assert.deepEqual(host.callsOf('terminal.focus'), [{ terminalId: 't1' }])
+    } else {
+      assert.equal(free.kind, 'refused')
+      assert.equal(guided.kind, 'refused')
+      assert.match(free.reason, agentState === 'working' ? /завершения хода/ : /терминале/)
+      assert.equal(guided.reason, free.reason)
+      assert.deepEqual(reference, { sent: false, focused: false, message: free.reason })
+      assert.deepEqual(host.callsOf('terminal.sendText'), [])
+      assert.deepEqual(host.callsOf('terminal.focus'), [])
+      assert.equal(lockOf(host), undefined)
+    }
+    await worker.deactivate()
+  })
+}
+
+test('missing and unknown host states leave the terminal unavailable in the panel and worker', async () => {
+  const { host, main } = setUp()
+  const worker = await mountWorker(main, { host })
+  const target = { kind: 'terminal', terminalId: 't1', agent: 'claude' } as const
+  const reason = t('en', 'worker.targetClosedOrUnavailable')
+  for (const fields of [{}, { state: 'unknown' }]) {
+    host.respond('agents.list', { agents: [{ agent: 'claude', terminalId: 't1', title: 'app', stateStartedAt: 1, ...fields }] })
+    const view = await mount(panel, { host: mockHost({ requests: {
+      'chat.context': () => worker.request('chat.context', undefined),
+      'workspace.get': input => worker.request('workspace.get', input),
+      'workspace.pullRequests': input => worker.request('workspace.pullRequests', input)
+    } }) })
+    try {
+      assert.ok(view.find({ type: 'Text', text: reason }))
+      assert.deepEqual(await worker.request('message.send', {
+        workspaceId: 'w1', target, intent: { kind: 'free' }, command: '', note: 'Hello'
+      }), { kind: 'refused', reason })
+    } finally {
+      await view.unmount()
+    }
+  }
+  assert.deepEqual(host.callsOf('terminal.sendText'), [])
+  await worker.deactivate()
+})
+
+test('a new terminal question stops stale sends and references even with a ready peer', async () => {
+  const lock = { lockedAt: 5, boundChange: 'proj-7-dark-mode', completedChange: null }
+  const { host, main } = setUp({ storage: { 'workspace-lock:w1': lock } })
+  const worker = await mountWorker(main, { host })
+  const { task } = await worker.request('workspace.get', { agent: 'claude' })
+  const apply = task?.procedures.find(action => action.id === 'apply')
+  assert.ok(task && apply)
+  const { context } = await worker.request('chat.context', undefined)
+  assert.equal(context.kind, 'current')
+  const { target, state } = context.sessions[0]
+  assert.equal(state, 'done')
+  assert.equal(target.kind, 'terminal')
+
+  host.respond('agents.list', {
+    agents: [
+      { agent: 'claude', terminalId: 't2', title: 'claude', state: 'done', stateStartedAt: 1 },
+      { agent: 'claude', terminalId: 't1', title: 'claude', state: 'waiting', stateStartedAt: 1 }
+    ]
+  } satisfies HostMethods['agents.list']['result'])
+  const result = await worker.request('message.send', {
+    workspaceId: 'w1', target, intent: { kind: 'procedure', procedure: 'apply', change: task.change },
+    command: apply.previewCommand, note: ''
+  })
+  const pointer = await worker.request('chat.target', {
+    workspaceId: 'w1', change: task.change, file: 'design.md', target
+  })
+  const reason = t('en', 'blockers.terminalWaiting')
+  assert.deepEqual(result, { kind: 'refused', reason })
+  assert.deepEqual(pointer, { sent: false, focused: false, message: reason })
+  assert.deepEqual(host.callsOf('terminal.sendText'), [])
+  assert.deepEqual(host.callsOf('terminal.focus'), [])
+  assert.deepEqual(host.callsOf('storage.set'), [])
+  assert.deepEqual(lockOf(host), lock)
+  await worker.deactivate()
+})
 
 test('a matched change is bound only on request, and only a change the worker offered', async () => {
   const { host, main } = setUp()

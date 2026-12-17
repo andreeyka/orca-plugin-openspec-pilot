@@ -248,7 +248,7 @@ The panel SHALL use native chats in the focused local workspace and address each
 - **AND** activating the title row with the pointer or keyboard reveals and collapses the title supplied by Orca without changing the recipient
 
 ### Requirement: Selected agent readiness
-The panel and worker SHALL allow sends to an existing chat or terminal only in `waiting` or `done`. The worker SHALL recheck the selected recipient before delivery.
+The panel and worker SHALL allow sends to an existing native chat in `waiting` or `done` and to a terminal only in `done`. The worker SHALL recheck the selected recipient before delivery.
 
 #### Scenario: Working or awaiting approval
 - **WHEN** the selected agent is `working` or `blocked`
@@ -261,7 +261,7 @@ The panel and worker SHALL allow sends to an existing chat or terminal only in `
 - **AND** the submitted procedure stays highlighted while present on the current stage
 
 #### Scenario: Ready for the next message
-- **WHEN** the recipient starts waiting for input or finishes
+- **WHEN** the selected native chat enters `waiting` or `done`, or the selected terminal enters `done`
 - **THEN** the panel restores eligible actions, clears the running highlight and never submits a draft automatically
 - **AND** another busy chat does not block the selected recipient
 
@@ -297,10 +297,10 @@ The system SHALL let users prepare a stage action before a chat exists, add an o
 - **AND** any uncertain delivery stays visible with a prompt to check the conversation before retrying
 
 ### Requirement: First-press sending
-With a ready chat or terminal selected and no draft open, the panel SHALL send a stage action or a reconciliation on the first press and SHALL name the action and its outcome in the action card. It SHALL open the composer instead for the first guided message of a workspace, the start of implementation, parallel dispatch and finishing. The `confirmBeforeSend` setting SHALL extend that review to every guided action or to none.
+With a ready native chat or a terminal in `done` selected and no draft open, the panel SHALL send a stage action or a reconciliation on the first press and SHALL name the action and its outcome in the action card. It SHALL open the composer instead for the first guided message of a workspace, the start of implementation, parallel dispatch and finishing. The `confirmBeforeSend` setting SHALL extend that review to every guided action or to none.
 
 #### Scenario: Continuing implementation
-- **WHEN** a locked workspace on Implement has an open chat and the user presses `Continue implementation`
+- **WHEN** a locked workspace on Implement has a ready chat and the user presses `Continue implementation`
 - **THEN** the panel sends the instruction without opening the composer
 - **AND** the action card names the action next to the confirmed outcome
 
@@ -322,7 +322,7 @@ With a ready chat or terminal selected and no draft open, the panel SHALL send a
 - **THEN** the composer takes that action and nothing is sent
 
 #### Scenario: Nothing can receive the action
-- **WHEN** no agent is open, the selected chat or terminal is busy, no destination is chosen or the action is blocked
+- **WHEN** no agent is open, the selected native chat is busy, the selected terminal lacks a confirmed `done` state, no destination is chosen or the action is blocked
 - **THEN** the press sends nothing and the action card explains the restriction
 
 #### Scenario: A first-press send fails
@@ -332,9 +332,13 @@ With a ready chat or terminal selected and no draft open, the panel SHALL send a
 
 #### Scenario: Review setting
 - **WHEN** `confirmBeforeSend` is `always`
-- **THEN** every guided action opens the composer and `Add instructions…` is not offered
-- **AND** with `never` every guided action goes to an open destination on the first press, including the one that locks the workspace
+- **THEN** every eligible guided action opens the composer and `Add instructions…` is not offered
+- **AND** with `never` every eligible guided action goes to a ready native chat or a terminal in `done` on the first press, including the one that locks the workspace
 - **AND** a missing or unrecognised value means `irreversible`
+
+#### Scenario: Skipping review does not bypass terminal readiness
+- **WHEN** `confirmBeforeSend` is `never` and the selected terminal is `waiting`
+- **THEN** both stage actions and Reconcile are disabled and neither can send a message on the first press
 
 ### Requirement: Model choice for a new chat
 Before a chat exists, the panel SHALL offer the models Orca lists for the chosen agent and the reasoning efforts of the chosen model, with the agent's default preselected, and SHALL remember the choice. The worker SHALL launch a chat only with a model and an effort from its own listing for that agent and SHALL refuse anything else without starting a chat. A chat that is already open SHALL NOT be offered another model.
@@ -434,3 +438,30 @@ The worker SHALL refuse a bind or reset for a workspace that is not focused or w
 #### Scenario: A request during a send
 - **WHEN** a reset or bind request arrives while a guided message to the same workspace is being sent
 - **THEN** the worker refuses it, saying that a message is already being sent, and keeps the binding the send made
+
+### Requirement: Terminal input readiness
+The panel SHALL allow terminal input only for a selected terminal in `done`. The worker SHALL independently recheck that same terminal in the focused workspace before sending any text and refuse unless its current state is `done`. This rule covers stage actions, Reconcile, Free chat and review references. A refusal SHALL preserve existing drafts and workspace bindings.
+
+#### Scenario: The agent needs a person
+- **WHEN** the selected terminal reports `waiting` or `blocked`
+- **THEN** the panel disables terminal submission and explains in the active locale that the agent needs the user's attention in the terminal
+- **AND** the worker refuses a direct send request in the active locale without typing, pressing Enter or locking an unlocked workspace
+
+#### Scenario: An agent is working or readiness cannot be confirmed
+- **WHEN** the terminal is `working`, its state is missing or unrecognized, or the selected terminal disappears before submission
+- **THEN** the worker sends nothing and does not redirect the message or change the workspace binding
+- **AND** the panel explains the restriction when it learns of the unavailable destination
+
+#### Scenario: The terminal asks a question while the user drafts
+- **WHEN** a guided or Free chat draft targets a terminal last shown as `done` and the worker observes `waiting` on submission
+- **THEN** the worker refuses the message without sending text or Enter and the panel retains the draft
+- **AND** a later refresh showing `done` does not send the draft automatically
+
+#### Scenario: The user submits to a ready terminal
+- **WHEN** the user submits an eligible message and the selected terminal is still in `done` at the worker's check
+- **THEN** Pilot sends the validated text once with Enter
+- **AND** only a confirmed guided delivery can establish a new binding through this send
+
+#### Scenario: A waiting native chat can still receive a message
+- **WHEN** the selected native chat reports `waiting` at the last check and Orca then acknowledges the message as queued for that session
+- **THEN** the panel reports the queued delivery without requiring the chat to enter `done`

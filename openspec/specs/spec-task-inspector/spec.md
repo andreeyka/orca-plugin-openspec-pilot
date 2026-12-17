@@ -176,11 +176,11 @@ A requirement, a decision and a task SHALL each be one line of the panel, and a 
 - **THEN** the worker opens nothing
 
 ### Requirement: Inputless chat targeting from review findings
-The stage action composer SHALL remain separate from pointers. A finding with a unique listed file SHALL offer a localized chat action and tooltip to insert a sanitized English reference into an idle terminal without pressing Enter or show a copy-ready block for native chats. Requirement, decision and task rows SHALL offer no chat action. Result notices and refusals SHALL use the active locale.
+The stage action composer SHALL remain separate from pointers. A finding with a unique listed file SHALL offer a localized chat action and tooltip to insert a sanitized English reference without pressing Enter only into a terminal in `done` or show a copy-ready block for native chats. Requirement, decision and task rows SHALL offer no chat action. Result notices and refusals SHALL use the active locale.
 
 #### Scenario: Targeting a finding into the main chat
-- **WHEN** the user presses the chat action (`To chat ↗` or `В чат ↗`) on a finding about requirement `Idempotent retries` in `specs/webhooks/spec.md` while a PTY terminal agent is idle
-- **THEN** the worker validates the file against the listed change files, verifies the prefix contains no control characters, calls `terminal.sendText` with `enter: false`, and focuses the agent terminal
+- **WHEN** the user presses the chat action (`To chat ↗` or `В чат ↗`) on a finding about requirement `Idempotent retries` in `specs/webhooks/spec.md` while the selected terminal reports `done`
+- **THEN** the worker validates the file against the listed change files, verifies the prefix contains no control characters, calls `terminal.sendText` with `enter: false`, and requests terminal focus when the insertion is accepted and focus is supported
 
 #### Scenario: Targeting a finding when using an Orca native chat-pane agent
 - **WHEN** the user presses `"To chat ↗"` on that finding while the selected workspace agent has `terminalId: null`
@@ -208,6 +208,16 @@ The stage action composer SHALL remain separate from pointers. A finding with a 
 - **WHEN** a user selects Open in editor or To chat for a finding with a unique listed source file
 - **THEN** the action targets that exact file and the worker rechecks membership in the current change before acting
 - **AND** if the file has disappeared the worker refuses the action without opening another file or preparing a pointer
+
+#### Scenario: A review reference would interrupt the terminal
+- **WHEN** a finding has a unique listed file but the selected terminal is `waiting`, `blocked`, `working` or lacks a confirmed state
+- **THEN** the panel disables To chat with a localized reason and keeps Open in editor available
+- **AND** a request reaching the worker in that state inserts nothing, requests no terminal focus and leaves any draft intact
+
+#### Scenario: Terminal state changes after the finding is displayed
+- **WHEN** the panel showed the selected terminal as `done` but the worker now sees `waiting` when handling To chat
+- **THEN** it refuses the insertion without sending text or focusing the terminal
+- **AND** returning to `done` does not insert the reference until the user requests it again
 
 ### Requirement: Child Orca worker status display
 While a change is in implementation, the `Tasks` view SHALL list any local child Orca workspaces associated with the current task or branch alongside their live agent execution status from Orca.

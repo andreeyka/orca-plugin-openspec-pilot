@@ -32,16 +32,17 @@ archive, and pull or merge request tracking.
   actions card names what went out and how it ended. A composer opens first for what
   is hard to take back: the first guided message of a workspace, which locks it, the
   start of implementation, **Dispatch parallel workers** and **Finish & archive**. It
-  also opens when a new chat would start and when the action cannot be sent yet.
+  also opens when a new chat would start or you still need to choose a destination.
   **Add instructions…** opens the composer for the stage's main action. There you type
   or dictate a note and expand **What the agent will receive** to read the combined
   message. **Cancel action** discards the draft. **Review before sending**
   (`confirmBeforeSend`) in the plugin's settings changes this to **Always** or **Never**.
   When a plan error blocks implementation, use **Reconcile** if available, then
   refresh the plan.
-  **To chat ↗** on a finding keeps its separate behavior. It prepares a copyable
-  reference for native chats or inserts a pointer in an idle terminal without pressing
-  Enter.
+- **To chat ↗** on a review finding prepares a copyable reference for a native chat.
+  In a terminal marked **finished** (`done`), it inserts the reference without
+  pressing Enter and requests focus if Orca supports it. **Open in editor** stays
+  available for the same file even when terminal input is disabled.
 - **Read-only on disk.** The worker never creates, edits, or deletes repository files.
 
 ## Sending messages
@@ -55,8 +56,8 @@ without setup, switch to **Free chat** before sending a guided action.
 While the selected agent is working or needs approval, the action buttons stay
 in place and are disabled. The panel keeps the submitted action highlighted
 while it remains on the current stage. You can edit a draft and read the files.
-When the agent waits for your next message or finishes, the available actions
-are enabled again. The worker checks the recipient's status again before sending.
+Native chats accept messages in `waiting` or `done`. Terminals accept input
+only in `done`. The worker checks the recipient's status again before sending.
 
 The workspace name appears above the branch. Five segments show the stages
 with the current stage emphasized. The actions card contains the buttons for
@@ -85,10 +86,17 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
    Orca 1.4.312 exposes the focused workspace but does not
    tell plugins which chat tab is selected. Check the selector when changing tabs.
    The panel never guesses from activity.
-4. With terminal agents only, select an idle terminal. An action goes there on the
-   first press or through **Send to terminal**. Terminal input must fit on one
-   line. Native chats accept line breaks.
-5. If the agent becomes busy between the status check and delivery, Orca may
+4. With terminal agents only, select a terminal marked **finished** (`done`).
+   Stage actions, **Reconcile** and **Free chat** send one line with Enter.
+   Native chats accept line breaks. Even with **Review before sending** set to
+   **Never**, Pilot disables terminal input until Orca reports `done`.
+   - For `waiting`, answer the question in the terminal. For `blocked`, review
+     the approval request there. For `working`, wait for the agent to finish.
+   - The worker rechecks the selected terminal before sending a message or inserting
+     a reference. If it can't confirm `done`, it leaves your draft and workspace
+     binding intact. It never redirects the text to another terminal. Once the
+     terminal is ready, press the action or send button again.
+5. If a native chat becomes busy between the status check and delivery, Orca may
    queue the message. The actions card reports acceptance, queuing or refusal and names the
    action after a first-press send. **Reconcile** repeats the outcome beside the
    button. A new chat needs its own matching session receipt. Opening it

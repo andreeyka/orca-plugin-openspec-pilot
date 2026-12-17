@@ -1,4 +1,6 @@
 import { assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
+import { createTranslator, SUPPORTED_LOCALES } from './i18n/index'
+import { agentBlocker } from './message'
 import * as panel from './panel'
 import type {
   ActiveTaskView, AgentModel, AgentState, ChatContext, ChatTarget, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
@@ -193,8 +195,8 @@ interface HostSetup {
 
 function hostWith(options: HostSetup = {}) {
   const dispatched = options.dispatched ?? []
-  const state = options.agentState ?? 'waiting'
   const terminalId = options.terminalId === undefined ? 't1' : options.terminalId
+  const state = options.agentState ?? (terminalId ? 'done' : 'waiting')
   const agentKind = options.agentKind ?? 'claude'
   const snapOption = options.snapshot ?? makeSnapshot()
   const getSnap = typeof snapOption === 'function' ? snapOption : () => snapOption
@@ -366,7 +368,7 @@ test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, 
   assert.ok(view.find({ text: 'PROJ-7' }))
   assert.ok(view.find({ text: 'app#14' }))
 
-  assert.ok(view.find({ text: 'Claude · app · waiting for you' }))
+  assert.ok(view.find({ text: 'Claude · app · finished' }))
   assert.equal(view.find({ label: 'Workspace chat' }), null)
   assert.ok(view.find({ type: 'Text', text: 'feat/proj-7-dark-mode' }))
 
@@ -981,14 +983,16 @@ test('busy and blocked agents keep procedure and review controls visible and dis
   for (const agentState of ['working', 'blocked'] as const) {
     for (const terminalId of ['t1', null]) {
       const view = await mount(panel, { host: hostWith({ terminalId, agentState, snapshot: implementing() }) })
-      const reason = agentState === 'working' ? /agent is working/ : /needs your approval/
+      const key = agentBlocker(terminalId ? 'terminal' : 'chat', agentState)
+      assert.ok(key)
+      const reason = createTranslator('en')(key)
       assert.ok(view.find({ type: 'Text', text: reason }))
       for (const button of [
         { text: 'Continue implementation' }, { text: 'Dispatch parallel workers' }, { text: 'Reconcile plan' },
         { text: 'Add instructions…' }
       ]) {
         assert.equal(view.find(button)?.disabled, true)
-        assert.match(String(view.find(button)?.props.tooltip), reason)
+        assert.equal(view.find(button)?.props.tooltip, reason)
       }
       await view.select({ label: 'Inspector' }, 'review')
       assert.equal(view.find({ text: 'Reconcile' })?.disabled, true)
@@ -997,6 +1001,48 @@ test('busy and blocked agents keep procedure and review controls visible and dis
     }
   }
 })
+
+for (const agentState of ['waiting', 'blocked', 'working'] as const) {
+  test(`a ${agentState} terminal disables all input even with review off and leaves the editor available`, async () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const tr = createTranslator(locale)
+      const key = agentBlocker('terminal', agentState)
+      assert.ok(key)
+      const reason = tr(key)
+      const dispatched: unknown[] = []
+      const view = await mount(panel, { locale, host: hostWith({
+        agentState, dispatched, snapshot: makeSnapshot({ confirmBeforeSend: 'never' })
+      }) })
+      assert.ok(view.find({ type: 'Text', text: reason }))
+      await view.press({ text: tr('verdict.open') })
+      for (const control of [
+        view.find({ text: 'Start implementation' }),
+        view.find({ text: tr('review.reconcile') }),
+        view.find({ type: 'IconButton', label: tr('review.toChat') })
+      ]) {
+        assert.equal(control?.disabled, true)
+        assert.equal(control?.props.tooltip, reason)
+      }
+      await view.press(view.findAll({ type: 'IconButton', label: tr('review.openInEditor') })[0])
+      assert.deepEqual(dispatched.pop(), {
+        kind: 'edit', input: { workspaceId: 'w1', change: 'proj-7-dark-mode', path: 'design.md', locale }
+      })
+      await view.unmount()
+
+      const free = await mount(panel, { locale, host: hostWith({
+        agentState, dispatched, snapshot: { ...FIRST_STEP, openspecByDefault: false, confirmBeforeSend: 'never' }
+      }) })
+      const field = { label: tr('composer.freeMessageLabel') }
+      await free.type(field, 'Keep this draft')
+      const send = free.find({ text: tr('composer.sendToTerminal') })
+      assert.equal(send?.disabled, true)
+      assert.equal(send?.props.tooltip, reason)
+      await free.submit(field)
+      assert.deepEqual(dispatched, [])
+      await free.unmount()
+    }
+  })
+}
 
 test('verification readiness follows the active stage, completion count and workspace state', async () => {
   const ready = verificationTask()
@@ -1495,6 +1541,89 @@ test('a chat keeps a draft while busy, blocks Enter and resumes on a waiting eve
   assert.equal(dispatched.length, 2)
   assert.deepEqual(view.errors, [])
   await view.unmount()
+})
+
+for (const free of [false, true]) {
+  test(`a terminal question keeps the ${free ? 'Free chat' : 'guided'} draft until a new explicit send`, async () => {
+    const target = { kind: 'terminal', terminalId: 't1', agent: 'claude' } as const
+    const reason = createTranslator('en')('blockers.terminalWaiting')
+    const dispatched: unknown[] = []
+    let state: AgentState = 'done'
+    const view = await mount(panel, { host: hostWith({
+      dispatched, snapshot: { ...FIRST_STEP, openspecByDefault: !free },
+      context: () => ({ kind: 'current', sessions: [{ target, title: 'app', state }] }),
+      onSend: () => {
+        if (dispatched.length === 1) {
+          state = 'waiting'
+          return { kind: 'refused', reason }
+        }
+        return { kind: 'confirmed', target, delivery: 'terminal', lock: free ? 'none' : 'saved' }
+      }
+    }) })
+    try {
+      if (!free) await view.press({ text: 'Draft full plan' })
+      const field = { label: free ? 'Message' : 'Additional instructions' }
+      const send = { text: 'Send to terminal' }
+      await view.type(field, 'Keep this draft')
+      await view.press(send)
+      assert.equal(view.find(send)?.disabled, true)
+      assert.equal(view.findAll({ type: 'Text', text: reason }).length, 1)
+      await view.press({ label: 'Refresh' })
+      assert.equal(view.valueOf(field), 'Keep this draft')
+      await view.submit(field)
+      state = 'done'
+      await view.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p1', terminalId: 't1', state, receivedAt: 2 })
+      assert.equal(view.find(send)?.disabled, false)
+      assert.equal(view.find({ type: 'Text', text: reason }), null)
+      assert.equal(view.valueOf(field), 'Keep this draft')
+      assert.equal(dispatched.length, 1)
+      await view.press(send)
+      assert.equal(dispatched.length, 2)
+      assert.deepEqual(dispatched[1], dispatched[0])
+      assert.ok(view.find({ text: 'Sent to terminal.' }))
+      if (free) assert.equal(view.valueOf(field), '')
+      else assert.equal(view.find(field), null)
+    } finally {
+      await view.unmount()
+    }
+  })
+}
+
+test('returning to done clears the terminal question without replaying a review reference', async () => {
+  const target = { kind: 'terminal', terminalId: 't1', agent: 'claude' } as const
+  const reason = createTranslator('en')('blockers.terminalWaiting')
+  let state: AgentState = 'done'
+  let attempts = 0
+  const view = await mount(panel, { host: mockHost({ requests: {
+    'workspace.get': makeSnapshot(),
+    'chat.context': () => ({ workspaceId: 'w1', context: { kind: 'current', sessions: [{ target, title: 'app', state }] } }),
+    'chat.target': () => {
+      attempts++
+      return attempts === 1 ? { sent: false, focused: false, message: reason }
+        : { sent: true, focused: true, message: 'Inserted' }
+    }
+  } }) })
+  try {
+    await view.press({ text: 'Start implementation' })
+    const field = { label: 'Additional instructions' }
+    await view.type(field, 'Keep this draft')
+    await view.press({ text: 'View' })
+    const reference = () => view.findAll({ type: 'IconButton', label: 'To chat ↗' })[0]
+    await view.press(reference())
+    state = 'waiting'
+    await view.press({ label: 'Refresh' })
+    assert.equal(reference().disabled, true)
+    assert.equal(view.findAll({ type: 'Text', text: reason }).length, 1)
+    state = 'done'
+    await view.press({ label: 'Refresh' })
+    assert.equal(view.find({ type: 'Text', text: reason }), null)
+    assert.equal(attempts, 1)
+    await view.press(reference())
+    assert.equal(attempts, 2)
+    assert.equal(view.valueOf(field), 'Keep this draft')
+  } finally {
+    await view.unmount()
+  }
 })
 
 test('the panel preserves drafts across explicit refusals, lost replies and mismatched confirmations', async () => {
@@ -2057,6 +2186,33 @@ const implementing = (confirmBeforeSend: WorkspaceSnapshot['confirmBeforeSend'] 
   makeSnapshot({ confirmBeforeSend, task: makeTask({ step: 'apply', procedures: IMPLEMENT_PROCEDURES }) })
 
 const CHAT = { kind: 'chat', agent: 'claude', sessionId: 'sess-42' } as const
+
+test('a submitted terminal action stays highlighted through a question until done', async () => {
+  const target = { kind: 'terminal', terminalId: 't1', agent: 'claude' } as const
+  const dispatched: unknown[] = []
+  let state: AgentState = 'done'
+  const view = await mount(panel, { host: hostWith({
+    dispatched, snapshot: implementing(),
+    context: () => ({ kind: 'current', sessions: [{ target, title: 'app', state }] }),
+    onSend: () => {
+      state = 'waiting'
+      return { kind: 'confirmed', target, delivery: 'terminal', lock: 'saved' }
+    }
+  }) })
+  try {
+    const sent = { text: 'Reconcile plan' }
+    await view.press(sent)
+    assert.equal(view.find(sent)?.disabled, true)
+    assert.equal(view.find(sent)?.props.tone, 'accent')
+    state = 'done'
+    await view.press({ label: 'Refresh' })
+    assert.equal(view.find(sent)?.disabled, false)
+    assert.equal(view.find(sent)?.props.tone, 'neutral')
+    assert.equal(dispatched.length, 1)
+  } finally {
+    await view.unmount()
+  }
+})
 
 test('only the submitted action stays highlighted from delivery through the busy turn', async () => {
   const dispatched: unknown[] = []

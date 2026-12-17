@@ -927,7 +927,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     } else {
       const session = context.sessions.find((entry) => sameTarget(entry.target, requested))
       if (!session) return tr('worker.targetChanged')
-      const blocker = agentBlocker(session.state)
+      const blocker = agentBlocker(session.target.kind, session.state)
       if (blocker) return tr(blocker)
     }
     const focused = await locate(locale)
@@ -1007,7 +1007,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     if ('refused' in composed) return { kind: 'refused', reason: composed.refused }
     const problem = await launchOptionsProblem(located.workspace, target, locale) ??
       await confirmTarget(located.workspace, target, locale)
-    if (problem) return { kind: 'refused', reason: problem }
+    if (problem !== null) return { kind: 'refused', reason: problem }
 
     let result: SendResult
     if (target.kind === 'terminal') {
@@ -1118,7 +1118,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       }
     }
     const problem = await confirmTarget(resolvedFile.located.workspace, target, locale)
-    if (problem) return { sent: false, focused: false, message: problem }
+    if (problem !== null) return { sent: false, focused: false, message: problem }
     const { terminalId } = target
     const { accepted } = await orca.host.call('terminal.sendText', {
       terminalId,

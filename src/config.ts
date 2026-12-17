@@ -32,7 +32,6 @@ export interface ProcedureTemplates {
   ff: string
   update: string
   apply: string
-  task: string
   parallelDispatch: string
   verify: string
   finish: string
@@ -48,7 +47,6 @@ export interface BoardConfig {
   procedures: ProcedureTemplates
   apply: string
   finish: string
-  task: string
   agent: string
   applyAnywhere: boolean
   exclude: string[]
@@ -69,7 +67,6 @@ export const DEFAULT_PROCEDURES: ProcedureTemplates = {
   ff: '/opsx:ff {change}',
   update: '/opsx:update {change}',
   apply: '/opsx:apply {change}',
-  task: '/opsx:apply {change} only task {task}',
   parallelDispatch:
     'Dispatch the independent parallel task groups in openspec/changes/{change}/tasks.md across local Orca child worktrees off branch "{branch}", keeping each worker within its declared Files scope, and stop before merging.',
   verify: '/opsx:verify {change}',
@@ -86,7 +83,6 @@ export const DEFAULT_CONFIG: BoardConfig = {
   procedures: { ...DEFAULT_PROCEDURES },
   apply: DEFAULT_PROCEDURES.apply,
   finish: DEFAULT_PROCEDURES.finish,
-  task: DEFAULT_PROCEDURES.task,
   agent: 'claude',
   applyAnywhere: false,
   exclude: []
@@ -95,6 +91,8 @@ export const DEFAULT_CONFIG: BoardConfig = {
 const SAFE_PATH_PART = /^[^/\\\0]+$/
 const OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/
 const AGENT = /^[a-z][a-z0-9-]{0,31}$/
+// Templates an earlier version read. A board that still has one loads without a problem.
+const RETIRED_PROCEDURES = ['task']
 const PROCEDURE_KEYS: (keyof ProcedureTemplates)[] = [
   'init',
   'explore',
@@ -104,7 +102,6 @@ const PROCEDURE_KEYS: (keyof ProcedureTemplates)[] = [
   'ff',
   'update',
   'apply',
-  'task',
   'parallelDispatch',
   'verify',
   'finish'
@@ -238,6 +235,9 @@ function parseProcedures(raw: unknown, base: ProcedureTemplates, problems: strin
   }
   const next: ProcedureTemplates = { ...base }
   for (const [key, value] of Object.entries(raw)) {
+    if (RETIRED_PROCEDURES.includes(key)) {
+      continue
+    }
     if (!PROCEDURE_KEYS.includes(key as keyof ProcedureTemplates)) {
       problems.push(tr('configProblems.proceduresUnknown', { key }))
       continue
@@ -245,10 +245,6 @@ function parseProcedures(raw: unknown, base: ProcedureTemplates, problems: strin
     const typedKey = key as keyof ProcedureTemplates
     if (typeof value !== 'string' || value.trim() === '') {
       problems.push(tr('configProblems.proceduresTemplate', { key }))
-      continue
-    }
-    if (typedKey === 'task' && !value.includes('{task}')) {
-      problems.push(tr('configProblems.proceduresTaskPlaceholder'))
       continue
     }
     next[typedKey] = value
@@ -316,19 +312,10 @@ export function parseConfig(text: string | null, locale?: Locale): { config: Boa
       problems.push(tr('configProblems.finishTemplate'))
     }
   }
-  if (raw.task !== undefined) {
-    if (typeof raw.task === 'string' && raw.task.includes('{task}')) {
-      config.task = raw.task
-      config.procedures.task = raw.task
-    } else {
-      problems.push(tr('configProblems.taskTemplate'))
-    }
-  }
   if (raw.procedures !== undefined) {
     config.procedures = parseProcedures(raw.procedures, config.procedures, problems, tr)
     config.apply = config.procedures.apply
     config.finish = config.procedures.finish
-    config.task = config.procedures.task
   }
   if (raw.agent !== undefined) {
     if (typeof raw.agent === 'string' && AGENT.test(raw.agent)) {

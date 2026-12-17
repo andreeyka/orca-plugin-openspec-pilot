@@ -73,6 +73,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
         {
           capability: 'dark-theme',
           file: 'specs/dark-theme/spec.md',
+          line: 3,
           name: 'Theme Persistence',
           delta: 'ADDED',
           summary: 'The app SHALL persist the chosen theme across reloads.',
@@ -87,6 +88,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
         {
           capability: 'dark-theme',
           file: 'specs/dark-theme/spec.md',
+          line: 12,
           name: 'High Contrast Mode',
           delta: 'MODIFIED',
           summary: 'The app SHALL increase border contrast when requested.',
@@ -94,7 +96,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
           coveringTasks: []
         }
       ],
-      decisions: ['Store theme token set in CSS custom properties'],
+      decisions: [{ text: 'Store theme token set in **CSS custom properties**', line: 9 }],
       openQuestions: [{ source: 'design.md', text: 'Should dark mode follow prefers-color-scheme on first launch?' }],
       packages: [
         {
@@ -105,8 +107,8 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
           dependsOn: [],
           parallel: true,
           tasks: [
-            { id: '1.1', text: '1.1 store the flag', done: true, hasVerification: false },
-            { id: '1.2', text: secondTaskText, done: false, hasVerification: true }
+            { id: '1.1', text: '1.1 store the flag', line: 3, done: true, hasVerification: false },
+            { id: '1.2', text: secondTaskText, line: 4, done: false, hasVerification: true }
           ]
         }
       ]
@@ -127,7 +129,6 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
         previewCommand: '/openspec-update-change proj-7-dark-mode'
       }
     ],
-    taskTemplate: '/opsx:apply {change} only task {task}',
     childWorkers: [],
     ...overrides
   }
@@ -381,28 +382,29 @@ test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, 
   assert.equal(view.find({ text: '+1' })?.props.tone, 'success')
   assert.equal(view.find({ text: '~1' })?.props.tone, 'accent')
 
-  // The only capability starts open: requirement names with a delta mark, and the text on request.
+  // The only capability starts open: one line for each requirement, with a mark for its delta kind.
+  assert.equal(view.find({ type: 'Collapsible', label: 'dark-theme · 2' })?.props.open, true)
   assert.equal(view.find({ type: 'Text', text: '+' })?.props.tone, 'success')
-  assert.ok(view.find({ text: 'High Contrast Mode' }))
-  assert.equal(view.find({ text: /persist the chosen theme/ }), null)
-  await view.press({ label: 'Details for Theme Persistence' })
-  assert.ok(view.find({ text: 'The app SHALL persist the chosen theme across reloads.' }))
-  assert.ok(view.find({ text: 'Reload preserves dark mode' }))
-  assert.ok(view.find({ type: 'Badge', text: 'ADDED' }))
-  await view.press({ label: 'Details for Theme Persistence' })
-  assert.equal(view.find({ text: 'Reload preserves dark mode' }), null)
-  await view.toggle({ type: 'Collapsible', label: 'dark-theme' })
+  for (const name of ['Theme Persistence', 'High Contrast Mode']) {
+    assert.equal(view.find({ type: 'Text', text: name })?.props.truncate, true, name)
+  }
+  // No document is read in the panel: a press on a name shows that place in Orca's editor.
+  assert.equal(view.find({ text: /persist the chosen theme|Reload preserves dark mode|low-glare theme/ }), null)
+  assert.equal(view.find({ text: 'Open in editor' }), null)
+  assert.equal(view.find({ type: 'Collapsible', label: /Proposal/ }), null)
+  assert.equal(view.find({ label: /^Details/ }), null)
+  await view.press({ type: 'Link', text: 'High Contrast Mode' })
+  assert.deepEqual(dispatched.pop(), { kind: 'edit', input: { workspaceId: 'w1', change: 'proj-7-dark-mode', path: 'specs/dark-theme/spec.md', line: 12, locale: 'en' } })
+  assert.ok(view.find({ text: 'Opened specs/dark-theme/spec.md' }))
+  await view.toggle({ type: 'Collapsible', label: 'dark-theme · 2' })
   assert.equal(view.find({ text: 'High Contrast Mode' }), null)
 
-  // The proposal and the decisions open on request.
-  assert.equal(view.find({ text: 'People working late need a low-glare theme.' }), null)
-  await view.toggle({ type: 'Collapsible', label: 'Proposal' })
-  assert.ok(view.find({ text: 'People working late need a low-glare theme.' }))
+  // The decisions open on request, each as the words of its line.
   assert.equal(view.find({ text: 'Store theme token set in CSS custom properties' }), null)
-  await view.toggle({ type: 'Collapsible', label: 'Decisions' })
-  assert.ok(view.find({ text: 'Store theme token set in CSS custom properties' }))
-  await view.toggle({ type: 'Collapsible', label: 'Proposal' })
-  await view.toggle({ type: 'Collapsible', label: 'Decisions' })
+  await view.toggle({ type: 'Collapsible', label: 'Decisions · 1' })
+  await view.press({ type: 'Link', text: 'Store theme token set in CSS custom properties' })
+  assert.deepEqual(dispatched.pop(), { kind: 'edit', input: { workspaceId: 'w1', change: 'proj-7-dark-mode', path: 'design.md', line: 9, locale: 'en' } })
+  await view.toggle({ type: 'Collapsible', label: 'Decisions · 1' })
 
   await view.press({ text: 'View' })
   assert.equal(view.find({ label: 'Inspector' })?.props.value, 'review')
@@ -761,7 +763,10 @@ test('native chat is selected by Orca ID, accepts a note and leaves To chat as a
       command: '/openspec-apply-change proj-7-dark-mode', note: 'Keep the tests', locale: 'en'
     }
   })
-  await view.press({ label: 'Target Theme Persistence in chat' })
+  // Rows of Specs and Tasks only open their place; a pointer for the chat comes from a finding.
+  assert.equal(view.find({ label: /^Target / }), null)
+  await view.select({ label: 'Inspector' }, 'review')
+  await view.press(view.findAll({ type: 'IconButton', label: 'To chat ↗' })[0])
   assert.ok(view.find({ text: /Ready for Orca chat/ }))
   await view.press({ text: 'Dismiss' })
   assert.equal(view.find({ text: /Ready for Orca chat/ }), null)
@@ -826,7 +831,6 @@ test('Superpowers conflict offers Turn off OpenSpec before lock, and hides escap
   assert.ok(lockedView.find({ text: /Superpowers is active for this agent/ }))
   assert.equal(lockedView.find({ text: 'Turn off OpenSpec' }), null)
   assert.equal(lockedView.find({ text: 'Continue implementation' })?.disabled, true)
-  assert.equal(lockedView.find({ label: 'Run task 1.2' })?.disabled, true)
   await lockedView.unmount()
 })
 
@@ -872,7 +876,7 @@ test('Verify and Finish keep their own icons and the composer names just the sel
   }
 })
 
-test('Implement stage opens Tasks tab with package metadata, child workers, single-task run, and long labels', async () => {
+test('Implement stage opens Tasks tab with child workers and one-line tasks that only open their place', async () => {
   const dispatched: unknown[] = []
   const applySnap = makeSnapshot({
     task: makeTask(
@@ -890,39 +894,23 @@ test('Implement stage opens Tasks tab with package metadata, child workers, sing
 
   assert.ok(view.find({ text: 'Workers: 1' }))
   assert.ok(view.find({ text: 'proj-7-pkg1' }))
-  assert.equal(view.find({ text: 'Covers: dark-theme/Theme Persistence' }), null)
-  await view.press({ label: 'Details for task 1.2' })
-  assert.ok(view.find({ text: 'Covers: dark-theme/Theme Persistence' }))
-  assert.ok(view.find({ text: 'Files: src/theme.ts, src/toggle.tsx' }))
-
-  assert.equal(view.find({ type: 'Text', text: /^2\.5 merged/ })?.text.trim(), LONG_TASK.trim())
+  // The section the work stands in is open, and names how far it has come.
+  assert.equal(view.find({ type: 'Collapsible', label: '1. Theme State & Toggle · 1/2' })?.props.open, true)
+  // A task is one line however long it is, and its section's metadata is read in the file.
+  assert.equal(view.find({ text: /^Covers:|^Files:/ }), null)
+  assert.equal(view.find({ label: /^Details/ }), null)
+  assert.equal(view.find({ text: 'Open in editor' }), null)
+  const long = view.find({ type: 'Text', text: /^2\.5 merged/ })
+  assert.equal(long?.text.trim(), LONG_TASK.trim())
+  assert.equal(long?.props.truncate, true)
   assert.deepEqual(view.errors, [])
+  await view.press({ type: 'Link', text: /^2\.5 merged/ })
+  assert.deepEqual(dispatched.pop(), { kind: 'edit', input: { workspaceId: 'w1', change: 'proj-7-dark-mode', path: 'tasks.md', line: 4, locale: 'en' } })
 
-  assert.equal(view.find({ label: 'Run task 1.1' }), null)
-  await view.press({ label: 'Run task 1.2' })
+  // A task row carries no controls: tasks are started from the stage actions.
+  assert.equal(view.find({ label: /^Run task|^Target task/ }), null)
+  assert.deepEqual(view.findAll({ type: 'IconButton' }).filter((button) => button.props.icon === 'play' || button.props.icon === 'terminal'), [])
   assert.deepEqual(dispatched, [])
-  await view.press({ text: 'Send to terminal' })
-  assert.deepEqual(dispatched[0], {
-    kind: 'task',
-    input: {
-      workspaceId: 'w1', intent: { kind: 'task', change: 'proj-7-dark-mode', task: LONG_TASK },
-      target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
-      command: `/openspec-apply-change proj-7-dark-mode only task ${LONG_TASK}`, note: '', locale: 'en'
-    }
-  })
-
-  await view.press({ label: 'Target task 1.2 in chat' })
-  assert.deepEqual(dispatched[1], {
-    kind: 'target',
-    input: {
-      workspaceId: 'w1',
-      change: 'proj-7-dark-mode',
-      file: 'tasks.md',
-      item: 'task 1.2',
-      target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
-      locale: 'en'
-    }
-  })
 
   await view.unmount()
 })
@@ -948,10 +936,10 @@ test('open and completed tasks use distinct read-only marks that follow the file
   }
 })
 
-test('flat tasks keep file order, repeated labels and completed sections visible on archive', async () => {
+test('tasks sit under their sections in file order, with the section in work open', async () => {
   const task = makeTask({ step: 'apply' })
   const section = task.parsed.packages[0]
-  const done = { id: null, text: 'Repeated label', done: true, hasVerification: false }
+  const done = { id: null, text: 'Repeated label', line: 9, done: true, hasVerification: false }
   task.parsed.packages = [
     { ...section, title: 'Already finished', tasks: [done] }, section,
     { ...section, tasks: [{ ...done, done: false }] }
@@ -959,28 +947,43 @@ test('flat tasks keep file order, repeated labels and completed sections visible
   const view = await mount(panel, { host: hostWith({ snapshot: () => makeSnapshot({ task }) }) })
   const expected = [done.text, ...section.tasks.map(item => item.text), done.text]
   const labels = () => view.findAll({ type: 'Text' }).map(node => node.text).filter(text => expected.includes(text))
+  const sections = () => view.findAll({ type: 'Collapsible' }).map(node => [node.props.title, node.props.open])
+  // A finished section is one line, and the first section with an open task shows its tasks.
+  assert.deepEqual(sections(), [
+    ['Already finished · 1/1', false], ['1. Theme State & Toggle · 1/2', true], ['1. Theme State & Toggle · 0/1', false]
+  ])
+  assert.deepEqual(labels(), section.tasks.map(item => item.text))
+  assert.deepEqual(view.findAll({ testId: 'task-state' }).map(node => node.text), ['✓', '☐'])
+  await view.toggle({ type: 'Collapsible', label: 'Already finished · 1/1' })
+  await view.toggle({ type: 'Collapsible', label: '1. Theme State & Toggle · 0/1' })
   assert.deepEqual(labels(), expected)
-  assert.equal(view.find({ text: 'Already finished' }), null)
-  assert.equal(view.findAll({ type: 'Collapsible' }).length, 0)
   assert.deepEqual(view.findAll({ testId: 'task-state' }).map(node => node.text), ['✓', '✓', '☐', '☐'])
+  // What the person opened stays open over a refresh, and an archived change offers no runs.
   task.archived = true
   task.step = 'verify-finish'
   await view.press({ label: 'Refresh' })
   assert.deepEqual(labels(), expected)
   assert.equal(view.findAll({ label: /^Run task / }).length, 0)
+  // Tasks above the first heading have no section, and a lone section starts open.
+  task.parsed.packages = [{ ...section, title: '', tasks: [done] }]
+  await view.press({ label: 'Refresh' })
+  assert.deepEqual(sections(), [])
+  assert.deepEqual(labels(), [done.text])
+  task.parsed.packages = [{ ...section, title: 'Only section', tasks: [done] }]
+  await view.press({ label: 'Refresh' })
+  assert.deepEqual(sections(), [['Only section · 1/1', true]])
   task.parsed.packages = [{ ...section, tasks: [] }]
   await view.press({ label: 'Refresh' })
   assert.ok(view.find({ text: /All tasks completed/ }))
   await view.unmount()
 })
 
-test('busy or blocked PTY terminal agents disable procedure and single-task buttons', async () => {
+test('busy or blocked PTY terminal agents disable procedure buttons', async () => {
   for (const agentState of ['working', 'blocked'] as const) {
     const view = await mount(panel, {
       host: hostWith({ agentState, snapshot: makeSnapshot({ task: makeTask({ step: 'apply' }) }) })
     })
     assert.equal(view.find({ text: 'Start implementation' })?.disabled, true, agentState)
-    assert.equal(view.find({ label: 'Run task 1.2' })?.disabled, true, agentState)
     assert.ok(view.find({ text: /wait until it stops/ }), agentState)
     await view.unmount()
   }
@@ -1408,7 +1411,8 @@ test('preparing a reference preserves a draft and a removed action prevents subm
   await view.press({ text: 'Start implementation' })
   const field = { label: 'Additional instructions' }
   await view.type(field, 'Use the existing tokens')
-  await view.press({ label: 'Target Theme Persistence in chat' })
+  await view.select({ label: 'Inspector' }, 'review')
+  await view.press(view.findAll({ type: 'IconButton', label: 'To chat ↗' })[0])
   assert.ok(view.find({ text: /Ready for Orca chat/ }))
   assert.equal(view.valueOf(field), 'Use the existing tokens')
   task = makeTask({ procedures: [], step: 'build-plan' })
@@ -1426,14 +1430,13 @@ test('preparing a reference preserves a draft and a removed action prevents subm
   await view.unmount()
 })
 
-test('a blocked Apply also disables individual task runs while allowing reconciliation', async () => {
+test('a blocked Apply disables the stage action while allowing reconciliation', async () => {
   const task = makeTask({ step: 'apply' })
   task.procedures = task.procedures.map((action) =>
     action.id === 'apply' ? { ...action, disabledReason: 'Fix the plan first' } : action)
   const view = await mount(panel, { host: hostWith({ snapshot: makeSnapshot({ task }) }) })
-  const runTask = view.find({ label: 'Run task 1.2' })
-  assert.equal(runTask?.disabled, true)
-  assert.equal(runTask?.props.tooltip, 'Fix the plan first')
+  assert.equal(view.find({ text: 'Start implementation' })?.disabled, true)
+  assert.ok(view.find({ text: /Fix the plan first/ }))
   await view.select({ label: 'Inspector' }, 'review')
   assert.equal(view.find({ text: 'Reconcile' })?.disabled, false)
   await view.unmount()
@@ -1459,7 +1462,7 @@ test('a busy chat offers a queue hint only before an eligible submission', async
   assert.equal(view.findAll({ type: 'Text', text: 'Sent to chat.' }).length, 1)
   assert.ok(view.find({ type: 'Card', text: /Sent to chat/ }))
   assert.equal(view.findAll({ type: 'Callout', text: /retry saving/ }).length, 1)
-  await view.press({ text: 'Open in editor' })
+  await view.press({ type: 'Link', text: 'Theme Persistence' })
   assert.ok(view.find({ text: /Opened specs\/dark-theme\/spec\.md/ }))
   assert.ok(view.find({ text: 'Sent to chat.' }))
   lockPending = false
@@ -1720,12 +1723,9 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, agent time, Supe
   for (const label of ['требования', 'сценарий', 'решение']) {
     assert.ok(view.find({ type: 'Text', text: label }), label)
   }
-  assert.equal(view.find({ type: 'Collapsible', label: 'dark-theme' })?.props.description, '2 требования')
-  assert.ok(view.find({ type: 'Collapsible', label: 'Описание' }))
-  assert.equal(view.find({ type: 'Collapsible', label: 'Решения' })?.props.description, '1 решение')
-  await view.press({ label: 'Подробности: Theme Persistence' })
-  assert.ok(view.find({ type: 'Badge', text: 'ADDED' }))
-  assert.equal(view.find({ type: 'Badge', text: 'MODIFIED' }), null)
+  assert.ok(view.find({ type: 'Collapsible', label: 'dark-theme · 2' }))
+  assert.ok(view.find({ type: 'Collapsible', label: 'Решения · 1' }))
+  assert.equal(view.find({ label: /^Подробности|в чате$/ }), null)
 
   // Explanatory Russian tooltips (never raw Preview command)
   const applyBtn = view.find({ text: 'Начать реализацию' })
@@ -1763,11 +1763,10 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, agent time, Supe
   assert.equal(view.find({ type: 'CodeView' })?.props.code, 'Regarding design.md: ')
   await view.press({ text: 'Скрыть' })
 
-  // Tasks tab localizes metadata prefixes
+  // Tasks tab names its sections as the file does
   await view.select({ type: 'Tabs', label: 'Инспектор' }, 'tasks')
-  await view.press({ label: 'Сведения о задаче 1.1' })
-  assert.ok(view.find({ text: 'Покрывает: dark-theme/Theme Persistence' }))
-  assert.ok(view.find({ text: 'Файлы: src/theme.ts, src/toggle.tsx' }))
+  assert.ok(view.find({ type: 'Collapsible', label: '1. Theme State & Toggle · 1/2' }))
+  assert.equal(view.find({ label: /задачу/ }), null)
 
   // Agent time speaks Russian on the Tasks tab, and nothing is left of spend
   assert.ok(view.find({ type: 'Heading', text: '~50 мин' }))
@@ -2027,7 +2026,7 @@ const implementing = (confirmBeforeSend: WorkspaceSnapshot['confirmBeforeSend'] 
 
 const CHAT = { kind: 'chat', agent: 'claude', sessionId: 'sess-42' } as const
 
-test('a stage action or task goes to the open chat on the first press and names what was sent', async () => {
+test('a stage action goes to the open chat on the first press and names what was sent', async () => {
   const dispatched: unknown[] = []
   const view = await mount(panel, { host: hostWith({ dispatched, terminalId: null, snapshot: implementing() }) })
   assertZeroTextInputsAndNoFilesTab(view)
@@ -2043,18 +2042,7 @@ test('a stage action or task goes to the open chat on the first press and names 
   assert.equal(view.find({ text: /^Selected action/ }), null)
   assertZeroTextInputsAndNoFilesTab(view)
 
-  assert.equal(view.find({ label: 'Run task 1.2' })?.props.tooltip, 'Send this single task to the agent for implementation')
-  await view.press({ label: 'Run task 1.2' })
-  assert.deepEqual(dispatched[1], {
-    kind: 'task', input: {
-      workspaceId: 'w1', target: CHAT, intent: { kind: 'task', change: 'proj-7-dark-mode', task: '1.2 wire the toggle' },
-      command: '/openspec-apply-change proj-7-dark-mode only task 1.2 wire the toggle', note: '', locale: 'en'
-    }
-  })
-  assert.ok(view.find({ type: 'Card', text: /Task 1\.2 · Sent to chat\./ }))
-  // The row itself reports the outcome, since the actions card can be scrolled away.
-  assert.equal(view.findAll({ type: 'Text', text: 'Sent to chat.' }).length, 1)
-  assertZeroTextInputsAndNoFilesTab(view)
+  assert.equal(view.find({ label: /^Run task/ }), null)
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
@@ -2070,8 +2058,6 @@ test('irreversible actions still open the composer, and Add instructions opens i
   assert.deepEqual(dispatched, [])
   // An open draft takes the next action instead of sending it.
   assert.equal(view.find({ text: 'Add instructions…' }), null)
-  assert.equal(view.find({ label: 'Run task 1.2' })?.props.tooltip,
-    'Prepare this single task for implementation in the actions panel')
   await view.press({ text: 'Reconcile plan' })
   assert.ok(view.find({ text: 'Selected action · Reconcile plan' }))
   assert.deepEqual(dispatched, [])
@@ -2088,17 +2074,12 @@ test('irreversible actions still open the composer, and Add instructions opens i
   assert.ok(view.find({ text: 'Add instructions…' }))
   await view.unmount()
 
-  // Review plan: starting implementation is reviewed, whether from the stage or a task row.
+  // Review plan: starting implementation is reviewed.
   const review = await mount(panel, { host: hostWith({
     dispatched, terminalId: null, snapshot: makeSnapshot({ confirmBeforeSend: 'irreversible' })
   }) })
   await review.press({ text: 'Start implementation' })
   assert.ok(review.find({ text: 'Selected action · Start implementation' }))
-  await review.press({ text: 'Cancel action' })
-  await review.select({ label: 'Inspector' }, 'tasks')
-  await review.press({ label: 'Run task 1.2' })
-  // The composer names the task it is about to send.
-  assert.ok(review.findAll({ type: 'Text', text: '1.2 wire the toggle' }).some((node) => node.props.weight === 'semibold'))
   await review.press({ text: 'Cancel action' })
   assert.equal(dispatched.length, 1)
   await review.select({ label: 'Inspector' }, 'review')

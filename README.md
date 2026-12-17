@@ -28,7 +28,7 @@ archive, and pull or merge request tracking.
   Orca accepts the first guided message sent from the panel, or when you bind a change.
   Drafting, cancelling and sending a Free chat message leave the switch available.
 - **One press sends. Review where it counts.** With a chat or terminal open, a stage
-  action, **Reconcile** or a task button sends its instruction on the first press. The
+  action or **Reconcile** sends its instruction on the first press. The
   actions card names what went out and how it ended. A composer opens first for what
   is hard to take back: the first guided message of a workspace, which locks it, the
   start of implementation, **Dispatch parallel workers** and **Finish & archive**. It
@@ -37,10 +37,11 @@ archive, and pull or merge request tracking.
   or dictate a note and expand **What the agent will receive** to read the combined
   message. **Cancel action** discards the draft. **Review before sending**
   (`confirmBeforeSend`) in the plugin's settings changes this to **Always** or **Never**.
-  When a plan error blocks implementation, individual task buttons are blocked too.
-  Use **Reconcile** if available, then refresh the plan.
-  **To chat ↗** keeps its separate behavior. It prepares a copyable reference for
-  native chats or inserts a pointer in an idle terminal without pressing Enter.
+  When a plan error blocks implementation, use **Reconcile** if available, then
+  refresh the plan.
+  **To chat ↗** on a finding keeps its separate behavior. It prepares a copyable
+  reference for native chats or inserts a pointer in an idle terminal without pressing
+  Enter.
 - **Read-only on disk.** The worker never creates, edits, or deletes repository files.
 
 ## Sending messages
@@ -141,19 +142,23 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
     the same height either way, and **View** opens Review, where the findings are listed.
   - **Specs** counts the requirements (with how many are added `+`, modified `~` and
     removed `−`), the scenarios and the decisions. Under the counters each capability
-    is a row that opens to the names of its requirements; the only capability of a
-    change starts open. A requirement shows its text and `WHEN`/`THEN` scenarios on
-    request. The proposal’s `Why` and the design decisions are rows of the same kind.
-    Requirements, decisions and the proposal keep their **To chat ↗** action, and each
-    opened row offers **Open in editor**.
+    is a one-line row with its count that opens to the names of its requirements, one
+    line each; the only capability of a change starts open. The design decisions are a
+    row of the same kind, and the proposal is reached from its document icon.
   - **Tasks** shows the agent’s time when a run log is configured (see
-    [Agent time](#agent-time-optional)) and lists all tasks in file order, including checked items, without
-    collapsible groups. Read-only markers show open (☐) and completed (✓) tasks.
-    Edit the checkboxes in `tasks.md` to update them. Use a row’s info button to
-    see its section’s `Covers:`, `Files:` and `Depends on:` metadata. The list
-    retains per-task run buttons, chat pointers, **Open in editor**, and live
+    [Agent time](#agent-time-optional)) and lists the sections of `tasks.md` in file
+    order, each as a one-line row with its count of finished tasks, such as
+    `2. Theme toggle · 1/3`. The first section with an open task starts open, and a
+    section opens to its tasks, one line each, with read-only markers for open (☐) and
+    completed (✓) tasks. Edit the checkboxes in `tasks.md` to update them. A row holds
+    no buttons: tasks are started from the stage actions. The tab shows live
     **Parallel Orca workers** status badges (`working`, `permission`, `done`, `active`,
     `inactive`) for child worktrees working on the same change or ticket.
+  - **A press on a requirement, a decision or a task** shows the line it stands on in
+    Orca's editor. The panel does not repeat the text of a document: a long name is cut
+    to one line, and requirement text, scenarios and a section’s `Covers:`, `Files:` and
+    `Depends on:` lines are read in the file. The file opens through `orca file open
+    --line`; an Orca that cannot place the cursor opens the file at its top.
 - **Zero-config GitHub & GitLab PR/MR tracking**: inspects `git remote get-url origin`
   on non-base branches (`github.com` → `gh pr list --head <branch>`, GitLab remotes →
   `glab mr list --source-branch <branch>`), with optional ticket search or opt-out in
@@ -190,7 +195,8 @@ The trusted worker requests workspace access, agent status and launch, terminal
 text delivery, and plugin-owned settings and storage. It runs the local Orca CLI
 (`ORCA_CLI_COMMAND`, otherwise `orca-ide` on Linux or `orca` elsewhere) with
 `agent list`, `agent installed`, `agent models`, `agent launch --surface chat` and
-`agent send`.
+`agent send`. A press on a requirement, a decision or a task runs `file open --line`
+with a file of the change and its line.
 For the version card it also runs `plugin list` and, on request, `plugin update`, and
 reads version tags with `git ls-remote`.
 Text travels as a command-line argument and may be visible to other processes
@@ -290,8 +296,7 @@ Fenced examples, HTML comments and the Workflow follow-up section are excluded.
   "procedures": {
     "explore": "/opsx:explore {change}",
     "apply": "/opsx:apply {change}",
-    "verify": "/opsx:verify {change}",
-    "task": "/opsx:apply {change} only task {task}"
+    "verify": "/opsx:verify {change}"
   },
   "files": { "exclude": ["research"] }
 }
@@ -303,7 +308,7 @@ Fenced examples, HTML comments and the Workflow follow-up section are excluded.
 | `resumeLine` | none | Regular expression matching the `Next:` paragraph in `tasks.md` |
 | `ticket` | none | `pattern` matched against change/branch slug, `key` replacement, optional `url` with `{ticket}` |
 | `pullRequests` | `true` (`auto`) | `true` for zero-config branch lookup (`gh` on GitHub, `glab` on GitLab), `false` to disable, or `{ "provider": "github" \| "gitlab", "owner": "example-org", "search": "{ticket} in:title" }` |
-| `procedures` | OpenSpec 2.4 `/opsx:*` templates | Custom command templates for `init`, `explore`, `newChange`, `continueChange`, `propose`, `ff`, `update`, `apply`, `parallelDispatch`, `verify`, `finish`, and `task` (`{change}`, `{ticket}`, `{branch}`, `{artifact}`, `{task}`). Top-level `apply`, `finish`, and `task` remain supported |
+| `procedures` | OpenSpec 2.4 `/opsx:*` templates | Custom command templates for `init`, `explore`, `newChange`, `continueChange`, `propose`, `ff`, `update`, `apply`, `parallelDispatch`, `verify` and `finish` (`{change}`, `{ticket}`, `{branch}`, `{artifact}`). Top-level `apply` and `finish` remain supported. A `task` template from an earlier version is accepted and not used |
 | `files.exclude` | none | Subfolders inside a change skipped when scanning change markdown artifacts |
 | `runs` | off | `true`, or `{ "file": "agent-runs.jsonl", "folders": ["tmp/agent-runs"] }` |
 

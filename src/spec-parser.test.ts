@@ -130,7 +130,7 @@ test('parseChangeArtifacts parses proposal, delta specs, design decisions, open 
     { source: 'proposal.md', text: 'Should retry backoff cap at 15 minutes or 1 hour?' },
     { source: 'design.md', text: 'What maximum payload size should be enforced?' }
   ])
-  assert.deepEqual(parsed.decisions, [
+  assert.deepEqual(parsed.decisions.map((decision) => decision.text), [
     'Per-endpoint delivery queue',
     'HMAC-SHA256 header signing',
     'Use deterministic jitter',
@@ -172,12 +172,14 @@ test('parseChangeArtifacts parses proposal, delta specs, design decisions, open 
       {
         id: '1.1',
         text: '1.1 Implement delivery queue and exponential backoff retry scheduler',
+        line: lineOf(SAMPLE_TASKS, '1.1 Implement delivery queue'),
         done: true,
         hasVerification: false
       },
       {
         id: '1.2',
         text: '1.2 Add unit tests verifying idempotent retry keys via vitest',
+        line: lineOf(SAMPLE_TASKS, '1.2 Add unit tests'),
         done: false,
         hasVerification: true
       }
@@ -190,6 +192,45 @@ test('parseChangeArtifacts parses proposal, delta specs, design decisions, open 
   assert.deepEqual(parsed.requirements[0].coveringTasks, ['1.1', '1.2'])
   assert.deepEqual(parsed.requirements[1].coveringTasks, ['2.1'])
   assert.deepEqual(parsed.requirements[4].coveringTasks, [])
+})
+
+// The line of the first line of `text` that holds `needle`, counted from 1.
+const lineOf = (text: string, needle: string): number => text.split('\n').findIndex((line) => line.includes(needle)) + 1
+
+test('requirements, decisions and tasks carry the line they stand on in their file', () => {
+  const parsed = parseChangeArtifacts({
+    proposal: SAMPLE_PROPOSAL,
+    design: SAMPLE_DESIGN,
+    tasks: SAMPLE_TASKS,
+    specs: [{ path: 'specs/webhooks/spec.md', text: SAMPLE_SPEC_WEBHOOKS }]
+  })
+  const specLines = SAMPLE_SPEC_WEBHOOKS.split('\n')
+  for (const req of parsed.requirements) {
+    assert.ok(req.line >= 1, req.name)
+    assert.ok(specLines[req.line - 1].includes(req.name), `${req.name}: ${specLines[req.line - 1]}`)
+  }
+  assert.match(specLines[parsed.requirements[0].line - 1], /^### Requirement: Idempotent retries/)
+  const designLines = SAMPLE_DESIGN.split('\n')
+  assert.equal(parsed.decisions.length, 4)
+  for (const decision of parsed.decisions) {
+    assert.ok(designLines[decision.line - 1].includes(decision.text), decision.text)
+  }
+  const taskLines = SAMPLE_TASKS.split('\n')
+  for (const item of parsed.packages.flatMap((pkg) => pkg.tasks)) {
+    assert.match(taskLines[item.line - 1], /^- \[[ x]\] /)
+    assert.ok(taskLines[item.line - 1].endsWith(item.text), item.text)
+  }
+
+  // A comment or a fenced block above an item, and Windows line ends, leave its line where it is.
+  const shifted = parseChangeArtifacts({
+    proposal: null,
+    design: '## Decisions\r\n<!-- a note\r\nover two lines -->\r\n\r\n- **Keep one queue**: simpler\r\n',
+    tasks: '## 1. Core\n\n```\n- [ ] not a task\n```\n<!--\n- [ ] nor this\n-->\n- [ ] 1.1 real task\n',
+    specs: [{ path: 'specs/core/spec.md', text: '<!-- note -->\n\n## ADDED Requirements\n\n### Requirement: Stable lines\nText.\n' }]
+  })
+  assert.deepEqual(shifted.decisions, [{ text: 'Keep one queue', line: 5 }])
+  assert.deepEqual(shifted.packages[0].tasks.map((item) => [item.text, item.line]), [['1.1 real task', 9]])
+  assert.deepEqual(shifted.requirements.map((req) => [req.name, req.line]), [['Stable lines', 5]])
 })
 
 test('parseChangeArtifacts handles plain markdown tasks without package metadata and links mentions', () => {

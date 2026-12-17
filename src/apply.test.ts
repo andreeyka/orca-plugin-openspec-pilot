@@ -31,7 +31,7 @@ test('translates OpenSpec 2.4 canonical /opsx commands into each agent skill inv
   assert.equal(translateOpsx('/opsx:unknown-cmd proj-7', 'codex'), '/opsx:unknown-cmd proj-7')
 })
 
-test('buildCommand substitutes artifact, branch, change, ticket and task and translates for target agent', () => {
+test('buildCommand substitutes artifact, branch, change and ticket and translates for target agent', () => {
   assert.deepEqual(
     buildCommand(
       '/opsx:continue {change} -- {artifact} on {branch}',

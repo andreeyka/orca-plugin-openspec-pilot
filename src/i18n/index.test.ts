@@ -77,9 +77,6 @@ test('Russian dictionary uses hybrid OpenSpec terminology and compact five-stage
     ALL_STEPS.map((step) => tr(`steps.${step}`)),
     ['Постановка', 'План', 'Ревью плана', 'Код', 'Приёмка']
   )
-  assert.equal(tr('tasksTab.covers', { items: 'cap/Req' }), 'Покрывает: cap/Req')
-  assert.equal(tr('tasksTab.files', { items: 'src/a.ts' }), 'Файлы: src/a.ts')
-  assert.equal(tr('tasksTab.dependsOn', { items: '1' }), 'Зависит от: 1')
   assert.equal(tr('procedure.label.nextArtifact', { artifact: 'specs' }), 'Следующий артефакт: specs')
   assert.equal(tr('pullRequests.summary', { parts: '1 влит' }), 'PR / MR: 1 влит')
   assert.match(tr('blockers.superpowers'), /Superpowers/)
@@ -102,7 +99,6 @@ test('every procedure and stage provides non-empty human-readable tooltips in En
     assert.ok(tr('header.refreshTooltip').length > 10)
     assert.ok(tr('verdict.openTooltip').length > 10)
     assert.ok(tr('review.reconcileTooltip').length > 10)
-    assert.ok(tr('tasksTab.runTaskTooltip').length > 10)
   }
 })
 

@@ -52,11 +52,12 @@ The system SHALL display concise, human-readable tooltips and inline hints in th
 - **THEN** its tooltip displays the localized blocking reason in the active locale
 
 ### Requirement: Hybrid Russian OpenSpec terminology
-In Russian UI (`ru`), the system SHALL translate workflow stages compactly for the five-column stepper, buttons, tabs, status badges, checkpoints, hints, and task package metadata prefixes (`Покрывает:`, `Файлы:`, `Зависит от:`), while keeping OpenSpec and Git syntax tokens (`proposal`, `specs`, `design`, `tasks`, `ADDED`, `MODIFIED`, `REMOVED`, `RENAMED`, `PR/MR`, `OpenSpec`, `Superpowers`) in English.
+In Russian UI (`ru`), the system SHALL translate workflow stages compactly for the five-column stepper, buttons, tabs, status badges, checkpoints and hints, while keeping OpenSpec and Git syntax tokens (`proposal`, `specs`, `design`, `tasks`, `ADDED`, `MODIFIED`, `REMOVED`, `RENAMED`, `PR/MR`, `OpenSpec`, `Superpowers`) in English.
 
 #### Scenario: Active Russian task card preserves OpenSpec syntax tokens
-- **WHEN** the active locale is `ru` and the panel renders an active change with artifacts, delta requirements, and a task package declaring `Covers:`, `Files:`, and `Depends on:`
-- **THEN** delta badges keep `ADDED`/`MODIFIED`/`REMOVED`/`RENAMED`, and task package metadata renders Russian prefixes (`Покрывает:`, `Файлы:`, `Зависит от:`)
+- **WHEN** the active locale is `ru` and the panel renders an active change with artifacts, delta requirements and task sections
+- **THEN** capability names, requirement names, section headings and task text stay as the files write them
+- **AND** the tabs, the verdict, the counters and the tooltips of the row actions are in Russian
 
 ### Requirement: Russian names for planning documents
 In Russian UI (`ru`), the planning document icons SHALL name the standard documents in Russian, while every file name in their tooltips stays as written.

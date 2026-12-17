@@ -264,7 +264,7 @@ The system SHALL let users prepare a stage action before a chat exists, add an o
 - **AND** any uncertain delivery stays visible with a prompt to check the conversation before retrying
 
 ### Requirement: First-press sending
-With an open chat or an idle terminal selected and no draft open, the panel SHALL send a stage action, a reconciliation or a single task on the first press and SHALL name the action and its outcome in the action card. It SHALL open the composer instead for the first guided message of a workspace, the start of implementation, parallel dispatch and finishing. The `confirmBeforeSend` setting SHALL extend that review to every guided action or to none.
+With an open chat or an idle terminal selected and no draft open, the panel SHALL send a stage action or a reconciliation on the first press and SHALL name the action and its outcome in the action card. It SHALL open the composer instead for the first guided message of a workspace, the start of implementation, parallel dispatch and finishing. The `confirmBeforeSend` setting SHALL extend that review to every guided action or to none.
 
 #### Scenario: Continuing implementation
 - **WHEN** a locked workspace on Implement has an open chat and the user presses `Continue implementation`
@@ -272,7 +272,7 @@ With an open chat or an idle terminal selected and no draft open, the panel SHAL
 - **AND** the action card names the action next to the confirmed outcome
 
 #### Scenario: An action that is hard to take back
-- **WHEN** the user presses `Start implementation`, a task button on Review plan, `Dispatch parallel workers` or `Finish & archive` with the default setting
+- **WHEN** the user presses `Start implementation`, `Dispatch parallel workers` or `Finish & archive` with the default setting
 - **THEN** the composer opens with the instruction preview and nothing is sent until the user submits
 
 #### Scenario: The first guided message

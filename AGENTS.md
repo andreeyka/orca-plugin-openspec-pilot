@@ -2,7 +2,8 @@
 
 An Orca plugin for the focused workspace. The worker reads repository files and
 runs `openspec`, `git`, `gh` and `glab`. It uses the local Orca CLI to discover
-agents and their models, deliver messages to native chats and update the plugin on request.
+agents and their models, deliver messages to native chats, show a file at a line in Orca's
+editor and update the plugin on request.
 `src/worker.ts` starts the worker, `src/panel.tsx` draws the panel and
 `src/protocol.ts` defines their contract.
 

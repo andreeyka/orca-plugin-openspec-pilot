@@ -33,7 +33,7 @@ The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md
 #### Scenario: The last finding clears
 - **WHEN** a refresh leaves zero findings, including on the Review plan stage
 - **THEN** the Review tab disappears and no empty findings section occupies space
-- **AND** a valid manual selection stays active, otherwise the panel selects Specs for Start, Build plan and Review plan or Tasks for Implement and Verify & MR
+- **AND** a valid manual selection stays active, otherwise the panel selects Specs for Scope, Build plan and Review plan or Tasks for Implement and Verify & MR
 
 ### Requirement: Task package metadata and parallel worker readiness
 The system SHALL parse `tasks.md` sections with optional `Covers:`, `Files:`, and `Depends on:` metadata lines alongside standard markdown task checkboxes, checking parallel-eligible packages (`Depends on: none`) for overlapping file scopes and uncommitted plan files. The Tasks tab SHALL display all tasks in one flat list in file order, retaining access to their package metadata.
@@ -59,11 +59,11 @@ The system SHALL parse `tasks.md` sections with optional `Covers:`, `Files:`, an
 - **THEN** all tasks are directly visible in order without expanding any groups and the panel does not write checkbox changes to disk
 
 ### Requirement: Calm pre-code review checkpoints
-The system SHALL present pre-code findings in a non-alarmist localized section (`Points to review` inside `Review (N)` in English) combining `openspec validate --strict` issues, unresolved `Open Questions` bullets, declared capabilities missing spec files, uncovered `ADDED` or `MODIFIED` requirements, and artifact timestamp drift. Raw CLI validation text SHALL stay verbatim.
+The system SHALL present pre-code findings in a non-alarmist localized section (`Points to review` inside `Review (N)` in English, `Замечания (N)` in Russian) combining `openspec validate --strict` issues, unresolved `Open Questions` bullets, declared capabilities missing spec files, uncovered `ADDED` or `MODIFIED` requirements, and artifact timestamp drift. Raw CLI validation text SHALL stay verbatim.
 
 #### Scenario: Review checkpoints in Russian locale
 - **WHEN** the active UI locale is `ru` and an uncovered requirement or overlapping parallel `Files:` scope exists
-- **THEN** the review section renders Russian headings, checkpoint titles, details, and button tooltips while preserving file paths and requirement names verbatim
+- **THEN** the `Замечания (N)` tab renders Russian headings, checkpoint titles, details, and button tooltips while preserving file paths and requirement names verbatim
 
 #### Scenario: Open question and uncovered requirement before coding
 - **WHEN** `design.md` lists an item under `## Open Questions` and an `ADDED` requirement in `specs/` is not covered by any task in `tasks.md`
@@ -71,7 +71,7 @@ The system SHALL present pre-code findings in a non-alarmist localized section (
 
 #### Scenario: An empty change is ready for its first document
 - **WHEN** the only expected diagnostic on a metadata-only change is the absence of specification deltas
-- **THEN** the panel explains how to start the first document on Start without counting that diagnostic as a finding or opening Review
+- **THEN** the panel explains how to start the first document on Scope without counting that diagnostic as a finding or opening Review
 - **AND** other errors remain visible and strict validation still governs implementation
 
 #### Scenario: A plan is missing required deltas

@@ -19,11 +19,11 @@ The system SHALL resolve the focused local Orca workspace to at most one OpenSpe
 
 #### Scenario: Fresh feature workspace has no matching change yet
 - **WHEN** the focused workspace is on branch `feat/proj-42-webhooks` and no active or branch-archived change matches, while `proj-39-auth` matches another open local Orca workspace and `legacy-cleanup` is unclaimed
-- **THEN** the panel renders the `1. Start` state with `proj-42-webhooks` and ticket `PROJ-42` pre-recognized and offers to bind only the unclaimed `legacy-cleanup`
+- **THEN** the panel renders the `1. Scope` state with `proj-42-webhooks` and ticket `PROJ-42` pre-recognized and offers to bind only the unclaimed `legacy-cleanup`
 
 #### Scenario: Untouched change is offered, never assumed
 - **WHEN** a feature workspace's branch touched no change folder and `add-dark-mode` is the only unclaimed active change
-- **THEN** the panel stays on `1. Start` and offers `add-dark-mode` with a `Bind` button instead of showing it as the workspace task
+- **THEN** the panel stays on `1. Scope` and offers `add-dark-mode` with a `Bind` button instead of showing it as the workspace task
 
 #### Scenario: Binding a change the worker did not offer
 - **WHEN** a bind request names a change that is claimed elsewhere, missing, or different from the change the workspace is already bound to
@@ -31,7 +31,7 @@ The system SHALL resolve the focused local Orca workspace to at most one OpenSpe
 
 #### Scenario: Archived change remains visible on its feature branch
 - **WHEN** `proj-42-webhooks` has been archived on the current feature branch (`<base>..HEAD`) before the branch is merged, regardless of whether `HEAD` itself touched `openspec/changes`
-- **THEN** the panel continues displaying `proj-42-webhooks` as completed in the final verification and merge-request stage instead of showing `1. Start`
+- **THEN** the panel continues displaying `proj-42-webhooks` as completed in the final verification and merge-request stage instead of showing `1. Scope`
 
 ### Requirement: Strict Superpowers conflict blocking in Pilot mode
 Whenever the OpenSpec workflow is active, the system SHALL inspect the selected agent's effective plugin and skill configuration in read-only mode and block all guided procedure and task dispatches without bypass when a conflicting `Superpowers` interceptor is active, offering to turn `OpenSpec` off only if the workspace session is not yet locked.
@@ -60,11 +60,11 @@ In `OpenSpec Pilot` mode, the system SHALL check for the `openspec` CLI, install
 - **THEN** the panel displays a non-blocking profile upgrade hint and substitutes `propose` and the built-in finish check so the workflow remains operable
 
 ### Requirement: Five-stage workflow progression
-The system SHALL derive the current workflow stage (`start`, `build-plan`, `review-plan`, `apply`, or `verify-finish`) from the OpenSpec artifact graph, strict validation state, task completion counts, archive status, and pull/merge request state, exposing stage-appropriate procedure buttons with labels and human-readable tooltips in the active UI locale. A binding alone SHALL NOT complete Start. Opening a pull or merge request SHALL NOT complete Implement.
+The system SHALL derive the current workflow stage (`start`, `build-plan`, `review-plan`, `apply`, or `verify-finish`) from the OpenSpec artifact graph, strict validation state, task completion counts, archive status, and pull/merge request state, exposing stage-appropriate procedure buttons with labels and human-readable tooltips in the active UI locale. A binding alone SHALL NOT complete Scope. Opening a pull or merge request SHALL NOT complete Implement.
 
 #### Scenario: Five-stage progression in Russian locale
 - **WHEN** the panel shows an active OpenSpec workspace with `env.locale` set to `ru-RU`
-- **THEN** the five progress segments render centered Russian stage labels (`Старт`, `План`, `Ревью`, `Реализация`, `Проверка и MR`) and the actions card displays a Russian heading, button labels and explanatory tooltips
+- **THEN** the five progress segments render centered Russian stage labels (`Постановка`, `План`, `Ревью плана`, `Код`, `Приёмка`) and the actions card displays a Russian heading, button labels and explanatory tooltips
 - **AND** the active stage remains highlighted and the selected procedure and readiness message use the same locale
 
 #### Scenario: Partial planning artifacts expose next-artifact continuation
@@ -77,12 +77,12 @@ The system SHALL derive the current workflow stage (`start`, `build-plan`, `revi
 
 #### Scenario: Workspace and action hierarchy
 - **WHEN** the panel shows an active OpenSpec workspace in English
-- **THEN** it shows the workspace name above a smaller branch label when available, followed by five progress segments labeled Start, Build plan, Review plan, Implement and Verify & MR
+- **THEN** it shows the workspace name above a smaller branch label when available, followed by five progress segments labeled Scope, Build plan, Review plan, Implement and Verify & MR
 - **AND** completed stages are marked, the current stage has a green caption and a green bar as thick as the other bars, and its action buttons occupy a separate card with explanatory tooltips
 
 #### Scenario: A bound change has no completed planning artifact
 - **WHEN** an active change has only metadata and the first artifact is ready to create
-- **THEN** Start remains current without a completion mark and Build plan remains pending
+- **THEN** Scope remains current without a completion mark and Build plan remains pending
 - **AND** the lock, change name and available actions for continuing that change are visible
 - **AND** the panel offers neither a second change nor a new binding
 
@@ -161,14 +161,14 @@ The plugin SHALL default `openspecByDefault` to true and allow switching between
 - **WHEN** OpenSpec is locked before any planning document is complete
 - **THEN** the header shows the lock and OpenSpec at the right, with Refresh as a separate control
 - **AND** the user can learn why switching is unavailable without hovering
-- **AND** the lock does not mark Start complete or imply the workspace is sealed
+- **AND** the lock does not mark Scope complete or imply the workspace is sealed
 
 ### Requirement: Sealed workspace completion guard
 Once a workspace's bound OpenSpec change is archived or its specifications are delivered in the feature branch's Git history (`<base>..HEAD`), the system SHALL seal the workspace in the completed final stage and block starting or binding any second OpenSpec change in that workspace in both the panel and the worker, until the user resets the workspace. The system SHALL store a completion only for a change the workspace was bound to.
 
 #### Scenario: Follow-up commits or archive cleanup after archiving on a feature branch
 - **WHEN** `proj-42-webhooks` was archived on branch `feat/proj-42` in an earlier branch commit, and later commits modify code or delete the `openspec/changes/archive/` directory
-- **THEN** the workspace remains sealed on `proj-42-webhooks` in `5. Verify & MR` and does not revert to `1. Start` on its own
+- **THEN** the workspace remains sealed on `proj-42-webhooks` in `5. Verify & MR` and does not revert to `1. Scope` on its own
 
 #### Scenario: Attempting to start a second OpenSpec task in a completed workspace
 - **WHEN** a workspace has already completed `proj-42-webhooks` and a guided start request or a second change folder `proj-43-billing` appears
@@ -179,11 +179,11 @@ Once a workspace's bound OpenSpec change is archived or its specifications are d
 - **THEN** the workspace remains unsealed
 
 ### Requirement: Workspace binding reset
-The system SHALL let the user reset a locked, matched or sealed workspace, asking for confirmation whenever the workspace is locked. A reset SHALL clear the stored lock, binding and completion without changing any file and return the panel to `1. Start` with the `OpenSpec` switch.
+The system SHALL let the user reset a locked, matched or sealed workspace, asking for confirmation whenever the workspace is locked. A reset SHALL clear the stored lock, binding and completion without changing any file and return the panel to `1. Scope` with the `OpenSpec` switch.
 
 #### Scenario: Resetting a wrongly sealed workspace
 - **WHEN** a workspace is sealed on `proj-42-webhooks` because the branch history contains its archive, and the user presses the reset control and confirms
-- **THEN** the panel returns to `1. Start`, and neither the branch history nor the branch name seals or matches the workspace again
+- **THEN** the panel returns to `1. Scope`, and neither the branch history nor the branch name seals or matches the workspace again
 
 #### Scenario: Declining the confirmation
 - **WHEN** the user opens the reset confirmation in a locked workspace and chooses `Keep`
@@ -191,7 +191,7 @@ The system SHALL let the user reset a locked, matched or sealed workspace, askin
 
 #### Scenario: Rejecting a match before the lock
 - **WHEN** an unlocked workspace shows a matched change and the user chooses `Not this change`
-- **THEN** the workspace is reset without a further question, the match is not shown again and unclaimed changes are offered for binding on `1. Start`
+- **THEN** the workspace is reset without a further question, the match is not shown again and unclaimed changes are offered for binding on `1. Scope`
 
 #### Scenario: New change reuses the name of an archived one
 - **WHEN** after a reset the user starts `proj-42-webhooks` again while `archive/2026-12-01-proj-42-webhooks` already exists
@@ -335,7 +335,7 @@ The panel SHALL keep workspace identity, mode, refresh and all five stage labels
 
 #### Scenario: Progress labels fit without splitting words
 - **WHEN** the stage display is shown at 320, 375 or 450 px
-- **THEN** centered captions omit stage numbers, keep each word including Implement and Проверка intact and use at most two lines per label at 320 px
+- **THEN** centered captions omit stage numbers, keep each word including Implement and Постановка intact and use at most two lines per label at 320 px
 - **AND** the user can distinguish completed, current and upcoming stages without relying on color alone
 
 #### Scenario: Actions wrap onto multiple rows
@@ -356,7 +356,7 @@ The panel SHALL keep workspace identity, mode, refresh and all five stage labels
 A change SHALL become bound only when the user binds it or Orca accepts a guided action for it.
 
 #### Scenario: Choosing one of several unclaimed changes
-- **WHEN** `1. Start` offers the unclaimed changes `proj-8-billing` and `proj-9-search` and the user selects `proj-9-search` to bind
+- **WHEN** `1. Scope` offers the unclaimed changes `proj-8-billing` and `proj-9-search` and the user selects `proj-9-search` to bind
 - **THEN** the panel asks the worker to bind `proj-9-search` and nothing else
 - **AND** if the worker refuses, the panel shows its reason and keeps the `OpenSpec` switch
 
@@ -373,13 +373,13 @@ Until a change is bound, a change matched by the branch, workspace or ticket nam
 
 #### Scenario: The branch touched several changes
 - **WHEN** no name matches and the branch has commits under both `alpha-task` and `beta-task`
-- **THEN** no change is shown as a match and the panel stays on `1. Start`
+- **THEN** no change is shown as a match and the panel stays on `1. Scope`
 
 ### Requirement: Inference stops after a reset
 After a reset the system SHALL stop inference for that workspace: only an explicit bind or an accepted guided action binds a change, and only an archive of the bound change that did not exist when it was bound completes it.
 
 #### Scenario: Binding after a reset
-- **WHEN** after a reset the workspace name still matches `proj-42-webhooks` and the user binds `proj-43-billing` from `1. Start`
+- **WHEN** after a reset the workspace name still matches `proj-42-webhooks` and the user binds `proj-43-billing` from `1. Scope`
 - **THEN** the workspace is locked on `proj-43-billing`, not on the change its name matches
 
 #### Scenario: Archiving a change bound after a reset

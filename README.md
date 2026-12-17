@@ -17,7 +17,7 @@ archive, and pull or merge request tracking.
   the branch touched, is shown as **Not bound yet** with **Bind** and **Not this change**.
   It stays with the workspace once you bind it or send a guided action for it. Opening
   the panel never binds anything. A change the branch has not touched is only offered
-  on `1. Start`.
+  on `1. Scope`.
 - **Reset is the way out.** The ✕ next to the **OpenSpec** lock detaches the workspace
   from its change, or from a completion it was sealed with, after a confirmation. No
   file changes. A reset workspace is no longer guessed from names or branch history:
@@ -55,7 +55,7 @@ Compact stage labels keep the words intact in a narrow panel.
 
 After locking, the header shows a lock next to **OpenSpec**. Use the branch
 control to expand the workspace name, branch and lock explanation. The ✕ beside
-the lock resets the binding after a confirmation. Refresh remains available separately. A locked workspace can still be on **Start**.
+the lock resets the binding after a confirmation. Refresh remains available separately. A locked workspace can still be on **Scope**.
 
 1. With no agent open, choose an installed agent. Every action opens the composer,
    and **Start chat** launches the chat with it. Before sending any text, the panel
@@ -92,7 +92,7 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
 
 ## Features
 
-- **Five-stage guided workflow**: `1. Start` → `2. Build plan` → `3. Review plan` →
+- **Five-stage guided workflow**: `1. Scope` → `2. Build plan` → `3. Review plan` →
   `4. Implement` → `5. Verify & MR`, computed from `openspec status --json` (with
   built-in file fallback), `tasks.md` progress, full-branch archive/spec history, and
   branch pull/merge requests.
@@ -109,7 +109,7 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
   into the target agent's syntax — `/openspec-*` (Claude Code and default slash agents),
   `$openspec-*` (Codex), `/skill:openspec-*` (Kimi and Pi), or natural-language skill prompts
   (Antigravity, Gemini CLI and Rovo Dev).
-- **Review (N)** appears next to Specs and Tasks when there are findings. The count
+- **Review (N)** (**Замечания (N)** in Russian) appears next to Specs and Tasks when there are findings. The count
   includes individual findings grouped by kind. Clearing the last one hides Review
   and restores the stage default if it was selected. Review plan is a workflow
   stage and can have zero findings. Selecting a tab does not change stages.
@@ -217,19 +217,20 @@ A green bar and a green caption mark the current stage.
 Centered captions omit the step numbers to keep words intact at 320 px.
 Completed stages show a full bar and a check mark (✓). Upcoming stages show
 an empty bar. With all four inspector tabs visible, the spend tab uses the
-short label **Runs** (**Траты** in Russian).
+short label **Runs** (**Траты** in Russian). The Russian stage captions are
+**Постановка**, **План**, **Ревью плана**, **Код** and **Приёмка**.
 
 | Stage | When | Primary Procedures |
 |---|---|---|
-| `1. Start` | Fresh workspace, or a bound or matched change with no `done` planning artifact. Unclaimed changes are offered to bind | `Initialize OpenSpec`, or `Explore decisions`, `Start step by step`, `Draft full plan` on a fresh start. Once bound, continue that change with `Next artifact` or planning actions |
+| `1. Scope` | Fresh workspace, or a bound or matched change with no `done` planning artifact. Unclaimed changes are offered to bind | `Initialize OpenSpec`, or `Explore decisions`, `Start step by step`, `Draft full plan` on a fresh start. Once bound, continue that change with `Next artifact` or planning actions |
 | `2. Build plan` | First document done, plan still incomplete. No commit needed | `Next artifact`, `Draft remaining plan`, `Clarify decisions` |
 | `3. Review plan` | Planning artifacts complete with `0` tasks ticked | `Start implementation` (held on validation `ERROR`), `Dispatch parallel workers`, `Check plan coherence` |
 | `4. Implement` | Tasks in progress, including with an open or draft PR/MR | `Continue implementation`, `Dispatch parallel workers`, `Reconcile plan` |
 | `5. Verify & MR` | Complete plan with all tasks ticked in a nonempty list or a matching merged PR/MR. Archived or delivered changes stay complete | `Verify against specs` and `Finish & archive`. Archiving seals the workspace and prevents starting a second task |
 
 Binding and an accepted guided send lock the workspace independently of progress.
-A matched change shows its stage before it is bound. A reset returns to `1. Start`.
-A ready or skipped artifact does not finish Start. A PR/MR link appears on discovery
+A matched change shows its stage before it is bound. A reset returns to `1. Scope`.
+A ready or skipped artifact does not finish Scope. A PR/MR link appears on discovery
 without moving the stage. A configured ticket search with unknown status can still
 hold verification pending a result. With tracking off or automatic discovery
 unavailable, completion needs no request.

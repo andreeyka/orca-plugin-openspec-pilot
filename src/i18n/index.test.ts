@@ -71,7 +71,7 @@ test('Russian dictionary uses hybrid OpenSpec terminology and compact five-stage
   const tr = createTranslator('ru-RU')
   assert.deepEqual(
     ALL_STEPS.map((step) => tr(`steps.${step}`)),
-    ['Старт', 'План', 'Ревью', 'Реализация', 'Проверка и MR']
+    ['Постановка', 'План', 'Ревью плана', 'Код', 'Приёмка']
   )
   assert.equal(tr('tasksTab.covers', { items: 'cap/Req' }), 'Покрывает: cap/Req')
   assert.equal(tr('tasksTab.files', { items: 'src/a.ts' }), 'Файлы: src/a.ts')

@@ -113,7 +113,7 @@ test('the task count follows the task list: fenced examples, comments and Workfl
   assert.deepEqual(tasks, { done: 2, total: 2 })
   assert.equal(tasks.total, packages.flatMap((pkg) => pkg.tasks).length)
   assert.equal(
-    pilotStepOf({ archived: false, status: fallbackChangeStatus(['tasks.md'], ['tasks.md'], false), tasks, pullRequests: null, pullRequestsUnknown: false }),
+    pilotStepOf({ archived: false, status: fallbackChangeStatus(['tasks.md'], ['tasks.md'], false), tasks, pullRequests: null, pullRequestsUnknown: false, childWorkers: 0 }),
     'verify-finish'
   )
   assert.deepEqual(countTasks([]), { done: 0, total: 0 })
@@ -160,7 +160,7 @@ test('the first done document starts planning regardless of schema or skipped no
   const stage = (files: string[], required = DEFAULT_CONFIG.requiredArtifacts, skip = false) =>
     pilotStepOf({
       archived: false, status: fallbackChangeStatus(files, required, skip),
-      tasks: { done: 0, total: 0 }, pullRequests: null, pullRequestsUnknown: false
+      tasks: { done: 0, total: 0 }, pullRequests: null, pullRequestsUnknown: false, childWorkers: 0
     })
   assert.equal(stage([]), 'start')
   assert.equal(stage(['.openspec.yaml'], ['specs', 'plan.md'], true), 'start')
@@ -175,7 +175,7 @@ test('only completion or a merge advances a finished plan to verification', () =
   assert.equal(allTasksComplete({ done: 10, total: 10 }), true)
   const status = fallbackChangeStatus(['plan.md'], ['plan.md'], false)
   const stage = (done: number, total: number, requests: PullRequest[] | null, unknown = false) =>
-    pilotStepOf({ archived: false, status, tasks: { done, total }, pullRequests: requests, pullRequestsUnknown: unknown })
+    pilotStepOf({ archived: false, status, tasks: { done, total }, pullRequests: requests, pullRequestsUnknown: unknown, childWorkers: 0 })
   for (const requests of [null, [], [pr('open')], [{ ...pr('open'), draft: true }], [pr('closed')]]) {
     assert.equal(stage(0, 0, requests), 'review-plan')
     assert.equal(stage(0, 10, requests), 'review-plan')
@@ -186,8 +186,25 @@ test('only completion or a merge advances a finished plan to verification', () =
   assert.equal(stage(3, 10, [pr('open'), pr('merged')]), 'verify-finish')
   assert.equal(pilotStepOf({
     archived: true, status: fallbackChangeStatus([], ['proposal.md'], false),
-    tasks: { done: 0, total: 0 }, pullRequests: null, pullRequestsUnknown: true
+    tasks: { done: 0, total: 0 }, pullRequests: null, pullRequestsUnknown: true, childWorkers: 0
   }), 'verify-finish')
+})
+
+test('dispatched workers start implementation before the first task is checked', () => {
+  const planned = fallbackChangeStatus(['plan.md'], ['plan.md'], false)
+  const stage = (input: { done: number; workers: number; status?: typeof planned; requests?: PullRequest[] }) =>
+    pilotStepOf({
+      archived: false, status: input.status ?? planned, tasks: { done: input.done, total: 10 },
+      pullRequests: input.requests ?? null, pullRequestsUnknown: false, childWorkers: input.workers
+    })
+  assert.equal(stage({ done: 0, workers: 0 }), 'review-plan')
+  assert.equal(stage({ done: 0, workers: 3 }), 'apply')
+  assert.equal(stage({ done: 4, workers: 3 }), 'apply')
+  assert.equal(stage({ done: 10, workers: 1 }), 'verify-finish')
+  assert.equal(stage({ done: 0, workers: 1, requests: [pr('merged')] }), 'verify-finish')
+  // A worker does not finish a plan that is still being written.
+  assert.equal(stage({ done: 0, workers: 2, status: fallbackChangeStatus(['proposal.md'], DEFAULT_CONFIG.requiredArtifacts, false) }), 'build-plan')
+  assert.equal(stage({ done: 0, workers: 2, status: fallbackChangeStatus([], DEFAULT_CONFIG.requiredArtifacts, false) }), 'start')
 })
 
 test('procedures adapt across extended vs core profiles, validation gates, parallel packages, and agent syntax', () => {

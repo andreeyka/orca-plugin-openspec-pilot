@@ -107,8 +107,8 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
 
 - **Five-stage guided workflow**: `1. Scope` → `2. Build plan` → `3. Review plan` →
   `4. Implement` → `5. Verify & MR`, computed from `openspec status --json` (with
-  built-in file fallback), `tasks.md` progress, full-branch archive/spec history, and
-  branch pull/merge requests.
+  built-in file fallback), `tasks.md` progress, dispatched child workers, full-branch
+  archive/spec history, and branch pull/merge requests.
 - **Agent checks** run for the selected destination and repeat on guided sends.
   The panel checks shared and provider skill directories, Claude settings and local
   plugin overrides, Gemini and Antigravity plugin settings, explicit Codex
@@ -257,8 +257,8 @@ an empty bar. The Russian stage captions are
 |---|---|---|
 | `1. Scope` | Fresh workspace, or a bound or matched change with no `done` planning artifact. Unclaimed changes are offered to bind | `Initialize OpenSpec` first if the root is missing. Once ready, choose `Explore decisions`, `Start step by step` or `Draft full plan`. Once bound, continue that change with `Next artifact` or planning actions |
 | `2. Build plan` | First document done, plan still incomplete. No commit needed | `Next artifact`, `Draft remaining plan`, `Clarify decisions` |
-| `3. Review plan` | Planning artifacts complete with `0` tasks ticked | `Start implementation` (held on validation `ERROR`), `Dispatch parallel workers`, `Check plan coherence` |
-| `4. Implement` | Tasks in progress, including with an open or draft PR/MR | `Continue implementation`, `Dispatch parallel workers`, `Reconcile plan` |
+| `3. Review plan` | Planning artifacts complete with `0` tasks ticked and no worker dispatched | `Start implementation` (held on validation `ERROR`), `Dispatch parallel workers`, `Check plan coherence` |
+| `4. Implement` | Tasks in progress, or child workers dispatched for the change before the first task is ticked. An open or draft PR/MR does not end it | `Continue implementation`, `Dispatch parallel workers`, `Reconcile plan` |
 | `5. Verify & MR` | Complete plan with all tasks ticked in a nonempty list or a matching merged PR/MR. Archived or delivered changes stay complete | `Verify against specs` and `Finish & archive`. Archiving seals the workspace and prevents starting a second task |
 
 Binding and an accepted guided send lock the workspace independently of progress.

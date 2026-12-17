@@ -97,6 +97,8 @@ export function pilotStepOf(input: {
   tasks: Count
   pullRequests: PullRequest[] | null
   pullRequestsUnknown: boolean
+  // Workers dispatched for the change: they tick nothing in this workspace until their branches merge.
+  childWorkers: number
 }): PilotStep {
   if (input.archived) {
     return 'verify-finish'
@@ -111,7 +113,7 @@ export function pilotStepOf(input: {
   if ((allTasksComplete(input.tasks) && !input.pullRequestsUnknown) || merged) {
     return 'verify-finish'
   }
-  return input.tasks.done > 0 ? 'apply' : 'review-plan'
+  return input.tasks.done > 0 || input.childWorkers > 0 ? 'apply' : 'review-plan'
 }
 
 export function procedureTemplateOf(

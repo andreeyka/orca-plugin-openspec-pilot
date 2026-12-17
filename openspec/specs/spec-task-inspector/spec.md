@@ -23,6 +23,11 @@ The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md
 - **AND** a declared capability without requirements is a row that does not open
 - **AND** the proposal is reached from its document icon, and the tab says nothing about tasks or task coverage
 
+#### Scenario: Decisions of a design
+- **WHEN** the `Decisions` section of `design.md` gives its decisions as `###` subheadings
+- **THEN** each subheading is one decision, and the text, tables and lists beneath it belong to that decision however they are numbered or marked
+- **AND** a top-level list item is a decision only before the section's first subheading, named by its bold lead when it has one
+
 #### Scenario: Verdict above the content
 - **WHEN** the `Specs` or `Tasks` tab is shown
 - **THEN** a verdict gives the number of findings that concern that tab with a count for each kind, or says that nothing needs attention
@@ -103,6 +108,10 @@ The system SHALL present pre-code findings in a non-alarmist localized section (
 #### Scenario: Open question and uncovered requirement before coding
 - **WHEN** `design.md` lists an item under `## Open Questions` and an `ADDED` requirement in `specs/` is not covered by any task in `tasks.md`
 - **THEN** the Review tab shows both findings with their details and eligible actions to focus them in chat or reconcile the plan
+
+#### Scenario: Notes beneath an open question
+- **WHEN** an item under `## Open Questions` has items indented beneath it
+- **THEN** the Review tab shows one finding for that question and none for the indented items
 
 #### Scenario: An empty change is ready for its first document
 - **WHEN** the only expected diagnostic on a metadata-only change is the absence of specification deltas

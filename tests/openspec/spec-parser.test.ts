@@ -72,10 +72,10 @@ const SAMPLE_DESIGN = `# Design
 2. **HMAC-SHA256 header signing**
    - *Rationale:* Standard verification without extra runtime dependencies.
 
+- **Dead-letter retention**: Keep failed events for 7 days.
+
 ### Use deterministic jitter
 - *Decision:* Spread retries smoothly.
-
-- **Dead-letter retention**: Keep failed events for 7 days.
 
 ## Open Questions
 
@@ -133,8 +133,8 @@ test('parseChangeArtifacts parses proposal, delta specs, design decisions, open 
   assert.deepEqual(parsed.decisions.map((decision) => decision.text), [
     'Per-endpoint delivery queue',
     'HMAC-SHA256 header signing',
-    'Use deterministic jitter',
-    'Dead-letter retention'
+    'Dead-letter retention',
+    'Use deterministic jitter'
   ])
 
   assert.equal(parsed.requirements.length, 5)
@@ -231,6 +231,73 @@ test('requirements, decisions and tasks carry the line they stand on in their fi
   assert.deepEqual(shifted.decisions, [{ text: 'Keep one queue', line: 5 }])
   assert.deepEqual(shifted.packages[0].tasks.map((item) => [item.text, item.line]), [['1.1 real task', 9]])
   assert.deepEqual(shifted.requirements.map((req) => [req.name, req.line]), [['Stable lines', 5]])
+})
+
+test('decisions given as subheadings keep the lists beneath them as their own text', () => {
+  const design = `# Design
+
+## Decisions
+
+### 1. One bundle of theme tokens
+
+The bundle ships as [one change](specs/theme-tokens/spec.md).
+
+| Theme | Tokens |
+| --- | ---: |
+| dark | 42 |
+
+- **Choice**: Publish the bundle from one repository.
+- **Alternatives considered**: A second copy in the image.
+
+### 2. Checks without a network
+
+1. Read the bundle from a local path.
+2. **Fail** when the bundle is missing.
+   - Nested steps stay where they are.
+- Plain bullets stay too.
+
+#### Expected results
+
+\`\`\`md
+### Not a decision
+1. Nor this
+\`\`\`
+
+### 3. Rollout behind a flag
+
+Turn the flag on for one team first.
+
+## Risks / Trade-offs
+
+- **Two writers at once** → the second one reads again.
+`
+  const { decisions } = parseChangeArtifacts({ proposal: null, design, tasks: null, specs: [] })
+  assert.deepEqual(decisions, [
+    { text: '1. One bundle of theme tokens', line: lineOf(design, '### 1. ') },
+    { text: '2. Checks without a network', line: lineOf(design, '### 2. ') },
+    { text: '3. Rollout behind a flag', line: lineOf(design, '### 3. ') }
+  ])
+})
+
+test('an item indented beneath an open question is part of that question', () => {
+  const design = `## Open Questions
+
+- Should retry backoff cap at 15 minutes or 1 hour?
+  - 15 minutes keeps partners waiting less.
+  - 1 hour spares the queue.
+1. [ ] Which team owns the dead-letter queue?
+   1. The platform team, as for other queues.
+\t- Each product team for its own events.
+ - Should failed events be kept for 7 days?
+- [x] Resolved question that should not appear
+  - Its note goes with it.
+`
+  const { openQuestions } = parseChangeArtifacts({ proposal: null, design, tasks: null, specs: [] })
+  assert.deepEqual(openQuestions.map((question) => question.text), [
+    'Should retry backoff cap at 15 minutes or 1 hour?',
+    'Which team owns the dead-letter queue?',
+    'Should failed events be kept for 7 days?'
+  ])
 })
 
 test('parseChangeArtifacts handles plain markdown tasks without package metadata and links mentions', () => {

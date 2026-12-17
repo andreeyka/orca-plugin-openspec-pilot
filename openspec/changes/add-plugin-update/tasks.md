@@ -33,9 +33,9 @@ Covers: plugin-update/Installed and Git version display, plugin-update/Update av
 Files: src/panel.tsx, src/panel.test.tsx, src/panel.check.ts, src/i18n/en.json, src/i18n/ru.json, README.md
 Depends on: 2, 3
 
-- [ ] 4.1 Add the header version button and the version card with **Check now**, **Update to v…**, the GitHub tag link, the copyable approval command and the outcome line. Disable **Update** while `sending` or an update is running. Verify with panel tests in English and Russian for an update available, up to date, Git behind, check off, check failed, a development folder, approval required, a successful update after reload, and no focused workspace.
-- [ ] 4.2 Add `updateAvailable`, `updateNeedsApproval` and `upToDate` scenarios to `src/panel.check.ts` and confirm with `orca plugin check .` that they render.
-- [ ] 4.3 Document the version card, the `checkForUpdates` setting, the daily tag request to the repository host, update through Orca, approval of new access and the one-time manual update from versions before `1.5.0` in `README.md`. Verify each statement against the panel tests.
+- [x] 4.1 Add the header version button and the version card with **Check now**, **Update to v…**, the GitHub tag link, the copyable approval command and the outcome line. Disable **Update** while `sending` or an update is running. Verify with panel tests in English and Russian for an update available, up to date, Git behind, check off, check failed, a development folder, approval required, a successful update after reload, and no focused workspace.
+- [x] 4.2 Add `updateAvailable`, `updateNeedsApproval` and `upToDate` scenarios to `src/panel.check.ts` and confirm with `orca plugin check .` that they render.
+- [x] 4.3 Document the version card, the `checkForUpdates` setting, the daily tag request to the repository host, update through Orca, approval of new access and the one-time manual update from versions before `1.5.0` in `README.md`. Verify each statement against the panel tests.
 
 ## 5. Integrated verification and documentation review
 Covers: plugin-update/Installed and Git version display, plugin-update/Update availability check, plugin-update/User-initiated update through Orca, plugin-update/New access approved only by the user, plugin-update/Update offered only for a Git release installation

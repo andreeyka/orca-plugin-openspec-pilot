@@ -98,6 +98,9 @@ Hover over the info icon or press it to read a long title.
   **To chat ↗** (`Regarding openspec/...: `) pointers remain in English while user notes
   are sent verbatim in any language. Panel and setting titles in `orca-plugin.json`
   remain English because Orca 1.4.312 does not localize plugin manifest strings.
+- **Version and updates**: the header shows the installed version next to the newest
+  version tag on the plugin's Git repository, and **Update** asks Orca to install it.
+  See [Version and updates](#version-and-updates).
 
 ## Install
 
@@ -116,10 +119,39 @@ The trusted worker requests workspace access, agent status and launch, terminal
 text delivery, and plugin-owned settings and storage. It runs the local Orca CLI
 (`ORCA_CLI_COMMAND`, otherwise `orca-ide` on Linux or `orca` elsewhere) with
 `agent list`, `agent installed`, `agent launch --surface chat` and `agent send`.
+For the version card it also runs `plugin list` and, on request, `plugin update`, and
+reads version tags with `git ls-remote`.
 Text travels as a command-line argument and may be visible to other processes
 on the same machine. Avoid entering secrets. Draft text is held in panel memory.
 If Orca cannot save the OpenSpec lock, it remains active until the worker restarts.
 Use **Refresh** to retry saving it without resending the message.
+
+## Version and updates
+
+The button next to **Refresh** shows the installed version, such as `v1.5.0`. When
+the plugin's Git repository has a newer `vX.Y.Z` tag, the button reads
+`v1.5.0 → v1.6.0`. Press it to open the version card. The card shows the installed
+version, the newest version on Git and the time of the last check, with
+**Check now** and, when Orca can update this copy, **Update to v1.6.0**.
+
+- **Check.** While **Check for plugin updates** (`checkForUpdates`) is on, which is
+  the default, the worker reads the version tags at most once a day. It runs
+  `git ls-remote` against the `repository` address in `orca-plugin.json`. That
+  request reaches the repository host, GitHub, from your computer. Prompts and
+  credential helpers are off, so a host that asks you to sign in counts as
+  unavailable. After a failure the next automatic check waits an hour. Turn the
+  setting off in the plugin's settings in Orca to stop automatic checks.
+  **Check now** still checks when you press it.
+- **Update.** **Update** runs `orca plugin update <plugin-key>` through the local
+  Orca CLI. Orca installs the newest tag and reloads the panel, and the card reports
+  the result once. The panel offers **Update** only when Orca lists exactly one
+  installed copy of the plugin, not a development folder. It waits while a message
+  is being sent, and messages wait while an update runs.
+- **New access.** If the new version asks for more access, Orca keeps the running
+  version. The plugin never approves access itself. The card shows the command to run
+  in a terminal, where Orca lists the access and how to approve it.
+- **Versions before 1.5.0** have no **Update** button. Update them once with
+  `orca plugin update <plugin-key>`. `orca plugin list` shows the key.
 
 ## Workflow Stages
 

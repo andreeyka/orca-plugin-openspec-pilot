@@ -5,6 +5,7 @@ import type {
   ActiveTaskView,
   ChatContext,
   ArtifactNode,
+  PluginVersionView,
   PreflightReport,
   PullRequest,
   WorkspaceQueryInput,
@@ -15,6 +16,41 @@ const TRACKER = 'https://tracker.example.com/browse/'
 const REPO = 'example-org/notes'
 
 const ticket = (key: string) => ({ key, url: `${TRACKER}${key}` })
+
+// Every scenario answers plugin.version itself: otherwise check would run the real
+// worker, which reads version tags over the network.
+const UP_TO_DATE: PluginVersionView = {
+  installed: '1.5.0',
+  latest: 'v1.5.0',
+  comparison: 'same',
+  checkedAt: Date.UTC(2026, 3, 17, 9, 30),
+  check: 'ok',
+  checkProblem: null,
+  autoCheck: true,
+  releaseUrl: null,
+  canUpdate: false,
+  updateBlocker: null,
+  updating: false,
+  outcome: null
+}
+
+const UPDATE_AVAILABLE: PluginVersionView = {
+  ...UP_TO_DATE,
+  latest: 'v1.6.0',
+  comparison: 'newer',
+  releaseUrl: 'https://github.com/example-org/orca-plugin-openspec-pilot/releases/tag/v1.6.0',
+  canUpdate: true
+}
+
+const UPDATE_NEEDS_APPROVAL: PluginVersionView = {
+  ...UPDATE_AVAILABLE,
+  outcome: {
+    tone: 'warning',
+    message: 'Version v1.6.0 asks for more access and needs your approval. Run this command in a terminal: Orca lists the new access and how to approve it.',
+    detail: 'OpenSpec Pilot 1.6.0 needs your approval before Orca runs it.',
+    command: 'orca plugin update example-org.openspec-pilot'
+  }
+}
 
 const pr = (number: number, state: PullRequest['state'], title: string, draft = false): PullRequest => ({
   repository: REPO,
@@ -164,7 +200,11 @@ const MULTIPLE_CHATS: ChatContext = {
 
 function scenarioWith(
   snapshot: WorkspaceSnapshot,
-  options?: { persisted?: { workspace?: Record<string, unknown> }; chat?: ChatContext }
+  options?: {
+    persisted?: { workspace?: Record<string, unknown>; plugin?: Record<string, unknown> }
+    chat?: ChatContext
+    version?: PluginVersionView
+  }
 ) {
   const context = options?.chat ?? (snapshot.emptyStart ? NEW_CHAT : CURRENT_CHAT)
   function load(input?: WorkspaceQueryInput): WorkspaceSnapshot {
@@ -188,7 +228,8 @@ function scenarioWith(
     requests: {
       'chat.context': () => ({ workspaceId: snapshot.workspaceId, context }),
       'workspace.get': load,
-      'workspace.pullRequests': load
+      'workspace.pullRequests': load,
+      'plugin.version': options?.version ?? UP_TO_DATE
     },
     ...(options?.persisted ? { persisted: options.persisted } : {})
   }
@@ -313,7 +354,7 @@ const SEALED_SNAPSHOT: WorkspaceSnapshot = {
 }
 
 export default defineCheck({
-  noFocusedWorkspace: {},
+  noFocusedWorkspace: { requests: { 'plugin.version': UP_TO_DATE } },
   step0FreshWorkspace: scenarioWith(STEP0_SNAPSHOT),
   step0OpenspecOff: scenarioWith(STEP0_SNAPSHOT, { persisted: { workspace: { openspecEnabled: 'off' } } }),
   superpowersConflict: scenarioWith(SUPERPOWERS_SNAPSHOT, {
@@ -325,5 +366,8 @@ export default defineCheck({
   verifyingBeforeArchive: scenarioWith(VERIFY_SNAPSHOT),
   sealedCompletedWorkspace: scenarioWith(SEALED_SNAPSHOT),
   nativeChatAgent: scenarioWith(STEP0_SNAPSHOT, { chat: CURRENT_CHAT }),
-  multipleChats: scenarioWith(REVIEW_PLAN_SNAPSHOT, { chat: MULTIPLE_CHATS })
+  multipleChats: scenarioWith(REVIEW_PLAN_SNAPSHOT, { chat: MULTIPLE_CHATS }),
+  updateAvailable: scenarioWith(REVIEW_PLAN_SNAPSHOT, { version: UPDATE_AVAILABLE, persisted: { plugin: { versionCard: true } } }),
+  updateNeedsApproval: scenarioWith(REVIEW_PLAN_SNAPSHOT, { version: UPDATE_NEEDS_APPROVAL }),
+  upToDate: scenarioWith(REVIEW_PLAN_SNAPSHOT, { persisted: { plugin: { versionCard: true } } })
 })

@@ -112,7 +112,7 @@ The system SHALL derive the current workflow stage (`start`, `build-plan`, `revi
 
 #### Scenario: An open request arrives while tasks remain
 - **WHEN** the plan is complete, no request has merged and an open or draft PR/MR is discovered, including by a background refresh
-- **THEN** its status and link appear and the panel stays on Review plan at 0 of 10 tasks or Implement at 3 of 10 tasks
+- **THEN** it appears with its state on a tab of its own and the panel stays on Review plan at 0 of 10 tasks or Implement at 3 of 10 tasks
 - **AND** the action card continues to offer the procedures for that stage
 
 #### Scenario: Workers are dispatched before the first task is checked

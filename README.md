@@ -187,7 +187,15 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
     Like the section in work on Tasks, a card leads the tab: a yellow **Waiting for you**
     with the worktrees that ask for permission, or, while nobody waits, a green
     **Working now** with those at work, each with its count such as `1 of 3`. On a
-    narrow panel the four tab names do not fit, so the tabs scroll sideways.
+    narrow panel the tab names do not all fit, so the tabs scroll sideways.
+  - **PR (N)** or **MR (N)** appears before Review while pull or merge requests of the
+    branch or ticket are known, without taking the selection, and goes when none are
+    left. A request is one line: a mark of its state (`●` open, `◌` draft, `✓` merged,
+    `✕` closed), its title and, at the right edge, the number of an open request as its
+    host writes it (`#14`, `!111`) or the state in words; a merged or closed one is
+    dimmed. A grey **Open** card leads the tab with the open requests, drafts included,
+    and their count such as `2 of 4`. A press on a request opens it in the browser. The
+    summary above the tabs names no request.
   - **A press on a requirement, a decision or a task** shows the line it stands on in
     Orca's editor; the whole row is the target. The panel does not repeat the text of a
     document: a long name is cut to one line with an ellipsis, and requirement text,
@@ -286,7 +294,7 @@ an empty bar. The Russian stage captions are
 
 Binding and an accepted guided send lock the workspace independently of progress.
 A matched change shows its stage before it is bound. A reset returns to `1. Scope`.
-A ready or skipped artifact does not finish Scope. A PR/MR link appears on discovery
+A ready or skipped artifact does not finish Scope. A PR/MR tab appears on discovery
 without moving the stage. A configured ticket search with unknown status can still
 hold verification pending a result. With tracking off or automatic discovery
 unavailable, completion needs no request.

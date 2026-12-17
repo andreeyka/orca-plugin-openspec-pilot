@@ -406,7 +406,8 @@ test('a live panel follows a single change from locked Scope to the last task wi
     assert.ok(view.find({ text: '🔒 OpenSpec' }))
     assert.ok(view.find({ text: 'Scope actions' }))
     assert.equal(view.find({ text: 'Scope ✓' }), null)
-    assert.deepEqual(tabs(), ['Specs', 'Tasks'])
+    // The early request stands on a tab of its own from the start.
+    assert.deepEqual(tabs(), ['Specs', 'Tasks', 'PR (1)'])
     // A stage action would leave at once here, so the note goes in through the composer.
     await view.press({ text: 'Add instructions…' })
     assert.ok(view.find({ text: 'Selected action · Next artifact: proposal' }))
@@ -423,16 +424,15 @@ test('a live panel follows a single change from locked Scope to the last task wi
     tree[tasksFile] = TASKS_MD.replace('[x]', '[ ]') + '\n~~~md\n- [ ] example\n~~~\n<!-- - [x] comment -->\n'
     await refresh()
     assert.ok(view.find({ text: 'Review plan actions' }))
-    assert.ok(view.find({ text: 'app#14' }))
     assert.ok(view.find({ text: '0 of 2 tasks' }))
     assert.equal(view.find({ text: 'Start implementation' })?.disabled, true)
-    assert.deepEqual(tabs(), ['Specs', 'Tasks', 'Review (1)'])
+    assert.deepEqual(tabs(), ['Specs', 'Tasks', 'PR (1)', 'Review (1)'])
     await view.press({ text: 'Review 1 blocking issue' })
     assert.equal(view.valueOf(inspector), 'review')
     assert.ok(view.find({ text: /Scenario lacks THEN step/ }))
     valid = true
     await refresh()
-    assert.deepEqual(tabs(), ['Specs', 'Tasks'])
+    assert.deepEqual(tabs(), ['Specs', 'Tasks', 'PR (1)'])
     assert.equal(view.valueOf(inspector), 'specs')
     assert.equal(view.find({ text: 'Send to terminal' })?.disabled, true)
     await view.press({ text: 'Start implementation' })
@@ -444,7 +444,7 @@ test('a live panel follows a single change from locked Scope to the last task wi
     tree[tasksFile] = tree[tasksFile].replace('[ ] 1.1', '[x] 1.1')
     await refresh()
     assert.ok(view.find({ text: 'Implement actions' }))
-    assert.ok(view.find({ text: 'app#14' }))
+    assert.deepEqual(tabs(), ['Specs', 'Tasks', 'PR (1)'])
     assert.equal(view.valueOf(inspector), 'tasks')
     assert.deepEqual(taskMarks(), ['✓', '☐'])
     assert.equal(view.find(readiness), null)

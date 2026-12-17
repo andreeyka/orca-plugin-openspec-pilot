@@ -67,8 +67,10 @@ test('t formats Russian plural forms with Intl.PluralRules for singular, few, ma
 
   assert.equal(t('ru', 'taskCard.tasksProgress', { done: 1, total: 1, count: 1 }), '1 из 1 задачи')
   assert.equal(t('ru', 'taskCard.tasksProgress', { done: 2, total: 4, count: 4 }), '2 из 4 задач')
-  assert.equal(t('ru', 'pullRequests.mergedCount', { count: 1 }), '1 влит')
-  assert.equal(t('ru', 'pullRequests.mergedCount', { count: 3 }), '3 влито')
+  assert.equal(t('ru', 'requestsTab.open', { count: 1 }), 'Открыт')
+  assert.equal(t('ru', 'requestsTab.open', { count: 3 }), 'Открыты')
+  assert.equal(t('ru', 'requestsTab.open', { count: 21 }), 'Открыт')
+  assert.equal(t('en', 'requestsTab.open', { count: 3 }), 'Open')
 })
 
 test('Russian dictionary uses hybrid OpenSpec terminology and compact five-stage labels', () => {
@@ -78,7 +80,8 @@ test('Russian dictionary uses hybrid OpenSpec terminology and compact five-stage
     ['Постановка', 'План', 'Ревью плана', 'Код', 'Приёмка']
   )
   assert.equal(tr('procedure.label.nextArtifact', { artifact: 'specs' }), 'Следующий артефакт: specs')
-  assert.equal(tr('pullRequests.summary', { parts: '1 влит' }), 'PR / MR: 1 влит')
+  assert.equal(tr('taskCard.mergeRequestsTab', { count: 2 }), 'MR (2)')
+  assert.equal(tr('taskCard.pullRequestsTab', { count: 1 }), 'PR (1)')
   assert.match(tr('blockers.superpowers'), /Superpowers/)
   assert.match(tr('blockers.superpowers'), /OpenSpec Pilot/)
 })
@@ -114,7 +117,7 @@ test('en.json and ru.json have complete key parity, matching placeholders, and R
     assert.deepEqual(placeholdersOf(ruValue), placeholdersOf(enValue), `placeholder mismatch for ${ruKey}`)
   }
 
-  for (const pluralBase of ['specsTab.requirements', 'specsTab.scenarios', 'specsTab.decisions', 'verdict.attention', 'taskCard.tasksProgress', 'pullRequests.mergedCount', 'pullRequests.closedCount', 'artifact.showFiles']) {
+  for (const pluralBase of ['specsTab.requirements', 'specsTab.scenarios', 'specsTab.decisions', 'verdict.attention', 'taskCard.tasksProgress', 'requestsTab.open', 'artifact.showFiles']) {
     for (const form of ['one', 'few', 'many', 'other']) {
       assert.ok(typeof ruDict[`${pluralBase}_${form}`] === 'string', `missing ru plural form ${pluralBase}_${form}`)
     }

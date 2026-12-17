@@ -24,6 +24,7 @@ import {
   Select,
   Separator,
   set,
+  shell,
   Spinner,
   Stack,
   Switch,
@@ -133,10 +134,14 @@ const DELTA_FILL: Record<DeltaKind, 'success' | 'accent' | 'danger' | 'muted'> =
   RENAMED: 'muted'
 }
 
-const PR_TONE: Record<PullRequest['state'], Tone> = {
-  open: 'accent',
-  merged: 'success',
-  closed: 'neutral'
+// A request's state as its mark at the left of its row. A draft is open too, so it stands on the card with the others.
+type RequestState = PullRequest['state'] | 'draft'
+const REQUEST_ORDER: RequestState[] = ['open', 'draft', 'merged', 'closed']
+const REQUEST_MARK: Record<RequestState, { mark: string; tone?: Tone; muted?: boolean }> = {
+  open: { mark: '●' },
+  draft: { mark: '◌', muted: true },
+  merged: { mark: '✓', tone: 'success' },
+  closed: { mark: '✕', muted: true }
 }
 
 // A worker's state as its mark at the left of the row; one that works has a spinner instead.
@@ -171,7 +176,7 @@ interface AgentOption {
   running?: MessageIntent
 }
 
-const TABS = ['specs', 'tasks', 'workers', 'review'] as const
+const TABS = ['specs', 'tasks', 'workers', 'requests', 'review'] as const
 type TabId = (typeof TABS)[number]
 
 const snapshot = atom<WorkspaceSnapshot | null>(null)
@@ -290,9 +295,10 @@ function queryInput(fresh = false) {
   }
 }
 
-// Workers and Review are there only while they have something to list.
+// Workers, requests and Review are there only while they have something to list.
 function tabAvailable(tab: TabId, task: ActiveTaskView): boolean {
   if (tab === 'workers') return task.childWorkers.length > 0
+  if (tab === 'requests') return (task.pullRequests?.length ?? 0) > 0
   if (tab === 'review') return task.checkpoints.length > 0
   return true
 }
@@ -575,6 +581,23 @@ function switchTab(nextValue: string): void {
 function recordDispatchResult(result: { message: string; preparedText?: string | null }): void {
   set(notice, result.message)
   set(preparedSnippet, result.preparedText ?? null)
+}
+
+const isMergeRequest = (pr: PullRequest): boolean => pr.url.includes('/-/merge_requests/')
+// A request as its host writes it: `!29` for a GitLab merge request, `#14` for a GitHub pull request.
+const requestRef = (pr: PullRequest): string => `${isMergeRequest(pr) ? '!' : '#'}${pr.number}`
+const requestState = (pr: PullRequest): RequestState => (pr.state === 'open' && pr.draft ? 'draft' : pr.state)
+
+// A request opens in the default browser. Orca asks the person first about a host it has not allowed the plugin.
+async function openRequest(pr: PullRequest, tr: Translate): Promise<void> {
+  try {
+    const { opened, reason } = await shell.openExternal(pr.url)
+    if (!opened && reason !== 'cancelled') {
+      set(notice, tr('pullRequests.openFailed', { ref: requestRef(pr) }))
+    }
+  } catch (error) {
+    set(notice, messageOf(error))
+  }
 }
 
 // With a line, the file opens at that place.
@@ -1237,43 +1260,12 @@ function ProcedureDeck(props: {
   )
 }
 
-function formatPrRef(pr: PullRequest): string {
-  const shortRepo = pr.repository.split('/').pop() ?? pr.repository
-  const sep = pr.url.includes('/-/merge_requests/') ? '!' : '#'
-  return `${shortRepo}${sep}${pr.number}`
-}
-
-function PullRequestsBlock({ task, pending, tr }: { task: ActiveTaskView; pending: boolean; tr: Translate }) {
-  if (task.pullRequestsUnknown && pending) {
-    return <Text muted size="xs">{tr('pullRequests.checking')}</Text>
-  }
-  if (task.pullRequestsUnknown) {
-    return <Text muted size="xs">{tr('pullRequests.unknown')}</Text>
-  }
-  if (!task.pullRequests || task.pullRequests.length === 0) {
+// Until a configured search answers, the summary says so. The requests themselves are on a tab of their own.
+function RequestsStatus({ task, pending, tr }: { task: ActiveTaskView; pending: boolean; tr: Translate }) {
+  if (!task.pullRequestsUnknown) {
     return null
   }
-  const open = task.pullRequests.filter((pr) => pr.state === 'open')
-  const finished = (['merged', 'closed'] as const).flatMap((state) => {
-    const count = task.pullRequests?.filter((pr) => pr.state === state).length ?? 0
-    return count > 0
-      ? [tr(state === 'merged' ? 'pullRequests.mergedCount' : 'pullRequests.closedCount', { count })]
-      : []
-  })
-  return (
-    <Stack gap="xs">
-      {open.map((pr) => (
-        <Row key={pr.url} gap="xs" align="center">
-          <Badge tone={PR_TONE.open}>{tr(pr.draft ? 'pullRequests.draft' : 'pullRequests.open')}</Badge>
-          <Link href={pr.url}>{formatPrRef(pr)}</Link>
-          <Text muted size="xs" truncate>
-            {pr.title}
-          </Text>
-        </Row>
-      ))}
-      {finished.length > 0 ? <Text muted size="xs">{tr('pullRequests.summary', { parts: finished.join(', ') })}</Text> : null}
-    </Stack>
-  )
+  return <Text muted size="xs">{tr(pending ? 'pullRequests.checking' : 'pullRequests.unknown')}</Text>
 }
 
 function deliveryOutcome(
@@ -1895,6 +1887,63 @@ function WorkersTab({ workers, tr }: { workers: ChildWorkerStatus[]; tr: Transla
   )
 }
 
+// A request is one line like a task: a mark of its state, its title and, at the right edge, the number of an
+// open request or the state of any other in words. A press opens it in the browser.
+function RequestRow({ pr, lifted, tr }: { pr: PullRequest; lifted: boolean; tr: Translate }) {
+  const state = requestState(pr)
+  const { mark, tone, muted } = REQUEST_MARK[state]
+  const right = state === 'open' ? requestRef(pr)
+    : state === 'merged' ? `✓ ${tr('pullRequests.merged')}`
+    : tr(state === 'draft' ? 'pullRequests.draft' : 'pullRequests.closed')
+  return (
+    <ListItem onPress={() => openRequest(pr, tr)}>
+      <Box direction="row" align="center" gap="sm">
+        <Box width={16} height={20} shrink={false} align="center" justify="center">
+          <Text key="request-state" size={state === 'merged' ? 'md' : 'xs'} weight="semibold" tone={tone} muted={muted}>
+            {mark}
+          </Text>
+        </Box>
+        <RowText text={pr.title} muted={!lifted && state !== 'open'} strong={lifted} />
+        <Box shrink={false}>
+          <Text key="request-end" size="xs" tone={tone} muted={state !== 'merged'}
+            weight={state === 'merged' ? 'medium' : 'regular'}>{right}</Text>
+        </Box>
+      </Box>
+    </ListItem>
+  )
+}
+
+// Like the card that leads Workers: the requests still open, drafts included, stand on a card, each on a
+// surface of its own. The merged and closed ones are lines below.
+function RequestsTab({ requests, label, tr }: { requests: PullRequest[]; label: string; tr: Translate }) {
+  const sorted = [...requests].sort((a, b) =>
+    REQUEST_ORDER.indexOf(requestState(a)) - REQUEST_ORDER.indexOf(requestState(b)))
+  const open = sorted.filter((pr) => pr.state === 'open')
+  const rest = sorted.filter((pr) => pr.state !== 'open')
+  return (
+    <Stack gap="sm">
+      {open.length > 0 ? (
+        <Box key="requests-card" background="muted" border radius="lg" paddingX="sm" paddingY="sm" gap="xs">
+          <Box direction="row" justify="between" align="center" gap="sm">
+            <Heading level={3}>{tr('requestsTab.open', { count: open.length })}</Heading>
+            <Text size="xs" weight="semibold">{tr('requestsTab.ofTotal', { count: open.length, total: requests.length })}</Text>
+          </Box>
+          {open.map((pr) => (
+            <Box key={pr.url} background="card" border radius="md">
+              <List label={label}><RequestRow key={pr.url} pr={pr} lifted tr={tr} /></List>
+            </Box>
+          ))}
+        </Box>
+      ) : null}
+      {rest.length > 0 ? (
+        <List label={label}>
+          {rest.map((pr) => <RequestRow key={pr.url} pr={pr} lifted={false} tr={tr} />)}
+        </List>
+      ) : null}
+    </Stack>
+  )
+}
+
 function TaskRow({ ref, item, next = false }: { ref: ChangeRef; item: TaskPackageItem; next?: boolean }) {
   return (
     <PlaceRow ref={ref} file="tasks.md" line={item.line}>
@@ -2127,6 +2176,10 @@ function ActiveTaskCockpit({
     !snap.workspaceSealed && allTasksComplete(task.tasks)
   const showing = read(manualTab)?.tab ?? defaultTabForStep(task.step)
   const hasWorkers = tabAvailable('workers', task)
+  const requests = task.pullRequests ?? []
+  const hasRequests = tabAvailable('requests', task)
+  const requestsLabel = tr(requests.some(isMergeRequest) ? 'taskCard.mergeRequestsTab' : 'taskCard.pullRequestsTab',
+    { count: requests.length })
   const hasReview = tabAvailable('review', task)
 
   return (
@@ -2152,7 +2205,7 @@ function ActiveTaskCockpit({
             <ArtifactButtons ref={ref} artifacts={task.artifacts} tr={tr} />
           </Box>
           <ArtifactFiles ref={ref} artifacts={task.artifacts} tr={tr} />
-          {/* Workers are counted in the name of their tab, not here. */}
+          {/* Workers and requests are counted in the names of their tabs, not here. */}
           {task.archived ? (
             <Row gap="xs" wrap>
               <Badge tone="success">{tr('taskCard.archivedBadge')}</Badge>
@@ -2170,10 +2223,10 @@ function ActiveTaskCockpit({
           ) : null}
           {readyForVerification ? <Text muted size="xs">{tr('taskCard.readyForVerification')}</Text> : null}
           {task.resume ? <Text size="sm">{tr('taskCard.resumePrefix', { resume: task.resume })}</Text> : null}
-          <PullRequestsBlock task={task} pending={snap.pullRequestsPending} tr={tr} />
+          <RequestsStatus task={task} pending={snap.pullRequestsPending} tr={tr} />
         </Box>
         {/* The tab names stand 4 px in, and the content 8 px further: 12 px from the edge like the summary above.
-            Four tab names are wider than a narrow panel, so the strip scrolls sideways there. */}
+            Several tab names are wider than a narrow panel, so the strip scrolls sideways there. */}
         <Box paddingX="xs" scroll="x">
           <Tabs label={tr('taskCard.inspectorLabel')} value={showing} onChange={switchTab}>
             <InspectorTab value="specs" label={tr('taskCard.specsTab')}>
@@ -2185,6 +2238,11 @@ function ActiveTaskCockpit({
             {hasWorkers ? (
               <InspectorTab value="workers" label={tr('taskCard.workersTab', { count: task.childWorkers.length })}>
                 <WorkersTab workers={task.childWorkers} tr={tr} />
+              </InspectorTab>
+            ) : null}
+            {hasRequests ? (
+              <InspectorTab value="requests" label={requestsLabel}>
+                <RequestsTab requests={requests} label={requestsLabel} tr={tr} />
               </InspectorTab>
             ) : null}
             {hasReview ? (

@@ -30,4 +30,4 @@ The system SHALL support `pullRequests: false` in `openspec/board.json` to disab
 
 #### Scenario: Graceful degradation when CLI is unavailable in auto mode
 - **WHEN** zero-config branch lookup runs on a machine where `gh` or `glab` is not installed or not authenticated
-- **THEN** the worker caches the failure window and omits pull request badges without blocking workflow stages
+- **THEN** the worker caches the failure window and the panel shows no pull request tab, without blocking workflow stages

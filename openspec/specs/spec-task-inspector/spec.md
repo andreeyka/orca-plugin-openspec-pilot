@@ -7,7 +7,7 @@ Displays specifications, design decisions, task packages, review checkpoints, ag
 ## Requirements
 
 ### Requirement: Structured specification and design card display
-The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md` into a `Specs` tab alongside `Tasks` and the conditional `Workers` and `Review` tabs, with no in-panel file-picker tab (`Files`). The `Specs` tab SHALL lead with a verdict and one summary of the plan and list each capability as a row that opens to one line for each of its requirements. The text of a document SHALL be read in Orca's editor, not in the panel.
+The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md` into a `Specs` tab alongside `Tasks` and the conditional `Workers`, `PR` or `MR` and `Review` tabs, with no in-panel file-picker tab (`Files`). The `Specs` tab SHALL lead with a verdict and one summary of the plan and list each capability as a row that opens to one line for each of its requirements. The text of a document SHALL be read in Orca's editor, not in the panel.
 
 #### Scenario: Viewing delta requirements during plan review
 - **WHEN** a change in `build-plan` or `review-plan` contains `specs/webhooks/spec.md` with an `ADDED` requirement and scenarios
@@ -269,6 +269,36 @@ While local child Orca workspaces are associated with the current change or bran
 #### Scenario: The last worker goes
 - **WHEN** a refresh finds no child workspace of the change
 - **THEN** the `Workers` tab disappears and, if it was selected, the panel selects the tab of the current stage
+
+### Requirement: Pull and merge requests on a tab of their own
+While pull or merge requests of the change's branch or ticket are known, the inspector SHALL show a tab named with their kind and count that lists each of them on one line, and the summary above the tabs SHALL name none of them. Without known requests the inspector SHALL show no such tab. A press on a request SHALL open it in the default browser through Orca.
+
+#### Scenario: A change with several requests
+- **WHEN** a change has an open, a draft, a merged and a closed merge request on GitLab
+- **THEN** an `MR (4)` tab stands after `Workers` and before `Review`, and for pull requests on GitHub the tab is named `PR (4)`
+- **AND** each request is one line with a mark of its state, its title cut to one line and, at the right edge, the number of an open request as its host writes it (`!111`, `#14`) or the state of any other in words ("draft", "merged", "closed")
+- **AND** the title of a merged or closed request is dimmed, and a merged one has a green check mark
+- **AND** the summary above the tabs shows no badge, link or title of a request
+
+#### Scenario: Open requests lead the tab
+- **WHEN** at least one request of the change is open, a draft included
+- **THEN** the tab leads with a card on a grey tint with a hairline border, like the card that leads `Workers`
+- **AND** the card carries a label that says they are open ("Open", «Открыт» or «Открыты»), how many of all the requests are open ("2 of 4" in English) and each open request on a surface of its own in stronger type
+- **AND** the merged and closed requests are lines below the card, and with no open request there is no card
+
+#### Scenario: Opening a request
+- **WHEN** the user presses anywhere on the line of merge request `!111`
+- **THEN** Orca opens its address in the default browser, first asking the person about a host it has not allowed the plugin
+- **AND** a cancelled question leaves no message, and a request Orca could not open is named in a short notice
+
+#### Scenario: Requests appear without taking focus
+- **WHEN** a refresh finds the first request of the change
+- **THEN** the tab appears without changing the active tab or the workflow stage
+- **AND** when a refresh finds none, the tab disappears and, if it was selected, the panel selects the tab of the current stage
+
+#### Scenario: A ticket search that has not answered
+- **WHEN** a configured ticket search has no known result yet
+- **THEN** the summary says in one muted line that the requests are being checked, or that they could not be checked and Refresh tries again
 
 ### Requirement: Agent work time from the run log
 When `runs` is set in `openspec/board.json`, the worker SHALL read run durations from the change's run log, and the `Tasks` tab SHALL show how long the agent has worked on the change and an estimate of how long the open tasks will take. The estimate SHALL be the number of open tasks at the mean time of a finished task, given with a range. Without `runs` the worker SHALL read no run log and the panel SHALL show no time.

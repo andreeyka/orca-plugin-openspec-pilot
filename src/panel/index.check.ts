@@ -63,6 +63,12 @@ const pr = (number: number, state: PullRequest['state'], title: string, draft = 
   url: `https://github.com/${REPO}/pull/${number}`
 })
 
+// A GitLab merge request of the same repository.
+const mr = (number: number, state: PullRequest['state'], title: string, draft = false): PullRequest => ({
+  ...pr(number, state, title, draft),
+  url: `https://gitlab.example.com/${REPO}/-/merge_requests/${number}`
+})
+
 const CLEAN_PREFLIGHT: PreflightReport = {
   superpowers: null,
   openspecCli: true,
@@ -502,7 +508,7 @@ export default defineCheck({
   planWithEveryDelta: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, task: THREE_SECTION_TASK }),
   sectionInWork: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, task: SECTION_IN_WORK_TASK }),
   implementingWithWorkers: scenarioWith(IMPLEMENTING_SNAPSHOT),
-  // Four tabs: wider than a narrow panel, so the strip scrolls sideways there.
+  // Five tabs: wider than a narrow panel, so the strip scrolls sideways there.
   workersAndFindings: scenarioWith({
     ...IMPLEMENTING_SNAPSHOT,
     task: { ...IMPLEMENTING_SNAPSHOT.task!, checkpoints: [{
@@ -539,6 +545,19 @@ export default defineCheck({
   }),
   verifyingBeforeArchive: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, task: COMPLETED_TASKS }),
   sealedCompletedWorkspace: scenarioWith(SEALED_SNAPSHOT),
+  // Several merge requests of one change: the open ones lead their tab on a card, the others are lines below.
+  archivedWithMergeRequests: scenarioWith({
+    ...SEALED_SNAPSHOT,
+    task: {
+      ...SEALED_SNAPSHOT.task!,
+      pullRequests: [
+        mr(97, 'closed', 'NOTE-42: first try at the sync queue'),
+        mr(118, 'merged', 'NOTE-42: conflict copies in the shared editor library'),
+        mr(124, 'open', 'NOTE-42: offline edit queue and conflict copies'),
+        mr(126, 'open', 'NOTE-42: retry the queue after the network returns', true)
+      ]
+    }
+  }),
   nativeChatAgent: scenarioWith(STEP0_SNAPSHOT, { chat: CURRENT_CHAT }),
   multipleChats: scenarioWith(REVIEW_PLAN_SNAPSHOT, { chat: MULTIPLE_CHATS }),
   updateAvailable: scenarioWith(REVIEW_PLAN_SNAPSHOT, { version: UPDATE_AVAILABLE, persisted: { plugin: { versionCard: true } } }),

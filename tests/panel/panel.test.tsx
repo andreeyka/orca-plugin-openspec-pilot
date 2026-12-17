@@ -4,7 +4,7 @@ import { agentBlocker } from '../../src/shared/message'
 import * as panel from '../../src/panel/index'
 import type {
   ActiveTaskView, AgentModel, AgentState, ChatContext, ChatTarget, ChildWorkerStatus, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
-  WorkspaceQueryInput, WorkspaceSnapshot, WorkTime
+  PullRequest, WorkspaceQueryInput, WorkspaceSnapshot, WorkTime
 } from '../../src/shared/protocol'
 
 const CLEAN_PREFLIGHT: PreflightReport = {
@@ -389,7 +389,9 @@ test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, 
   await view.press({ label: 'Collapse workspace details' })
   assert.ok(view.find({ text: 'Next: wire the toggle' }))
   assert.ok(view.find({ text: 'PROJ-7' }))
-  assert.ok(view.find({ text: 'app#14' }))
+  // The pull request stands on a tab of its own, and the summary above the tabs does not name it.
+  assert.ok(view.find({ type: 'Tab', label: 'PR (1)' }))
+  assert.equal(view.find({ text: /#14|dark mode toggle/ }), null)
 
   assert.ok(view.find({ text: 'Claude · app · finished' }))
   assert.equal(view.find({ label: 'Workspace chat' }), null)
@@ -402,7 +404,9 @@ test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, 
   assert.ok(view.find({ type: 'Badge', text: 'Questions 1' }))
   assert.equal(view.find({ type: 'Box', testId: 'verdict' })?.text.includes('1'), true)
   // One summary: the requirements with what happens to them, then the scenarios and the decisions.
-  const [summary, ...others] = boxes(view).filter((box) => box.props.background === 'muted' && box.props.radius === 'lg')
+  // The tree holds every tab, so the card of the open requests on the PR tab is left out by its key.
+  const [summary, ...others] = boxes(view)
+    .filter((box) => box.props.background === 'muted' && box.props.radius === 'lg' && box.key !== 'requests-card')
   assert.deepEqual(others, [])
   assert.equal(view.find({ type: 'Heading', text: '2' })?.props.level, 1)
   for (const label of ['requirements', '1 scenario · 1 decision']) {
@@ -949,9 +953,10 @@ test('Implement stage opens Tasks tab with one-line tasks that only open their p
   assert.equal(view.find({ type: 'Progress', label: 'Tasks done in 1. Theme State & Toggle' })?.props.value, 50)
   // In it the finished task recedes, and the task the work comes to next stands on a card of its own.
   assert.equal(view.find({ type: 'Text', text: '1.1 store the flag' })?.props.muted, true)
-  // The tree holds the Workers tab too, where the worker on the card has a surface of the same kind.
+  // The tree holds the Workers and PR tabs too, where the worker and the open request on their cards have
+  // surfaces of the same kind.
   const next = boxes(view).filter((box) => box.props.background === 'card' && box.props.radius === 'md' &&
-    !box.text.includes('proj-7-pkg1'))
+    !/proj-7-pkg1|dark mode toggle/.test(box.text))
   assert.deepEqual(next.map((box) => [box.props.border, /^☐ 2\.5 merged/.test(box.text)]), [[true, true]])
   // A task is one line however long it is, and its section's metadata is read in the file.
   assert.equal(view.find({ text: /^Covers:|^Files:/ }), null)
@@ -979,7 +984,7 @@ test('workers stand on a tab of their own that is there only while they are', as
     ({ id, name: `proj-7-${id}`, branch: `feat/proj-7-dark-mode-${id}`, state })
   let workers: ChildWorkerStatus[] = []
   const view = await mount(panel, { host: hostWith({
-    snapshot: () => makeSnapshot({ task: makeTask({ step: 'apply', childWorkers: workers }) })
+    snapshot: () => makeSnapshot({ task: makeTask({ step: 'apply', childWorkers: workers, pullRequests: [] }) })
   }) })
   const tabs = { label: 'Inspector' }
   const selected = () => view.find(tabs)?.props.value
@@ -1059,7 +1064,9 @@ test('workers stand on a tab of their own that is there only while they are', as
   ] as const) {
     const list: readonly ChildWorkerStatus['state'][] = states
     const ru = await mount(panel, { locale: 'ru-RU', host: hostWith({
-      snapshot: makeSnapshot({ task: makeTask({ step: 'apply', childWorkers: list.map((state, i) => worker(`pkg${i}`, state)) }) })
+      snapshot: makeSnapshot({ task: makeTask({
+        step: 'apply', childWorkers: list.map((state, i) => worker(`pkg${i}`, state)), pullRequests: []
+      }) })
     }) })
     assert.deepEqual(ru.findAll({ type: 'Tab' }).map(tab => tab.label),
       ['Спеки', 'Задачи', `Воркеры (${list.length})`, 'Замечания (2)'])
@@ -1068,6 +1075,99 @@ test('workers stand on a tab of their own that is there only while they are', as
     assert.ok(ru.find({ type: 'Box', testId: 'workers-card' })?.text.includes(count), count)
     if (list.includes('inactive')) assert.ok(ru.find({ type: 'Text', text: 'неактивен' }))
     if (list.includes('permission')) assert.ok(ru.find({ type: 'Text', text: 'нужно разрешение' }))
+    await ru.unmount()
+  }
+})
+
+test('pull and merge requests stand on a tab of their own led by a card of the open ones', async () => {
+  const request = (number: number, state: PullRequest['state'], title: string, draft = false): PullRequest =>
+    ({ repository: 'example-org/app', number, state, draft, title, url: `https://github.com/example-org/app/pull/${number}` })
+  let requests: PullRequest[] = []
+  const host = hostWith({ snapshot: () => makeSnapshot({ task: makeTask({ step: 'apply', pullRequests: requests }) }) })
+  const view = await mount(panel, { host })
+  const tabs = { label: 'Inspector' }
+  const selected = () => view.find(tabs)?.props.value
+  const labels = () => view.findAll({ type: 'Tab' }).map(tab => tab.label)
+  assert.deepEqual(labels(), ['Specs', 'Tasks', 'Review (2)'])
+
+  // Requests appear before Review without taking the selection, and the summary above the tabs names none of them.
+  requests = [
+    request(9, 'merged', 'PROJ-7: theme tokens'),
+    request(7, 'closed', 'PROJ-7: first toggle try'),
+    request(15, 'open', 'PROJ-7: contrast fixes', true),
+    request(14, 'open', 'PROJ-7: dark mode toggle')
+  ]
+  await view.press({ label: 'Refresh' })
+  assert.deepEqual(labels(), ['Specs', 'Tasks', 'PR (4)', 'Review (2)'])
+  assert.equal(selected(), 'tasks')
+  assert.equal(view.find({ text: /PROJ-7: |#14/ }), null)
+  assert.equal(view.find({ type: 'Badge', text: /^(open|draft)$/ }), null)
+  await view.select(tabs, 'requests')
+  assert.equal(selected(), 'requests')
+
+  // Like the section in work, the open ones, drafts included, stand on a card, each on a surface of its own.
+  const card = () => view.find({ type: 'Box', testId: 'requests-card' })
+  assert.equal(card()?.props.background, 'muted')
+  assert.equal(card()?.props.border, true)
+  assert.equal(view.find({ type: 'Heading', text: 'Open' })?.props.level, 3)
+  assert.ok(card()?.text.includes('2 of 4'))
+  const titles = (inside: boolean) => view.findAll({ type: 'Text', text: /^PROJ-7: / })
+    .filter(title => title.path.startsWith(card()!.path) === inside)
+  assert.deepEqual(titles(true).map(title => [title.text, title.props.weight, title.props.muted]),
+    [['PROJ-7: dark mode toggle', 'medium', false], ['PROJ-7: contrast fixes', 'medium', false]])
+  // The merged and closed ones are dimmed lines below, and every title is cut to one line.
+  assert.deepEqual(titles(false).map(title => [title.text, title.props.muted, title.props.truncate]),
+    [['PROJ-7: theme tokens', true, true], ['PROJ-7: first toggle try', true, true]])
+  // A mark of the state stands at the left, and at the right edge the number of an open request or a state in words.
+  assert.deepEqual(view.findAll({ testId: 'request-state' }).map(mark => [mark.text, mark.props.tone ?? null]),
+    [['●', null], ['◌', null], ['✓', 'success'], ['✕', null]])
+  assert.deepEqual(view.findAll({ testId: 'request-end' }).map(end => [end.text, end.props.tone ?? null, end.props.muted]),
+    [['#14', null, true], ['draft', null, true], ['✓ merged', 'success', false], ['closed', null, true]])
+  assert.equal(view.find({ type: 'Link', text: /#14/ }), null)
+
+  // A press anywhere on the line opens the request in the browser.
+  await view.press({ type: 'ListItem', text: /dark mode toggle/ })
+  assert.deepEqual(host.callsOf('shell.openExternal'), [{ url: 'https://github.com/example-org/app/pull/14' }])
+  host.respond('shell.openExternal', { opened: false, reason: 'cancelled' })
+  await view.press({ type: 'ListItem', text: /theme tokens/ })
+  assert.equal(view.find({ text: /Could not open/ }), null)
+  host.respond('shell.openExternal', { opened: false, reason: 'consent-unavailable' })
+  await view.press({ type: 'ListItem', text: /contrast fixes/ })
+  assert.ok(view.find({ text: 'Could not open #15 in the browser.' }))
+
+  // With nothing open there is no card, only lines.
+  requests = [request(9, 'merged', 'PROJ-7: theme tokens')]
+  await view.press({ label: 'Refresh' })
+  assert.deepEqual(labels(), ['Specs', 'Tasks', 'PR (1)', 'Review (2)'])
+  assert.equal(selected(), 'requests')
+  assert.equal(card(), null)
+  assert.equal(view.find({ type: 'Heading', text: 'Open' }), null)
+
+  // When the last request goes, so does the tab, and the stage default comes back.
+  requests = []
+  await view.press({ label: 'Refresh' })
+  assert.deepEqual(labels(), ['Specs', 'Tasks', 'Review (2)'])
+  assert.equal(selected(), 'tasks')
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+
+  // GitLab merge requests name the tab MR, give their numbers as GitLab writes them, and in Russian the card
+  // agrees with the number of requests on it.
+  const merge = (number: number, state: PullRequest['state']): PullRequest => ({
+    repository: 'team/app', number, state, draft: false, title: `PROJ-7: part ${number}`,
+    url: `https://gitlab.example.com/team/app/-/merge_requests/${number}`
+  })
+  for (const [open, heading, count] of [[1, 'Открыт', '1 из 2'], [2, 'Открыты', '2 из 3']] as const) {
+    const list = [...Array.from({ length: open }, (_, i) => merge(20 + i, 'open')), merge(10, 'merged')]
+    const ru = await mount(panel, { locale: 'ru-RU', host: hostWith({
+      snapshot: makeSnapshot({ task: makeTask({ step: 'apply', pullRequests: list }) })
+    }) })
+    assert.deepEqual(ru.findAll({ type: 'Tab' }).map(tab => tab.label), ['Спеки', 'Задачи', `MR (${list.length})`, 'Замечания (2)'])
+    await ru.select({ label: 'Инспектор' }, 'requests')
+    assert.ok(ru.find({ type: 'Heading', text: heading }), heading)
+    assert.ok(ru.find({ type: 'Box', testId: 'requests-card' })?.text.includes(count), count)
+    assert.ok(ru.find({ type: 'Text', text: '!20' }))
+    assert.ok(ru.find({ type: 'Text', text: '✓ влит' }))
     await ru.unmount()
   }
 })
@@ -1318,7 +1418,10 @@ test('sealed completed workspace marks all 5 stages done, blocks second change, 
   assert.ok(view.find({ text: /Workspace task completed \(proj-7-dark-mode\)/ }))
   assert.ok(view.find({ text: /Second change blocked in completed workspace/ }))
   assert.ok(view.find({ text: 'Archived on branch' }))
-  assert.ok(view.find({ text: 'app!29' }))
+  // A GitLab merge request names the tab MR and gives its number as GitLab writes it.
+  assert.ok(view.find({ type: 'Tab', label: 'MR (1)' }))
+  await view.select({ label: 'Inspector' }, 'requests')
+  assert.ok(view.find({ type: 'Text', text: '!29' }))
   assert.equal(view.find({ label: 'Run task 1.2' }), null)
   // A wrongly sealed workspace is not a dead end.
   assert.ok(view.find({ type: 'IconButton', label: 'Reset binding' }))
@@ -1477,7 +1580,7 @@ test('agent time shows on Tasks when the board reads a run log, and nowhere with
   assert.equal(offView.find({ text: 'agent time left' }), null)
   assert.equal(offView.find({ text: 'spent so far' }), null)
   assert.equal(offView.find({ text: 'Spend' }), null)
-  assert.deepEqual(offView.findAll({ type: 'Tab' }).map(tab => tab.label), ['Specs', 'Tasks', 'Review (2)'])
+  assert.deepEqual(offView.findAll({ type: 'Tab' }).map(tab => tab.label), ['Specs', 'Tasks', 'PR (1)', 'Review (2)'])
   await offView.unmount()
 
   let time: WorkTime = { spentMs: 24 * MINUTE, remainingTasks: 1, estimate: { ms: 50 * MINUTE, lowMs: 35 * MINUTE, highMs: 55 * MINUTE } }
@@ -2081,7 +2184,7 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, agent time, Supe
   )
   assert.ok(view.find({ type: 'IconButton', label: 'Решения' }))
   assert.ok(view.find({ type: 'IconButton', label: 'Задачи' }))
-  assert.deepEqual(view.findAll({ type: 'Tab' }).map(tab => tab.label), ['Спеки', 'Задачи', 'Замечания (2)'])
+  assert.deepEqual(view.findAll({ type: 'Tab' }).map(tab => tab.label), ['Спеки', 'Задачи', 'PR (1)', 'Замечания (2)'])
   // The verdict, the counters and the sections speak Russian; delta names stay as OpenSpec writes them
   assert.ok(view.find({ text: 'требует внимания' }))
   assert.ok(view.find({ type: 'Badge', text: 'Вопросы 1' }))

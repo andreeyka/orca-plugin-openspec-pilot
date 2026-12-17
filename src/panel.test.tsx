@@ -291,7 +291,8 @@ test('the green Now marker follows the current stage from Start through Verify &
     assert.equal(markers[0].props.tone, 'success')
     assert.equal(view.find({ type: 'Box', text: 'Now' })?.props.background, 'success')
     assert.ok(view.find({ testId: step, text: /Now/ }))
-    assert.equal(view.find({ type: 'Text', text: `${index}. ${label}` })?.props.tone, 'success')
+    assert.equal(view.find({ type: 'Row', text: `${index}. ${label}` })?.props.justify, 'center')
+    assert.equal(view.find({ type: 'Text', text: `${index}.` })?.props.tone, 'success')
     assert.equal(view.findAll({ type: 'Progress', label: / completion$/ }).length, 4)
     assert.equal(view.find({ type: 'Progress', label: `${label} completion` }), null)
   }
@@ -308,12 +309,18 @@ test('Review plan renders locked OpenSpec badge (no Switch), 5-stage stepper, Po
   assert.ok(view.find({ type: 'Badge', text: 'OpenSpec' }))
   assert.equal(view.find({ label: 'Active change in this workspace' }), null)
 
-  assert.ok(view.find({ text: '1. Start ✓' }))
-  assert.equal(view.find({ type: 'Text', text: '2. Build plan ✓' })?.props.tone, 'neutral')
+  for (const { step, index, label } of panel.PILOT_STEPS) {
+    const column = view.find({ type: 'Box', testId: step })
+    assert.equal(column?.props.grow, true)
+    assert.equal(column?.props.width, 0)
+    const caption = view.find({ type: 'Row', text: `${index}. ${label}${index < 3 ? ' ✓' : ''}` })
+    assert.equal(caption?.props.justify, 'center')
+    assert.equal(caption?.props.wrap, true)
+  }
+  assert.equal(view.find({ type: 'Text', text: 'plan ✓' })?.props.tone, 'neutral')
   assert.equal(view.find({ type: 'Progress', label: 'Build plan completion' })?.props.value, 100)
-  assert.equal(view.find({ type: 'Text', text: '4. Implement' })?.props.muted, true)
+  assert.equal(view.find({ type: 'Text', text: 'Implement' })?.props.muted, true)
   assert.equal(view.find({ type: 'Progress', label: 'Implement completion' })?.props.value, 0)
-  assert.ok(view.find({ text: '5. Verify & MR' }))
   assert.ok(view.find({ text: 'Next: wire the toggle' }))
   assert.ok(view.find({ text: 'PROJ-7' }))
   assert.ok(view.find({ text: 'app#14' }))
@@ -638,7 +645,8 @@ test('sealed completed workspace marks all 5 stages done, blocks second change, 
   assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
   assert.equal(view.find({ text: 'Now' }), null)
   for (const { index, label } of panel.PILOT_STEPS) {
-    assert.equal(view.find({ type: 'Text', text: `${index}. ${label} ✓` })?.props.tone, 'neutral')
+    assert.ok(view.find({ type: 'Row', text: `${index}. ${label} ✓` }))
+    assert.equal(view.find({ type: 'Text', text: `${index}.` })?.props.tone, 'neutral')
     assert.equal(view.find({ type: 'Progress', label: `${label} completion` })?.props.value, 100)
   }
   assert.ok(view.find({ text: /Workspace task completed \(proj-7-dark-mode\)/ }))

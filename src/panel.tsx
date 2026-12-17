@@ -64,13 +64,13 @@ import { formatMinutes, formatMoney, formatTokens, MODELS_ON_CARD, modelLabel, s
 
 const REQUEST = { timeoutMs: 60_000 }
 
-// Size each column for its label at a 320px panel width, then share extra space equally.
-export const PILOT_STEPS: { step: PilotStep; index: number; label: string; width: number }[] = [
-  { step: 'start', index: 1, label: 'Start', width: 52 },
-  { step: 'build-plan', index: 2, label: 'Build plan', width: 44 },
-  { step: 'review-plan', index: 3, label: 'Review plan', width: 56 },
-  { step: 'apply', index: 4, label: 'Implement', width: 80 },
-  { step: 'verify-finish', index: 5, label: 'Verify & MR', width: 48 }
+// Keep columns equal when possible and leave room for two-line captions in narrow panels.
+export const PILOT_STEPS: { step: PilotStep; index: number; label: string; minWidth?: number }[] = [
+  { step: 'start', index: 1, label: 'Start' },
+  { step: 'build-plan', index: 2, label: 'Build plan' },
+  { step: 'review-plan', index: 3, label: 'Review plan', minWidth: 58 },
+  { step: 'apply', index: 4, label: 'Implement', minWidth: 75 },
+  { step: 'verify-finish', index: 5, label: 'Verify & MR', minWidth: 50 }
 ]
 
 const PROCEDURE_ICON: Record<ProcedureId, IconName> = {
@@ -673,8 +673,10 @@ function StepStepper({ current, completed }: { current: PilotStep; completed: bo
       {PILOT_STEPS.map((entry) => {
         const done = completed || entry.index < activeIndex
         const here = !completed && entry.index === activeIndex
+        // Row centers each wrapped line. Keep the check mark attached to the last word.
+        const caption = `${entry.index}. ${entry.label}${done ? '\u00a0✓' : ''}`
         return (
-          <Box key={entry.step} width={entry.width} grow gap="xs">
+          <Box key={entry.step} width={0} minWidth={entry.minWidth} grow gap="xs">
             <Box
               height={20}
               justify="center"
@@ -688,14 +690,19 @@ function StepStepper({ current, completed }: { current: PilotStep; completed: bo
                 <Progress label={`${entry.label} completion`} labelHidden value={done ? 100 : 0} />
               )}
             </Box>
-            <Text
-              tone={here ? 'success' : 'neutral'}
-              size="xs"
-              muted={!done && !here}
-              weight={here ? 'semibold' : 'regular'}
-            >
-              {`${entry.index}. ${entry.label}${done ? '\u00a0✓' : ''}`}
-            </Text>
+            <Row justify="center" gap="xs" wrap>
+              {caption.split(' ').map((word, index) => (
+                <Text
+                  key={index}
+                  tone={here ? 'success' : 'neutral'}
+                  size="xs"
+                  muted={!done && !here}
+                  weight={here ? 'semibold' : 'regular'}
+                >
+                  {word}
+                </Text>
+              ))}
+            </Row>
           </Box>
         )
       })}

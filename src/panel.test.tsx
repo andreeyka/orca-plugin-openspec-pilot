@@ -277,7 +277,7 @@ test('status glyphs and a trailing state are cut from an agent title', () => {
   assert.equal(panel.cleanTitle(null), '')
 })
 
-test('the green Now marker follows the current stage from Start through Verify & MR', async () => {
+test('the green bar follows the current stage from Start through Verify & MR', async () => {
   let snapshot = makeSnapshot({ sessionLocked: false, task: null })
   const view = await mount(panel, { host: hostWith({ snapshot: () => snapshot }) })
 
@@ -286,11 +286,10 @@ test('the green Now marker follows the current stage from Start through Verify &
       snapshot = makeSnapshot({ task: makeTask({ step }) })
       await view.press({ label: 'Refresh' })
     }
-    const markers = view.findAll({ type: 'Text', text: 'Now' })
-    assert.equal(markers.length, 1)
-    assert.equal(markers[0].props.tone, 'success')
-    assert.equal(view.find({ type: 'Box', text: 'Now' })?.props.background, 'success')
-    assert.ok(view.find({ testId: step, text: /Now/ }))
+    const bars = view.findAll({ type: 'Box' }).filter((box) => box.props.background === 'success')
+    assert.equal(bars.length, 1)
+    assert.equal(bars[0].props.height, 8)
+    assert.equal(view.find({ text: 'Now' }), null)
     assert.equal(view.find({ type: 'Row', text: `${index}. ${label}` })?.props.justify, 'center')
     assert.equal(view.find({ type: 'Text', text: `${index}.` })?.props.tone, 'success')
     assert.equal(view.findAll({ type: 'Progress', label: / completion$/ }).length, 4)
@@ -645,7 +644,7 @@ test('sealed completed workspace marks all 5 stages done, blocks second change, 
   assertZeroTextInputsAndNoFilesTab(view)
 
   assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
-  assert.equal(view.find({ text: 'Now' }), null)
+  assert.equal(view.findAll({ type: 'Box' }).filter((box) => box.props.background === 'success').length, 0)
   for (const { index, label } of panel.PILOT_STEPS) {
     assert.ok(view.find({ type: 'Row', text: `${index}. ${label} ✓` }))
     assert.equal(view.find({ type: 'Text', text: `${index}.` })?.props.tone, 'neutral')
@@ -983,7 +982,7 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, spend tables, Su
   })
 
   assert.equal(seenLocales[0], 'ru')
-  assert.ok(view.find({ type: 'Text', text: 'Сейчас' }))
+  assert.equal(view.findAll({ type: 'Box' }).filter((box) => box.props.background === 'success').length, 1)
   assert.ok(view.find({ text: '1. Старт ✓' }))
   assert.ok(view.find({ text: '2. План ✓' }))
   assert.ok(view.find({ text: '3. Ревью' }))

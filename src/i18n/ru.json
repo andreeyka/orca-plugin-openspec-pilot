@@ -4,7 +4,6 @@
   "steps.review-plan": "Ревью",
   "steps.apply": "Реализация",
   "steps.verify-finish": "Проверка и MR",
-  "steps.now": "Сейчас",
   "steps.completion": "Этап «{label}»",
   "stageHeading.start": "Действия: старт",
   "stageHeading.build-plan": "Действия: план",

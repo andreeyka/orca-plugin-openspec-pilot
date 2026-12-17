@@ -718,15 +718,10 @@ function StepStepper({ current, completed, tr }: { current: PilotStep; completed
         const caption = `${entry.index}. ${label}${done ? '\u00a0✓' : ''}`
         return (
           <Box key={entry.step} width={0} minWidth={entry.minWidth} grow gap="xs">
-            <Box
-              height={20}
-              justify="center"
-              align={here ? 'center' : 'stretch'}
-              background={here ? 'success' : 'none'}
-              radius="full"
-            >
+            <Box height={20} justify="center" align="stretch">
               {here ? (
-                <Text tone="success" size="xs" weight="semibold">{tr('steps.now')}</Text>
+                // Same thickness as the Progress bars beside it; only the colour marks the current stage.
+                <Box height={8} radius="full" background="success" border="success" />
               ) : (
                 <Progress label={tr('steps.completion', { label })} labelHidden value={done ? 100 : 0} />
               )}

@@ -1,0 +1,64 @@
+{
+  "manifestVersion": 2,
+  "id": "openspec-pilot",
+  "name": "OpenSpec Pilot",
+  "version": "1.13.1",
+  "description": "Single-workspace OpenSpec pilot and instrument panel for Orca: explicit workspace task binding with reset, five-stage spec-driven workflow, Superpowers conflict preflight, cross-agent and native chat OpenSpec 2.4 commands with model selection, verdict-led Specs, Tasks, Workers, PR/MR and Review inspector with jump-to-line in Orca's editor and optional agent work time, English/Russian localization, and in-panel version check with update through Orca.",
+  "repository": "https://github.com/andreeyka/orca-plugin-openspec-pilot",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "OpenSpec Pilot panel at Review plan: five stage bars with the current one in green, stage actions, document icons, Specs summary and requirement rows."
+  },
+  "engines": {
+    "orca": ">=1.4.312"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker/main.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "openspec-pilot",
+        "title": "OpenSpec Pilot",
+        "icon": "layers",
+        "entry": "src/panel/index.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "openspecByDefault",
+        "title": "Make OpenSpec the default workflow",
+        "description": "Enable the OpenSpec workflow by default in new workspaces before a task starts.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "checkForUpdates",
+        "title": "Check for plugin updates",
+        "description": "Once a day, read the version tags of the plugin's Git repository to show whether a newer version is available. Check now in the panel works either way.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "confirmBeforeSend",
+        "title": "Review before sending",
+        "description": "Which stage and reconciliation actions open the composer for review instead of going to the agent on the first press. Irreversible actions are the first guided message, starting implementation, dispatching parallel workers and finishing.",
+        "type": "string",
+        "default": "irreversible",
+        "enum": ["irreversible", "never", "always"],
+        "enumLabels": ["Irreversible actions only", "Never", "Always"]
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "terminal:send" },
+    { "kind": "settings:own" },
+    { "kind": "storage:own" }
+  ]
+}

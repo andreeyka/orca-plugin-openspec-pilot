@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  private-references:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check for private references
+        run: |
+          git fetch --quiet origin "${{ github.event.repository.default_branch }}" || true
+          BASE_REF="origin/${{ github.event.repository.default_branch }}" scripts/check-no-private-refs.sh
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install TypeScript
+        run: npm install --prefix "$RUNNER_TEMP/ts" --no-audit --no-fund typescript@5.9.3 @types/node@22.20.8
+      - name: Write the Orca plugin typings
+        run: scripts/orca-types.sh
+      - name: Type-check
+        run: |
+          tools="$RUNNER_TEMP/ts/node_modules"
+          "$tools/.bin/tsc" -p . --typeRoots ".orca/types,$tools/@types" \
+            --types orca,orca-host,orca-frame,orca-worker,orca-services,orca-testing,node
+
+  openspec:
+    runs-on: ubuntu-latest
+    env:
+      OPENSPEC_TELEMETRY: '0'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install OpenSpec
+        run: npm install --prefix "$RUNNER_TEMP/openspec" --no-audit --no-fund @fission-ai/openspec@2.4.1
+      - name: Validate changes and specs strictly
+        run: '"$RUNNER_TEMP/openspec/node_modules/.bin/openspec" validate --all --strict --no-interactive'

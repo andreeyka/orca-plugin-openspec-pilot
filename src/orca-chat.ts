@@ -8,17 +8,14 @@ const ORCA = process.env.ORCA_CLI_COMMAND || (process.platform === 'linux' ? 'or
 
 interface LocalWorkspace {
   id: string
+  projectId?: string | null
   path: string
   kind: 'folder' | 'worktree'
 }
 
-// The workspace list may prefix the CLI's worktree ID with the workspace kind.
-export function matchesWorkspaceId(workspace: LocalWorkspace, id: string): boolean {
-  return workspace.id === id || workspace.id === `${workspace.kind}:${id}`
-}
-
 function scope(workspace: LocalWorkspace): string[] {
-  return ['--worktree', workspace.kind === 'folder' ? workspace.id : `path:${workspace.path}`]
+  const useSelector = workspace.kind === 'folder' || workspace.id.startsWith('identity:')
+  return ['--worktree', useSelector ? workspace.id : `path:${workspace.path}`]
 }
 
 async function agentCommand(run: Runner, workspace: LocalWorkspace, args: string[], timeoutMs = 10_000) {
@@ -43,13 +40,15 @@ export async function chatContext(
     agentCommand(run, workspace, ['list', ...scope(workspace)])
   ])
   const sessions: OpenSession[] = []
+  // Even when selected by identity, agent list returns <repo-id>::<path>.
+  const worktreeId = workspace.projectId ? `${workspace.projectId}::${workspace.path}` : null
   if (Array.isArray(live?.agents)) {
     const seen = new Set<string>()
     for (const row of live.agents) {
       if (!isRecord(row)) return { kind: 'unavailable', problem: UNAVAILABLE }
       if (row.kind !== 'chat') continue
       if (row.hostId !== 'local' || typeof row.agent !== 'string' || !row.agent ||
-          (workspace.kind === 'worktree' && (typeof row.worktreeId !== 'string' || !matchesWorkspaceId(workspace, row.worktreeId))) ||
+          (workspace.kind === 'worktree' && (!worktreeId || row.worktreeId !== worktreeId)) ||
           typeof row.orcaSessionId !== 'string' || !row.orcaSessionId || seen.has(row.orcaSessionId) || !isState(row.state)) {
         return { kind: 'unavailable', problem: UNAVAILABLE }
       }

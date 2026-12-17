@@ -620,7 +620,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
           locale
         })
 
-    const tasks = tasksText ? countTasks(tasksText) : { done: 0, total: 0 }
+    const tasks = countTasks(parsed.packages)
     const step = pilotStepOf({
       archived,
       isPlanningComplete: status.isPlanningComplete,

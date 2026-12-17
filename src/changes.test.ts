@@ -85,7 +85,71 @@ test('tasks.md splits into sections by heading, skipping Workflow follow-up and 
     { title: '1. Backend', tasks: [{ text: '1.1 store the flag', done: true }, { text: '1.2 read it', done: false }] },
     { title: '2. Web', tasks: [{ text: '2.1 toggle', done: true }] }
   ])
-  assert.deepEqual(countTasks(markdown), { done: 2, total: 3 })
+  const { packages } = parseChangeArtifacts({ proposal: null, design: null, tasks: markdown, specs: [] })
+  assert.deepEqual(countTasks(packages), { done: 2, total: 3 })
+})
+
+test('the task count follows the task list: fenced examples, comments and Workflow follow-up stay out', () => {
+  const markdown = [
+    '## 1. Backend',
+    '- [x] 1.1 store the flag',
+    '- [x] 1.2 verify it',
+    '',
+    '```md',
+    '- [ ] an example inside a fence',
+    '```',
+    '<!-- - [ ] a commented-out task -->',
+    '',
+    '## Workflow follow-up',
+    '- [ ] open the merge request'
+  ].join('\n')
+  const { packages } = parseChangeArtifacts({ proposal: null, design: null, tasks: markdown, specs: [] })
+  const tasks = countTasks(packages)
+  assert.deepEqual(tasks, { done: 2, total: 2 })
+  assert.equal(tasks.total, packages.flatMap((pkg) => pkg.tasks).length)
+  assert.equal(
+    pilotStepOf({ archived: false, isPlanningComplete: true, tasks, pullRequests: null, pullRequestsUnknown: false }),
+    'verify-finish'
+  )
+  assert.deepEqual(countTasks([]), { done: 0, total: 0 })
+})
+
+test('parallel dispatch reads Depends on the way the overlap checkpoint does', () => {
+  const offered = (...dependsOn: string[]): boolean => {
+    const parsed = parseChangeArtifacts({
+      proposal: null,
+      design: null,
+      specs: [],
+      tasks: dependsOn
+        .map((dependency, at) => {
+          const number = at + 1
+          return `## ${number}. Part ${number}\nFiles: src/part-${number}.ts\nDepends on: ${dependency}\n- [ ] ${number}.1 build it\n`
+        })
+        .join('\n')
+    })
+    return activeTaskProcedures({
+      change: 'add-dark-mode',
+      archived: false,
+      step: 'review-plan',
+      status: fallbackChangeStatus(['proposal.md', 'tasks.md'], ['proposal.md', 'tasks.md'], false),
+      tasks: countTasks(parsed.packages),
+      checkpoints: [],
+      parsed,
+      planDirty: false,
+      ticket: null,
+      branch: 'feat/add-dark-mode',
+      config: DEFAULT_CONFIG,
+      preflight: CLEAN_PREFLIGHT,
+      agent: 'claude'
+    }).some((action) => action.id === 'parallel')
+  }
+  assert.equal(offered('none', 'none'), true)
+  assert.deepEqual(
+    ['1', 'package 1', 'Group 1', '#1', 'serial'].map((dependency) => offered('none', dependency)),
+    [false, false, false, false, false]
+  )
+  assert.equal(offered('none', 'package 1', '#2'), false)
+  assert.equal(offered('none', 'package 1', 'none'), true)
 })
 
 test('pilotStepOf derives build-plan, review-plan, apply, and verify-finish accurately', () => {

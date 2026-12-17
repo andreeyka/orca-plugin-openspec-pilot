@@ -323,6 +323,78 @@ const BOUND_START_SNAPSHOT: WorkspaceSnapshot = {
   }
 }
 
+// A plan that adds, changes and removes requirements, split into three sections of work.
+const [QUEUE_PACKAGE, STATUS_PACKAGE] = DEMO_TASK.parsed.packages
+const [QUEUE_REQUIREMENT, CONFLICT_REQUIREMENT] = DEMO_TASK.parsed.requirements
+const THREE_SECTION_TASK: ActiveTaskView = {
+  ...DEMO_TASK,
+  tasks: { done: 0, total: 8 },
+  checkpoints: [],
+  parsed: {
+    ...DEMO_TASK.parsed,
+    declaredCapabilities: ['offline-queue', 'conflict-copy', 'offline-banner'],
+    requirements: [
+      QUEUE_REQUIREMENT,
+      { ...QUEUE_REQUIREMENT, line: 14, name: 'Retry After Reconnect With Exponential Backoff And Jitter', delta: 'MODIFIED', scenarios: QUEUE_REQUIREMENT.scenarios },
+      CONFLICT_REQUIREMENT,
+      {
+        ...CONFLICT_REQUIREMENT, capability: 'offline-banner', file: 'specs/offline-banner/spec.md',
+        name: 'Blocking Offline Banner', delta: 'REMOVED'
+      }
+    ],
+    decisions: [
+      ...DEMO_TASK.parsed.decisions,
+      { text: 'Replay queued edits in the order they were made.', line: 16 },
+      { text: 'Keep both versions of a note edited on two devices.', line: 20 },
+      { text: 'Retry with a growing delay, never in a tight loop.', line: 24 }
+    ],
+    openQuestions: [],
+    packages: [
+      {
+        ...QUEUE_PACKAGE,
+        tasks: [
+          ...QUEUE_PACKAGE.tasks,
+          { id: '1.3', text: '1.3 keep the queue across tab reloads and browser restarts', line: 5, done: false, hasVerification: false }
+        ]
+      },
+      {
+        ...STATUS_PACKAGE,
+        tasks: [
+          ...STATUS_PACKAGE.tasks,
+          { id: '2.3', text: '2.3 announce sync state changes to screen readers', line: 10, done: false, hasVerification: false }
+        ]
+      },
+      {
+        index: 3,
+        title: '3. Checks and docs',
+        covers: ['conflict-copy/Conflict Copy Preservation'],
+        files: ['README.md'],
+        dependsOn: ['1', '2'],
+        parallel: false,
+        tasks: [
+          { id: '3.1', text: '3.1 run types, validate, test and check on the whole change', line: 14, done: false, hasVerification: true },
+          { id: '3.2', text: '3.2 describe offline editing in README.md', line: 15, done: false, hasVerification: false }
+        ]
+      }
+    ]
+  }
+}
+
+// The same plan with the first section finished and one task of the second.
+const SECTION_IN_WORK_TASK: ActiveTaskView = {
+  ...THREE_SECTION_TASK,
+  step: 'apply',
+  tasks: { done: 4, total: 8 },
+  resume: '2.2 add reconnect retry control and verify tests',
+  parsed: {
+    ...THREE_SECTION_TASK.parsed,
+    packages: THREE_SECTION_TASK.parsed.packages.map((pkg, idx) => ({
+      ...pkg,
+      tasks: pkg.tasks.map((item, position) => ({ ...item, done: idx === 0 || (idx === 1 && position === 0) }))
+    }))
+  }
+}
+
 const IMPLEMENTING_SNAPSHOT: WorkspaceSnapshot = {
   ...REVIEW_PLAN_SNAPSHOT,
   task: {
@@ -427,6 +499,8 @@ export default defineCheck({
       }
     }
   }),
+  planWithEveryDelta: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, task: THREE_SECTION_TASK }),
+  sectionInWork: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, task: SECTION_IN_WORK_TASK }),
   implementingWithWorkers: scenarioWith(IMPLEMENTING_SNAPSHOT),
   busyChat: scenarioWith(IMPLEMENTING_SNAPSHOT, {
     chat: { kind: 'current', sessions: [{ ...CURRENT_CHAT.sessions[0], state: 'working' }] }

@@ -241,6 +241,10 @@
   "specsTab.decisions_other": "решения",
   "specsTab.decisionsTitle": "Решения",
 
+  "tasksTab.now": "Сейчас",
+  "tasksTab.first": "Сначала",
+  "tasksTab.sectionProgress": "{done} из {total}",
+  "tasksTab.sectionProgressLabel": "Выполнено задач в секции {section}",
   "tasksTab.childWorkersTitle": "Параллельные воркеры Orca ({count})",
   "tasksTab.archivedTitle": "Все задачи выполнены",
   "tasksTab.archivedDescription": "Задача этого воркспейса уже заархивирована в ветке.",

@@ -7,7 +7,7 @@ Displays specifications, design decisions, task packages, review checkpoints, ag
 ## Requirements
 
 ### Requirement: Structured specification and design card display
-The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md` into a `Specs` tab alongside `Tasks` and a conditional `Review` tab, with no in-panel file-picker tab (`Files`). The `Specs` tab SHALL lead with a verdict and counters and list each capability as a row that opens to one line for each of its requirements. The text of a document SHALL be read in Orca's editor, not in the panel.
+The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md` into a `Specs` tab alongside `Tasks` and a conditional `Review` tab, with no in-panel file-picker tab (`Files`). The `Specs` tab SHALL lead with a verdict and one summary of the plan and list each capability as a row that opens to one line for each of its requirements. The text of a document SHALL be read in Orca's editor, not in the panel.
 
 #### Scenario: Viewing delta requirements during plan review
 - **WHEN** a change in `build-plan` or `review-plan` contains `specs/webhooks/spec.md` with an `ADDED` requirement and scenarios
@@ -17,8 +17,9 @@ The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md
 
 #### Scenario: The plan at a glance
 - **WHEN** the `Specs` tab shows a change with parsed planning documents
-- **THEN** counters give the number of requirements with how many are added, modified and removed, the number of scenarios and the number of decisions
-- **AND** each capability and the decisions are one-line rows that give their count and open on a press, and the only capability of a change starts open
+- **THEN** one summary block gives the number of requirements with a tinted mark and a count for each delta kind present, and on a second line the number of scenarios and the number of decisions
+- **AND** each capability and the decisions are one-line rows that open on a press, with their count at the right edge, and the only capability of a change starts open
+- **AND** an open capability lists each requirement with a tinted mark of its delta kind, and a requirement the change adds stands on a green tint
 - **AND** a declared capability without requirements is a row that does not open
 - **AND** the proposal is reached from its document icon, and the tab says nothing about tasks or task coverage
 
@@ -50,7 +51,7 @@ The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md
 - **AND** a valid manual selection stays active, otherwise the panel selects Specs for Scope, Build plan and Review plan or Tasks for Implement and Verify & MR
 
 ### Requirement: Task package metadata and parallel worker readiness
-The system SHALL parse `tasks.md` sections with optional `Covers:`, `Files:`, and `Depends on:` metadata lines alongside standard markdown task checkboxes, checking parallel-eligible packages (`Depends on: none`) for overlapping file scopes and uncommitted plan files. The Tasks tab SHALL list the sections of `tasks.md` in file order, each with its count of finished tasks, and each task as one line under its section.
+The system SHALL parse `tasks.md` sections with optional `Covers:`, `Files:`, and `Depends on:` metadata lines alongside standard markdown task checkboxes, checking parallel-eligible packages (`Depends on: none`) for overlapping file scopes and uncommitted plan files. The Tasks tab SHALL list the sections of `tasks.md` in file order, each with its count of finished tasks and the one in work as a card of its own, and each task as one line under its section.
 
 #### Scenario: Parallel task packages have overlapping file scopes
 - **WHEN** two task sections with `Depends on: none` declare overlapping paths in `Files:` (such as `src/api` and `src/api/client.ts`)
@@ -62,12 +63,22 @@ The system SHALL parse `tasks.md` sections with optional `Covers:`, `Files:`, an
 
 #### Scenario: Mixed completion across sections
 - **WHEN** a file contains several sections with completed and open tasks
-- **THEN** each section is one row with its heading and its count of finished tasks, in file order
+- **THEN** each section is one row with its heading and, at the right edge, its count of finished tasks, in file order
+- **AND** the count of a section with every task finished is green and carries a check mark
 - **AND** the first section with an open task starts open and the others start closed
 - **AND** an open section lists each of its tasks exactly once on one line, with its original number when present and its checkbox state
 - **AND** open and completed tasks have distinct read-only shapes with visible contrast in light and dark themes
 - **AND** a section the user opened or closed stays that way over a refresh
 - **AND** a task row carries no controls of its own, and the tab shows live child worker status
+
+#### Scenario: The section in work
+- **WHEN** a change that is not archived has a section with an open task
+- **THEN** the first such section is a card on a green tint with a green border, and the other sections stay one-line rows
+- **AND** the card carries a label, the count of its finished tasks in words ("1 of 3" in English), its heading, a progress bar of the section and its tasks
+- **AND** the label says the work is there now from Implement on ("Now", «Сейчас»), and that the section comes first before implementation ("First", «Сначала»)
+- **AND** the first open task of the card stands on a surface of its own in stronger type, and a finished task is dimmed
+- **AND** closing the card hides its bar and tasks and keeps its label, count and heading
+- **AND** an archived change and a change with every task finished show no such card
 
 #### Scenario: A section's coverage, files and dependencies
 - **WHEN** a section declares `Covers:`, `Files:` or `Depends on:`
@@ -133,7 +144,7 @@ The system SHALL show each planning artifact the schema does not skip as an icon
 #### Scenario: Telling finished documents apart
 - **WHEN** some artifacts of a change are done and others are ready or blocked
 - **THEN** only the icons of the done artifacts stand on a tinted background
-- **AND** the current stage stays the only bordered green bar in the panel
+- **AND** the current stage stays the only bordered green bar in the panel, and the card of the section in work is the only other surface with a green border
 
 #### Scenario: A skipped artifact
 - **WHEN** the change's schema skips an artifact
@@ -145,7 +156,7 @@ The system SHALL show each planning artifact the schema does not skip as an icon
 - **AND** a reported pattern that is absolute or leaves the change is ignored in favour of the conventional file name
 
 ### Requirement: Opening a place in Orca's editor
-A requirement, a decision and a task SHALL each be one line of the panel, and a press on it SHALL show the line it stands on in Orca's editor. The worker SHALL open only a file it listed for the change, and SHALL pass a line to the local Orca CLI only when it is a whole number from 1.
+A requirement, a decision and a task SHALL each be one line of the panel, and a press anywhere on that line SHALL show the line it stands on in Orca's editor. The worker SHALL open only a file it listed for the change, and SHALL pass a line to the local Orca CLI only when it is a whole number from 1.
 
 #### Scenario: Opening a requirement
 - **WHEN** the user presses the name of requirement `Idempotent retries` of `specs/webhooks/spec.md`
@@ -157,7 +168,8 @@ A requirement, a decision and a task SHALL each be one line of the panel, and a 
 
 #### Scenario: A name longer than the panel is wide
 - **WHEN** a requirement name, a decision or a task does not fit on one line
-- **THEN** it is cut to one line, as plain words without Markdown marks
+- **THEN** it is cut to one line that ends in an ellipsis, as plain words without Markdown marks
+- **AND** the rows of the tabs begin 12 px from the side edges of the card, like the summary above them
 
 #### Scenario: Lines after comments and fenced blocks
 - **WHEN** a file has HTML comments, fenced code blocks or Windows line ends above an item

@@ -125,6 +125,14 @@ const DELTA_MARK: Record<DeltaKind, string> = {
   RENAMED: '→'
 }
 
+// The tint a delta mark stands on.
+const DELTA_FILL: Record<DeltaKind, 'success' | 'accent' | 'danger' | 'muted'> = {
+  ADDED: 'success',
+  MODIFIED: 'accent',
+  REMOVED: 'danger',
+  RENAMED: 'muted'
+}
+
 const PR_TONE: Record<PullRequest['state'], Tone> = {
   open: 'accent',
   merged: 'success',
@@ -1536,10 +1544,10 @@ function Verdict({ points, tr }: { points: Checkpoint[]; tr: Translate }) {
 }
 
 // One figure and what it counts.
-function Tile({ value, label, level = 2, children }: { value: string; label: string; level?: 2 | 3; children?: OrcaNode }) {
+function Tile({ value, label, children }: { value: string; label: string; children?: OrcaNode }) {
   return (
     <Box border radius="md" padding="xs" gap="none" minWidth={0}>
-      <Heading level={level}>{value}</Heading>
+      <Heading level={3}>{value}</Heading>
       <Text size="xs" muted truncate>{label}</Text>
       {children}
     </Box>
@@ -1638,49 +1646,113 @@ function section(ref: ChangeRef, id: string, startsOpen: boolean): { open: boole
   }
 }
 
-// One line that names a place in a document. A press shows that place in Orca's editor.
-function Place(props: { ref: ChangeRef; file: string; line: number; text: string }) {
+type Shown = { open: boolean; onChange: (open: boolean) => void }
+
+// The height of a section's name, so what stands beside it lines up with the name and not with what opens under it.
+const SECTION_ROW = 36
+const CHIP = 18
+
+// The row of a section: its name opens it, and its count stands at the right edge.
+function SectionHead(props: { title: string; shown: Shown; disabled?: boolean; children: OrcaNode }) {
+  return (
+    <Box direction="row" align="start" gap="sm">
+      <Box grow minWidth={0}>
+        <Collapsible title={props.title} disabled={props.disabled} {...props.shown} />
+      </Box>
+      <Box shrink={false} minHeight={SECTION_ROW} justify="center">{props.children}</Box>
+    </Box>
+  )
+}
+
+// One line that names a place in a document. A press anywhere on it shows that place in Orca's editor.
+function PlaceRow(props: { ref: ChangeRef; file: string; line: number; children: OrcaNode }) {
+  return (
+    <ListItem onPress={() => editFile(props.ref, props.file, props.line)}>
+      <Box direction="row" align="center" gap="sm">{props.children}</Box>
+    </ListItem>
+  )
+}
+
+// The words of a row, cut to one line.
+function RowText(props: { text: string; muted?: boolean; strong?: boolean }) {
   return (
     <Box grow minWidth={0}>
-      <Text size="sm" truncate>
-        <Link onPress={() => editFile(props.ref, props.file, props.line)}>{props.text}</Link>
-      </Text>
+      <Text truncate muted={props.muted} weight={props.strong ? 'medium' : 'regular'}>{props.text}</Text>
+    </Box>
+  )
+}
+
+// A row that stands out from its neighbours: the task the work comes to next, or a requirement the change adds.
+type Standout = 'next' | 'added'
+type RowEntry = { key: string; row: OrcaNode; standout?: Standout }
+
+// The rows of a section. A row that stands out lies on a surface of its own, and a List holds
+// nothing but rows, so such rows and the plain rows around them are lists of their own.
+function Rows({ label, entries }: { label: string; entries: RowEntry[] }) {
+  const groups: { standout?: Standout; entries: RowEntry[] }[] = []
+  for (const entry of entries) {
+    const last = groups[groups.length - 1]
+    if (last && last.standout === entry.standout) last.entries.push(entry)
+    else groups.push({ standout: entry.standout, entries: [entry] })
+  }
+  return (
+    <Box>
+      {groups.map((group) => {
+        const key = group.entries[0].key
+        const list = <List key={key} label={label}>{group.entries.map((entry) => entry.row)}</List>
+        return group.standout === 'next' ? <Box key={key} background="card" border radius="md">{list}</Box>
+          : group.standout === 'added' ? <Box key={key} background="success" radius="md">{list}</Box>
+          : list
+      })}
+    </Box>
+  )
+}
+
+// A delta kind as its mark on its tint, with a count where one is given.
+function DeltaChip({ delta, count }: { delta: DeltaKind; count?: number }) {
+  return (
+    <Box minWidth={CHIP} minHeight={CHIP} paddingX="xs" radius="sm" background={DELTA_FILL[delta]}
+      align="center" justify="center" shrink={false}>
+      <Text size="xs" weight="medium" tone={DELTA_TONE[delta]}>{`${DELTA_MARK[delta]}${count ?? ''}`}</Text>
     </Box>
   )
 }
 
 function RequirementRow({ ref, req }: { ref: ChangeRef; req: SpecRequirement }) {
   return (
-    <Row gap="xs" align="center">
-      <Box width={14} shrink={false} align="center">
-        <Text tone={DELTA_TONE[req.delta]} size="sm" weight="semibold">{DELTA_MARK[req.delta]}</Text>
-      </Box>
-      <Place ref={ref} file={req.file} line={req.line} text={req.name} />
-    </Row>
+    <PlaceRow ref={ref} file={req.file} line={req.line}>
+      <DeltaChip delta={req.delta} />
+      <RowText text={req.name} />
+    </PlaceRow>
   )
 }
 
-function SpecCounters({ parsed, tr }: { parsed: ActiveTaskView['parsed']; tr: Translate }) {
+// How much the plan holds: the requirements with what happens to them, then the scenarios and the decisions.
+function SpecSummary({ parsed, tr }: { parsed: ActiveTaskView['parsed']; tr: Translate }) {
   const requirements = parsed.requirements
   const scenarios = requirements.reduce((sum, req) => sum + req.scenarios.length, 0)
+  const decisions = parsed.decisions.length
   const deltas = DELTAS.flatMap((delta) => {
     const count = requirements.filter((req) => req.delta === delta).length
     return count > 0 ? [{ delta, count }] : []
   })
   return (
-    <Grid columns={3} gap="xs">
-      <Tile value={String(requirements.length)} label={tr('specsTab.requirements', { count: requirements.length })}>
+    <Box background="muted" radius="lg" paddingX="sm" paddingY="sm" gap="none">
+      <Box direction="row" align="center" gap="sm">
+        <Heading level={1}>{String(requirements.length)}</Heading>
+        <Box grow minWidth={0}>
+          <Text muted truncate>{tr('specsTab.requirements', { count: requirements.length })}</Text>
+        </Box>
         {deltas.length > 0 ? (
-          <Row gap="xs" wrap>
-            {deltas.map(({ delta, count }) => (
-              <Text key={delta} size="xs" tone={DELTA_TONE[delta]}>{`${DELTA_MARK[delta]}${count}`}</Text>
-            ))}
-          </Row>
+          <Box direction="row" gap="xs" shrink={false}>
+            {deltas.map(({ delta, count }) => <DeltaChip key={delta} delta={delta} count={count} />)}
+          </Box>
         ) : null}
-      </Tile>
-      <Tile value={String(scenarios)} label={tr('specsTab.scenarios', { count: scenarios })} />
-      <Tile value={String(parsed.decisions.length)} label={tr('specsTab.decisions', { count: parsed.decisions.length })} />
-    </Grid>
+      </Box>
+      <Text size="xs" muted truncate>
+        {`${scenarios} ${tr('specsTab.scenarios', { count: scenarios })} · ${decisions} ${tr('specsTab.decisions', { count: decisions })}`}
+      </Text>
+    </Box>
   )
 }
 
@@ -1710,7 +1782,7 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; tr: Translate }
     <Stack gap="sm">
       <Verdict key="verdict" points={props.task.checkpoints.filter((point) => SPEC_KINDS.includes(point.kind))} tr={tr} />
       <Separator />
-      <SpecCounters parsed={parsed} tr={tr} />
+      <SpecSummary key="spec-summary" parsed={parsed} tr={tr} />
       <Separator />
       <Stack gap="none">
         {capabilities.map((capability) => {
@@ -1718,34 +1790,40 @@ function SpecsTab(props: { ref: ChangeRef; task: ActiveTaskView; tr: Translate }
           // The only capability of a change starts open.
           const shown = section(props.ref, `capability:${capability}`, capabilities.length === 1)
           return (
-            <Collapsible
-              key={capability}
-              title={`${capability} · ${requirements.length}`}
-              disabled={requirements.length === 0}
-              {...shown}
-            >
-              {shown.open ? <Stack gap="xs">
-                {requirements.map((req) => (
-                  <RequirementRow key={`${req.file}:${req.name}`} ref={props.ref} req={req} />
-                ))}
-              </Stack> : null}
-            </Collapsible>
+            <Box key={capability}>
+              <SectionHead title={capability} shown={shown} disabled={requirements.length === 0}>
+                <Text size="xs" muted>{String(requirements.length)}</Text>
+              </SectionHead>
+              {shown.open && requirements.length > 0 ? (
+                // What the change adds stands out from what it only touches.
+                <Rows label={capability} entries={requirements.map((req) => {
+                  const key = `${req.file}:${req.name}`
+                  return {
+                    key,
+                    row: <RequirementRow key={key} ref={props.ref} req={req} />,
+                    standout: req.delta === 'ADDED' ? 'added' : undefined
+                  }
+                })} />
+              ) : null}
+            </Box>
           )
         })}
 
         {parsed.decisions.length > 0 ? (
-          <Collapsible
-            title={`${tr('specsTab.decisionsTitle')} · ${parsed.decisions.length}`}
-            {...decisions}
-          >
-            {decisions.open ? <Stack gap="xs">
-              {parsed.decisions.map((decision, index) => (
-                <Row key={index} gap="xs" align="center">
-                  <Place ref={props.ref} file="design.md" line={decision.line} text={plain(decision.text)} />
-                </Row>
-              ))}
-            </Stack> : null}
-          </Collapsible>
+          <Box key="decisions">
+            <SectionHead title={tr('specsTab.decisionsTitle')} shown={decisions}>
+              <Text size="xs" muted>{String(parsed.decisions.length)}</Text>
+            </SectionHead>
+            {decisions.open ? (
+              <List label={tr('specsTab.decisionsTitle')}>
+                {parsed.decisions.map((decision, index) => (
+                  <PlaceRow key={index} ref={props.ref} file="design.md" line={decision.line}>
+                    <RowText text={plain(decision.text)} />
+                  </PlaceRow>
+                ))}
+              </List>
+            ) : null}
+          </Box>
         ) : null}
       </Stack>
     </Stack>
@@ -1773,14 +1851,16 @@ function ChildWorkers({ workers, tr }: { workers: ChildWorkerStatus[]; tr: Trans
   )
 }
 
-function TaskRow({ ref, item }: { ref: ChangeRef; item: TaskPackageItem }) {
+function TaskRow({ ref, item, next = false }: { ref: ChangeRef; item: TaskPackageItem; next?: boolean }) {
   return (
-    <Row gap="xs" align="center">
-      <Box width={16} shrink={false} align="center">
-        <Text key="task-state" tone="success" size="md" weight="semibold">{item.done ? '✓' : '☐'}</Text>
+    <PlaceRow ref={ref} file="tasks.md" line={item.line}>
+      <Box width={16} height={20} shrink={false} align="center" justify="center">
+        <Text key="task-state" size="md" weight="semibold" tone={item.done ? 'success' : 'neutral'} muted={!item.done}>
+          {item.done ? '✓' : '☐'}
+        </Text>
       </Box>
-      <Place ref={ref} file="tasks.md" line={item.line} text={plain(item.text)} />
-    </Row>
+      <RowText text={plain(item.text)} muted={item.done} strong={next} />
+    </PlaceRow>
   )
 }
 
@@ -1794,11 +1874,11 @@ function TimeTiles({ time, locale, tr }: { time: WorkTime; locale: Locale; tr: T
   return (
     <Grid columns={2} gap="xs">
       {time.remainingTasks > 0 ? (
-        <Tile level={3} value={estimate?.value ?? tr('time.none')} label={tr('time.remaining')}>
+        <Tile value={estimate?.value ?? tr('time.none')} label={tr('time.remaining')}>
           {hint ? <Text size="xs" muted>{hint}</Text> : null}
         </Tile>
       ) : null}
-      <Tile level={3} value={time.spentMs > 0 ? formatDuration(time.spentMs, locale) : tr('time.none')} label={tr('time.spent')} />
+      <Tile value={time.spentMs > 0 ? formatDuration(time.spentMs, locale) : tr('time.none')} label={tr('time.spent')} />
     </Grid>
   )
 }
@@ -1810,12 +1890,18 @@ function TasksTab(props: { ref: ChangeRef; task: ActiveTaskView; locale: Locale;
   const summarized = packages.length > 0 || points.length > 0
   // The section the work stands in starts open: the first one with an open task.
   const current = packages.findIndex((pkg) => pkg.tasks.some((item) => !item.done))
-  const rowsOf = (pkg: TaskPackage, position: number) => (
-    <Stack gap="xs">
-      {pkg.tasks.map((item, index) => (
-        <TaskRow key={`${props.ref.workspaceId}:${props.ref.change}:${position}:${index}`} ref={props.ref} item={item} />
-      ))}
-    </Stack>
+  // Nothing is in work on an archived change, and before implementation the section only comes first.
+  const started = props.task.step === 'apply' || props.task.step === 'verify-finish'
+  // In the section in work the task the work comes to next stands on a card of its own.
+  const rowsOf = (pkg: TaskPackage, position: number, next = -1) => (
+    <Rows label={plain(pkg.title) || tr('taskCard.tasksTab')} entries={pkg.tasks.map((item, index) => {
+      const key = `${props.ref.workspaceId}:${props.ref.change}:${position}:${index}`
+      return {
+        key,
+        row: <TaskRow key={key} ref={props.ref} item={item} next={index === next} />,
+        standout: index === next ? 'next' : undefined
+      }
+    })} />
   )
   return (
     <Stack gap="sm">
@@ -1835,22 +1921,47 @@ function TasksTab(props: { ref: ChangeRef; task: ActiveTaskView; locale: Locale;
           <EmptyState icon="info" title={tr('tasksTab.emptyTitle')} description={tr('tasksTab.emptyDescription')} />
         )
       ) : (
-        <Stack gap="none">
+        <Stack gap="sm">
           {packages.map((pkg, position) => {
             // Tasks written above the first heading have no section to sit in.
             if (pkg.title === '') {
-              return <Box key={position} paddingY="xs">{rowsOf(pkg, position)}</Box>
+              return <Box key={position}>{rowsOf(pkg, position)}</Box>
             }
             const shown = section(props.ref, `tasks:${position}`, position === current || packages.length === 1)
+            const total = pkg.tasks.length
             const done = pkg.tasks.filter((item) => item.done).length
+            const title = plain(pkg.title)
+            if (position === current && !props.task.archived) {
+              // The section in work is a card of its own: how far it has come, then its tasks.
+              return (
+                <Box key={position} background="success" border="success" radius="lg" paddingX="sm" paddingY="sm">
+                  <Box direction="row" justify="between" align="center" gap="sm">
+                    <Heading level={3}>{tr(started ? 'tasksTab.now' : 'tasksTab.first')}</Heading>
+                    <Text size="xs" weight="semibold">{tr('tasksTab.sectionProgress', { done, total })}</Text>
+                  </Box>
+                  <Collapsible title={title} {...shown}>
+                    {shown.open ? (
+                      <Stack gap="sm">
+                        <Progress label={tr('tasksTab.sectionProgressLabel', { section: title })} labelHidden
+                          value={Math.round((done / total) * 100)} />
+                        {rowsOf(pkg, position, pkg.tasks.findIndex((item) => !item.done))}
+                      </Stack>
+                    ) : null}
+                  </Collapsible>
+                </Box>
+              )
+            }
             return (
-              <Collapsible
-                key={position}
-                title={`${plain(pkg.title)} · ${done}/${pkg.tasks.length}`}
-                {...shown}
-              >
+              <Box key={position} paddingX="sm">
+                <SectionHead title={title} shown={shown}>
+                  {done === total ? (
+                    <Text size="xs" tone="success" weight="medium">{`✓ ${done}/${total}`}</Text>
+                  ) : (
+                    <Text size="xs" muted>{`${done}/${total}`}</Text>
+                  )}
+                </SectionHead>
                 {shown.open ? rowsOf(pkg, position) : null}
-              </Collapsible>
+              </Box>
             )
           })}
         </Stack>
@@ -1989,7 +2100,7 @@ function ActiveTaskCockpit({
       ) : null}
 
       <Box key="change-inspector" border background="card" radius="lg" paddingY="md" gap="sm">
-        <Box paddingX="sm" gap="xs">
+        <Box paddingX="md" gap="xs">
           <Box direction="row" justify="between" align="center" gap="xs">
             <Box grow minWidth={0}>
               <Text weight="semibold">{task.change}</Text>
@@ -2019,20 +2130,23 @@ function ActiveTaskCockpit({
           {task.resume ? <Text size="sm">{tr('taskCard.resumePrefix', { resume: task.resume })}</Text> : null}
           <PullRequestsBlock task={task} pending={snap.pullRequestsPending} tr={tr} />
         </Box>
-        <Tabs label={tr('taskCard.inspectorLabel')} value={showing} onChange={switchTab}>
-          <InspectorTab value="specs" label={tr('taskCard.specsTab')}>
-            <SpecsTab ref={ref} task={task} tr={tr} />
-          </InspectorTab>
-          <InspectorTab value="tasks" label={tr('taskCard.tasksTab')}>
-            <TasksTab ref={ref} task={task} locale={locale} tr={tr} />
-          </InspectorTab>
-          {hasReview ? (
-            <InspectorTab value="review" label={tr('taskCard.reviewTab', { count: task.checkpoints.length })}>
-              <PointsToReview ref={ref} checkpoints={task.checkpoints} chatBlocker={chatBlocker} tr={tr}
-                procBlocker={reconcileBlocker} />
+        {/* The tab names stand 4 px in, and the content 8 px further: 12 px from the edge like the summary above. */}
+        <Box paddingX="xs">
+          <Tabs label={tr('taskCard.inspectorLabel')} value={showing} onChange={switchTab}>
+            <InspectorTab value="specs" label={tr('taskCard.specsTab')}>
+              <SpecsTab ref={ref} task={task} tr={tr} />
             </InspectorTab>
-          ) : null}
-        </Tabs>
+            <InspectorTab value="tasks" label={tr('taskCard.tasksTab')}>
+              <TasksTab ref={ref} task={task} locale={locale} tr={tr} />
+            </InspectorTab>
+            {hasReview ? (
+              <InspectorTab value="review" label={tr('taskCard.reviewTab', { count: task.checkpoints.length })}>
+                <PointsToReview ref={ref} checkpoints={task.checkpoints} chatBlocker={chatBlocker} tr={tr}
+                  procBlocker={reconcileBlocker} />
+              </InspectorTab>
+            ) : null}
+          </Tabs>
+        </Box>
       </Box>
     </Stack>
   )

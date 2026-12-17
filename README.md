@@ -160,25 +160,31 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
   - **A verdict** opens Specs and Tasks: the number of findings that concern the tab
     with a count for each kind, or a check mark when nothing needs attention. It keeps
     the same height either way, and **View** opens Review, where the findings are listed.
-  - **Specs** counts the requirements (with how many are added `+`, modified `~` and
-    removed `−`), the scenarios and the decisions. Under the counters each capability
-    is a one-line row with its count that opens to the names of its requirements, one
-    line each; the only capability of a change starts open. The design decisions are a
-    row of the same kind, and the proposal is reached from its document icon.
+  - **Specs** sums the plan up in one block: the number of requirements with a mark
+    for those added `+`, modified `~` and removed `−`, then the scenarios and the
+    decisions. Below it each capability is a one-line row with its count at the right
+    edge that opens to the names of its requirements, one line each with the mark of its
+    kind; a requirement the change adds stands on a green tint. The only capability of
+    a change starts open. The design decisions are a row of the same kind, and the
+    proposal is reached from its document icon.
   - **Tasks** shows the agent’s time when a run log is configured (see
     [Agent time](#agent-time-optional)) and lists the sections of `tasks.md` in file
-    order, each as a one-line row with its count of finished tasks, such as
-    `2. Theme toggle · 1/3`. The first section with an open task starts open, and a
-    section opens to its tasks, one line each, with read-only markers for open (☐) and
-    completed (✓) tasks. Edit the checkboxes in `tasks.md` to update them. A row holds
-    no buttons: tasks are started from the stage actions. The tab shows live
-    **Parallel Orca workers** status badges (`working`, `permission`, `done`, `active`,
-    `inactive`) for child worktrees working on the same change or ticket.
+    order. The first section with an open task is a green card: a label (**Now** once
+    implementation has begun, **First** before it), its count such as `1 of 3`, a
+    progress bar and its tasks, with the task to take next lifted onto a surface of its
+    own. Every other section is a one-line row with its count at the right edge, `0/2`
+    or a green `✓ 3/3` when finished, that opens to its tasks. A task is one line with a
+    read-only marker for open (☐) or completed (✓), and a completed one is dimmed. Edit
+    the checkboxes in `tasks.md` to update them. A row holds no buttons: tasks are
+    started from the stage actions. The tab shows live **Parallel Orca workers** status
+    badges (`working`, `permission`, `done`, `active`, `inactive`) for child worktrees
+    working on the same change or ticket.
   - **A press on a requirement, a decision or a task** shows the line it stands on in
-    Orca's editor. The panel does not repeat the text of a document: a long name is cut
-    to one line, and requirement text, scenarios and a section’s `Covers:`, `Files:` and
-    `Depends on:` lines are read in the file. The file opens through `orca file open
-    --line`; an Orca that cannot place the cursor opens the file at its top.
+    Orca's editor; the whole row is the target. The panel does not repeat the text of a
+    document: a long name is cut to one line with an ellipsis, and requirement text,
+    scenarios and a section’s `Covers:`, `Files:` and `Depends on:` lines are read in
+    the file. The file opens through `orca file open --line`; an Orca that cannot place
+    the cursor opens the file at its top.
 - **Zero-config GitHub & GitLab PR/MR tracking**: inspects `git remote get-url origin`
   on non-base branches (`github.com` → `gh pr list --head <branch>`, GitLab remotes →
   `glab mr list --source-branch <branch>`), with optional ticket search or opt-out in

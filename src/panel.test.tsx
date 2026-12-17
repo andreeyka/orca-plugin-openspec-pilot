@@ -1,4 +1,4 @@
-import { assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
+import { assert, mockHost, mount, test, type TestPanel, type TreeSnapshot } from 'orca/testing'
 import { createTranslator, SUPPORTED_LOCALES } from './i18n/index'
 import { agentBlocker } from './message'
 import * as panel from './panel'
@@ -161,9 +161,28 @@ function makeSnapshot(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnap
   }
 }
 
-// The current stage is the one green box with a border; finished documents are tinted without one.
-const stageBars = (view: TestPanel) => view.findAll({ type: 'Box' })
+// Every drawn box with the words in it, in file order. `findAll` leaves out a box that holds another box.
+type DrawnBox = { props: Record<string, unknown>; text: string }
+function boxes(view: TestPanel): DrawnBox[] {
+  const found: DrawnBox[] = []
+  const walk = (node: TreeSnapshot | string): string => {
+    if (typeof node === 'string') return node
+    const box: DrawnBox = { props: node.props ?? {}, text: '' }
+    if (node.type === 'Box') found.push(box)
+    box.text = (node.children ?? []).map(walk).join(' ')
+    return box.text
+  }
+  const tree = view.tree()
+  if (tree) walk(tree)
+  return found
+}
+
+// Green boxes with a border: the bar of the current stage and the card of the section in work.
+// Finished documents are tinted without a border.
+const greenBordered = (view: TestPanel) => boxes(view)
   .filter((box) => box.props.background === 'success' && box.props.border === 'success')
+const stageBars = (view: TestPanel) => greenBordered(view).filter((box) => box.props.height === 8)
+const workCards = (view: TestPanel) => greenBordered(view).filter((box) => box.props.radius === 'lg')
 
 function assertZeroTextInputsAndNoFilesTab(view: TestPanel): void {
   assert.equal(view.findAll({ type: 'Input' }).length, 0)
@@ -327,8 +346,10 @@ test('the green bar follows the current stage from Scope through Verify & MR', a
     }
     const bars = stageBars(view)
     assert.equal(bars.length, 1)
-    assert.equal(bars[0].props.height, 8)
-    assert.equal(view.find({ text: 'Now' }), null)
+    // The only other bordered green box is the card of the section in work, and no stage carries a caption of its own.
+    assert.equal(greenBordered(view).length, bars.length + workCards(view).length)
+    assert.ok(workCards(view).length <= 1)
+    assert.equal(view.find({ type: 'Text', text: /^(Now|First)$/ }), null)
     assert.equal(view.find({ type: 'Row', text: label })?.props.justify, 'center')
     assert.equal(view.find({ type: 'Text', text: label.split(' ')[0] })?.props.tone, 'success')
     assert.equal(view.findAll({ type: 'Progress', label: / completion$/ }).length, 4)
@@ -378,35 +399,50 @@ test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, 
   assert.ok(view.find({ text: 'needs attention' }))
   assert.ok(view.find({ type: 'Badge', text: 'Questions 1' }))
   assert.equal(view.find({ type: 'Box', testId: 'verdict' })?.text.includes('1'), true)
-  for (const label of ['requirements', 'scenario', 'decision']) {
+  // One summary: the requirements with what happens to them, then the scenarios and the decisions.
+  const [summary, ...others] = boxes(view).filter((box) => box.props.background === 'muted' && box.props.radius === 'lg')
+  assert.deepEqual(others, [])
+  assert.equal(view.find({ type: 'Heading', text: '2' })?.props.level, 1)
+  for (const label of ['requirements', '1 scenario · 1 decision']) {
     assert.equal(view.find({ type: 'Text', text: label })?.props.truncate, true, label)
+    assert.ok(summary.text.includes(label), label)
   }
   assert.equal(view.find({ text: '+1' })?.props.tone, 'success')
   assert.equal(view.find({ text: '~1' })?.props.tone, 'accent')
 
-  // The only capability starts open: one line for each requirement, with a mark for its delta kind.
-  assert.equal(view.find({ type: 'Collapsible', label: 'dark-theme · 2' })?.props.open, true)
-  assert.equal(view.find({ type: 'Text', text: '+' })?.props.tone, 'success')
+  // The only capability starts open, with its count at the right edge: one line for each requirement,
+  // with a mark for its delta kind on its tint.
+  assert.equal(view.find({ type: 'Collapsible', label: 'dark-theme' })?.props.open, true)
+  assert.equal(view.find({ type: 'Text', text: '2' })?.props.muted, true)
+  const added = view.find({ type: 'Text', text: '+' })
+  assert.equal(added?.props.tone, 'success')
   for (const name of ['Theme Persistence', 'High Contrast Mode']) {
     assert.equal(view.find({ type: 'Text', text: name })?.props.truncate, true, name)
+    // A name is plain text in a row that is pressed as a whole, so a long one ends in an ellipsis.
+    assert.equal(view.find({ type: 'Link', text: name }), null)
+    assert.ok(view.find({ type: 'ListItem', text: new RegExp(`${name}$`) }), name)
   }
+  // What the change adds lies on a tint; what it only touches does not.
+  // (The icons of finished documents are tinted boxes too, with no words in them.)
+  const tinted = boxes(view).filter((box) => box.props.background === 'success' && box.props.radius === 'md' && box.text)
+  assert.deepEqual(tinted.map((box) => box.text), ['+ Theme Persistence'])
   // No document is read in the panel: a press on a name shows that place in Orca's editor.
   assert.equal(view.find({ text: /persist the chosen theme|Reload preserves dark mode|low-glare theme/ }), null)
   assert.equal(view.find({ text: 'Open in editor' }), null)
   assert.equal(view.find({ type: 'Collapsible', label: /Proposal/ }), null)
   assert.equal(view.find({ label: /^Details/ }), null)
-  await view.press({ type: 'Link', text: 'High Contrast Mode' })
+  await view.press({ type: 'ListItem', text: /High Contrast Mode$/ })
   assert.deepEqual(dispatched.pop(), { kind: 'edit', input: { workspaceId: 'w1', change: 'proj-7-dark-mode', path: 'specs/dark-theme/spec.md', line: 12, locale: 'en' } })
   assert.ok(view.find({ text: 'Opened specs/dark-theme/spec.md' }))
-  await view.toggle({ type: 'Collapsible', label: 'dark-theme · 2' })
+  await view.toggle({ type: 'Collapsible', label: 'dark-theme' })
   assert.equal(view.find({ text: 'High Contrast Mode' }), null)
 
   // The decisions open on request, each as the words of its line.
   assert.equal(view.find({ text: 'Store theme token set in CSS custom properties' }), null)
-  await view.toggle({ type: 'Collapsible', label: 'Decisions · 1' })
-  await view.press({ type: 'Link', text: 'Store theme token set in CSS custom properties' })
+  await view.toggle({ type: 'Collapsible', label: 'Decisions' })
+  await view.press({ type: 'ListItem', text: 'Store theme token set in CSS custom properties' })
   assert.deepEqual(dispatched.pop(), { kind: 'edit', input: { workspaceId: 'w1', change: 'proj-7-dark-mode', path: 'design.md', line: 9, locale: 'en' } })
-  await view.toggle({ type: 'Collapsible', label: 'Decisions · 1' })
+  await view.toggle({ type: 'Collapsible', label: 'Decisions' })
 
   await view.press({ text: 'View' })
   assert.equal(view.find({ label: 'Inspector' })?.props.value, 'review')
@@ -895,8 +931,19 @@ test('Implement stage opens Tasks tab with child workers and one-line tasks that
 
   assert.ok(view.find({ text: 'Workers: 1' }))
   assert.ok(view.find({ text: 'proj-7-pkg1' }))
-  // The section the work stands in is open, and names how far it has come.
-  assert.equal(view.find({ type: 'Collapsible', label: '1. Theme State & Toggle · 1/2' })?.props.open, true)
+  // The section the work stands in is open on a card of its own, and names how far it has come.
+  assert.equal(view.find({ type: 'Collapsible', label: '1. Theme State & Toggle' })?.props.open, true)
+  const [card, ...otherCards] = workCards(view)
+  assert.deepEqual(otherCards, [])
+  for (const part of ['Now', '1 of 2', '1.1 store the flag', '2.5 merged']) {
+    assert.ok(card.text.includes(part), part)
+  }
+  assert.equal(view.find({ type: 'Heading', text: 'Now' })?.props.level, 3)
+  assert.equal(view.find({ type: 'Progress', label: 'Tasks done in 1. Theme State & Toggle' })?.props.value, 50)
+  // In it the finished task recedes, and the task the work comes to next stands on a card of its own.
+  assert.equal(view.find({ type: 'Text', text: '1.1 store the flag' })?.props.muted, true)
+  const next = boxes(view).filter((box) => box.props.background === 'card' && box.props.radius === 'md')
+  assert.deepEqual(next.map((box) => [box.props.border, /^☐ 2\.5 merged/.test(box.text)]), [[true, true]])
   // A task is one line however long it is, and its section's metadata is read in the file.
   assert.equal(view.find({ text: /^Covers:|^Files:/ }), null)
   assert.equal(view.find({ label: /^Details/ }), null)
@@ -904,8 +951,10 @@ test('Implement stage opens Tasks tab with child workers and one-line tasks that
   const long = view.find({ type: 'Text', text: /^2\.5 merged/ })
   assert.equal(long?.text.trim(), LONG_TASK.trim())
   assert.equal(long?.props.truncate, true)
+  assert.equal(long?.props.weight, 'medium')
   assert.deepEqual(view.errors, [])
-  await view.press({ type: 'Link', text: /^2\.5 merged/ })
+  assert.equal(view.find({ type: 'Link', text: /^2\.5 merged/ }), null)
+  await view.press({ type: 'ListItem', text: /2\.5 merged/ })
   assert.deepEqual(dispatched.pop(), { kind: 'edit', input: { workspaceId: 'w1', change: 'proj-7-dark-mode', path: 'tasks.md', line: 4, locale: 'en' } })
 
   // A task row carries no controls: tasks are started from the stage actions.
@@ -924,8 +973,10 @@ test('open and completed tasks use distinct read-only marks that follow the file
       snapshot: () => makeSnapshot({ task }), dispatched
     }) })
     const marks = () => view.findAll({ testId: 'task-state' })
-    assert.deepEqual(marks().map(mark => mark.text), ['✓', '☐'])
-    assert.ok(marks().every(mark => mark.props.tone === 'success' && !mark.props.muted && !mark.disabled))
+    // A finished task has a green check; an open one a grey box, so green stays what is done.
+    assert.deepEqual(marks().map(mark => [mark.text, mark.props.tone, mark.props.muted]),
+      [['✓', 'success', false], ['☐', 'neutral', true]])
+    assert.ok(marks().every(mark => !mark.disabled))
     assert.equal(view.find({ type: 'Checkbox' }), null)
     task.parsed.packages[0].tasks[1].done = true
     task.tasks.done = task.tasks.total
@@ -951,20 +1002,38 @@ test('tasks sit under their sections in file order, with the section in work ope
   const sections = () => view.findAll({ type: 'Collapsible' }).map(node => [node.props.title, node.props.open])
   // A finished section is one line, and the first section with an open task shows its tasks.
   assert.deepEqual(sections(), [
-    ['Already finished · 1/1', false], ['1. Theme State & Toggle · 1/2', true], ['1. Theme State & Toggle · 0/1', false]
+    ['Already finished', false], ['1. Theme State & Toggle', true], ['1. Theme State & Toggle', false]
   ])
+  // Each section gives its count beside its name: finished in green, in work on its card, not begun in grey.
+  const counts = () => ['✓ 1/1', '1 of 2', '0/1'].map(text => {
+    const count = view.find({ type: 'Text', text })
+    return count ? [count.props.tone ?? null, count.props.muted ?? false] : null
+  })
+  assert.deepEqual(counts(), [['success', false], [null, false], [null, true]])
+  assert.deepEqual(workCards(view).map((box) => box.text.includes('1 of 2') && !box.text.includes('0/1')), [true])
   assert.deepEqual(labels(), section.tasks.map(item => item.text))
   assert.deepEqual(view.findAll({ testId: 'task-state' }).map(node => node.text), ['✓', '☐'])
-  await view.toggle({ type: 'Collapsible', label: 'Already finished · 1/1' })
-  await view.toggle({ type: 'Collapsible', label: '1. Theme State & Toggle · 0/1' })
+  // A closed card keeps its label, count and heading, and puts away its bar and tasks.
+  await view.toggle(view.findAll({ type: 'Collapsible' })[1])
+  assert.deepEqual(workCards(view).map((box) => box.text.trim()), ['Now 1 of 2'])
+  assert.deepEqual(sections()[1], ['1. Theme State & Toggle', false])
+  assert.equal(view.find({ type: 'Progress', label: /^Tasks done in / }), null)
+  assert.deepEqual(labels(), [])
+  await view.toggle(view.findAll({ type: 'Collapsible' })[1])
+  await view.toggle(view.findAll({ type: 'Collapsible' })[0])
+  await view.toggle(view.findAll({ type: 'Collapsible' })[2])
   assert.deepEqual(labels(), expected)
   assert.deepEqual(view.findAll({ testId: 'task-state' }).map(node => node.text), ['✓', '✓', '☐', '☐'])
-  // What the person opened stays open over a refresh, and an archived change offers no runs.
+  // What the person opened stays open over a refresh, and an archived change offers no runs
+  // and has no section in work.
   task.archived = true
   task.step = 'verify-finish'
   await view.press({ label: 'Refresh' })
   assert.deepEqual(labels(), expected)
   assert.equal(view.findAll({ label: /^Run task / }).length, 0)
+  assert.deepEqual(workCards(view), [])
+  assert.equal(view.find({ type: 'Heading', text: /^(Now|First)$/ }), null)
+  task.archived = false
   // Tasks above the first heading have no section, and a lone section starts open.
   task.parsed.packages = [{ ...section, title: '', tasks: [done] }]
   await view.press({ label: 'Refresh' })
@@ -972,10 +1041,39 @@ test('tasks sit under their sections in file order, with the section in work ope
   assert.deepEqual(labels(), [done.text])
   task.parsed.packages = [{ ...section, title: 'Only section', tasks: [done] }]
   await view.press({ label: 'Refresh' })
-  assert.deepEqual(sections(), [['Only section · 1/1', true]])
+  assert.deepEqual(sections(), [['Only section', true]])
+  assert.ok(view.find({ type: 'Text', text: '✓ 1/1' }))
+  // With every task finished no section is in work.
+  assert.deepEqual(workCards(view), [])
+  task.archived = true
   task.parsed.packages = [{ ...section, tasks: [] }]
   await view.press({ label: 'Refresh' })
   assert.ok(view.find({ text: /All tasks completed/ }))
+  await view.unmount()
+})
+
+test('before implementation the first section only comes first, and the tabs keep 12 px from the card edges', async () => {
+  const view = await mount(panel, { host: hostWith({ snapshot: makeSnapshot({ task: makeTask({ step: 'review-plan' }) }) }) })
+  await view.select({ label: 'Inspector' }, 'tasks')
+  assert.equal(view.find({ type: 'Heading', text: 'First' })?.props.level, 3)
+  assert.equal(view.find({ type: 'Heading', text: 'Now' }), null)
+  assert.equal(workCards(view).length, 1)
+  // The summary stands 12 px in. The tab names stand 4 px in and their content 8 px further.
+  const find = (node: TreeSnapshot | string, key: string): TreeSnapshot | null => {
+    if (typeof node === 'string') return null
+    if (node.key === key) return node
+    for (const child of node.children ?? []) {
+      const found = find(child, key)
+      if (found) return found
+    }
+    return null
+  }
+  const tree = view.tree()
+  const card = tree ? find(tree, 'change-inspector') : null
+  const parts = (card?.children ?? []).filter((node): node is TreeSnapshot => typeof node !== 'string')
+  assert.deepEqual(parts.map((node) => [node.type, node.props?.paddingX]), [['Box', 'md'], ['Box', 'xs']])
+  const content = boxes(view).filter((box) => box.props.paddingX === 'sm' && box.text.includes('First'))
+  assert.ok(content.length >= 1)
   await view.unmount()
 })
 
@@ -1532,7 +1630,7 @@ test('a chat keeps a draft while busy, blocks Enter and resumes on a waiting eve
   assert.equal(view.findAll({ type: 'Text', text: 'Sent to chat.' }).length, 1)
   assert.ok(view.find({ type: 'Card', text: /Sent to chat/ }))
   assert.equal(view.findAll({ type: 'Callout', text: /retry saving/ }).length, 1)
-  await view.press({ type: 'Link', text: 'Theme Persistence' })
+  await view.press({ type: 'ListItem', text: /Theme Persistence$/ })
   assert.ok(view.find({ text: /Opened specs\/dark-theme\/spec\.md/ }))
   assert.ok(view.find({ text: 'Sent to chat.' }))
   lockPending = false
@@ -1881,11 +1979,11 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, agent time, Supe
   assert.ok(view.find({ text: 'требует внимания' }))
   assert.ok(view.find({ type: 'Badge', text: 'Вопросы 1' }))
   assert.equal(view.find({ text: 'Смотреть' })?.props.tooltip, 'Открыть вкладку «Замечания» со всеми замечаниями')
-  for (const label of ['требования', 'сценарий', 'решение']) {
+  for (const label of ['требования', '1 сценарий · 1 решение']) {
     assert.ok(view.find({ type: 'Text', text: label }), label)
   }
-  assert.ok(view.find({ type: 'Collapsible', label: 'dark-theme · 2' }))
-  assert.ok(view.find({ type: 'Collapsible', label: 'Решения · 1' }))
+  assert.ok(view.find({ type: 'Collapsible', label: 'dark-theme' }))
+  assert.ok(view.find({ type: 'Collapsible', label: 'Решения' }))
   assert.equal(view.find({ label: /^Подробности|в чате$/ }), null)
 
   // Explanatory Russian tooltips (never raw Preview command)
@@ -1926,7 +2024,9 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, agent time, Supe
 
   // Tasks tab names its sections as the file does
   await view.select({ type: 'Tabs', label: 'Инспектор' }, 'tasks')
-  assert.ok(view.find({ type: 'Collapsible', label: '1. Theme State & Toggle · 1/2' }))
+  assert.ok(view.find({ type: 'Collapsible', label: '1. Theme State & Toggle' }))
+  assert.ok(view.find({ type: 'Text', text: '1 из 2' }))
+  assert.ok(view.find({ type: 'Heading', text: /^(Сейчас|Сначала)$/ }))
   assert.equal(view.find({ label: /задачу/ }), null)
 
   // Agent time speaks Russian on the Tasks tab, and nothing is left of spend

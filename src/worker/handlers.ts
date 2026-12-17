@@ -706,8 +706,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       proposal: proposalText,
       design: designText,
       tasks: tasksText,
-      specs: specFiles,
-      locale
+      specs: specFiles
     })
     const planDirty =
       !archived &&

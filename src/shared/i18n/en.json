@@ -210,7 +210,6 @@
   "specsTab.archivedDescription": "This change has been archived and its specifications live in openspec/specs/.",
   "specsTab.emptyTitle": "No specifications yet",
   "specsTab.emptyDescription": "Use the procedure controls above to build proposal, specs, and design.",
-  "specsTab.renamedFrom": "Renamed from {from}",
   "specsTab.requirements": "requirements",
   "specsTab.requirements_one": "requirement",
   "specsTab.requirements_other": "requirements",
@@ -377,8 +376,6 @@
   "configProblems.completeRemoved": "complete is no longer read: a change reaches Verify & MR once every task is ticked or a PR/MR merges, and seals when archived",
   "configProblems.applyTemplate": "apply must be a non-empty command such as \"/opsx:apply {change}\"",
   "configProblems.finishTemplate": "finish must be a non-empty command or prompt, such as \"/opsx:archive {change}\"",
-  "configProblems.agentName": "agent must be the name of an agent Orca starts, such as \"claude\" or \"codex\"",
-  "configProblems.applyAnywhere": "applyAnywhere must be true or false",
   "configProblems.filesExclude": "files.exclude must be a list of folder names",
 
   "worker.pluginUpdating": "OpenSpec Pilot is updating. Send the message after the update finishes.",

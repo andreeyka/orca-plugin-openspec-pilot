@@ -6,11 +6,6 @@ export interface TicketRule {
   url: string | null
 }
 
-export interface PullRequestRule {
-  owner: string
-  search: string
-}
-
 export type PullRequestsConfig =
   | { mode: 'off' }
   | { mode: 'auto'; provider: 'auto' | 'github' | 'gitlab' }
@@ -42,13 +37,8 @@ export interface BoardConfig {
   requiredArtifacts: string[]
   resumeLine: RegExp | null
   ticket: TicketRule | null
-  pullRequests: PullRequestRule | null
   pullRequestsConfig: PullRequestsConfig
   procedures: ProcedureTemplates
-  apply: string
-  finish: string
-  agent: string
-  applyAnywhere: boolean
   exclude: string[]
 }
 
@@ -78,19 +68,13 @@ export const DEFAULT_CONFIG: BoardConfig = {
   requiredArtifacts: ['proposal.md', 'design.md', 'tasks.md', 'specs'],
   resumeLine: null,
   ticket: null,
-  pullRequests: null,
   pullRequestsConfig: { mode: 'auto', provider: 'auto' },
   procedures: { ...DEFAULT_PROCEDURES },
-  apply: DEFAULT_PROCEDURES.apply,
-  finish: DEFAULT_PROCEDURES.finish,
-  agent: 'claude',
-  applyAnywhere: false,
   exclude: []
 }
 
 const SAFE_PATH_PART = /^[^/\\\0]+$/
 const OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/
-const AGENT = /^[a-z][a-z0-9-]{0,31}$/
 // Templates an earlier version read. A board that still has one loads without a problem.
 const RETIRED_PROCEDURES = ['task']
 const PROCEDURE_KEYS: (keyof ProcedureTemplates)[] = [
@@ -146,20 +130,16 @@ function parseTicket(raw: unknown, problems: string[], tr: Translate): TicketRul
   return pattern ? { pattern, key: raw.key, url: typeof raw.url === 'string' ? raw.url : null } : null
 }
 
-function parsePullRequestsField(
-  raw: unknown,
-  problems: string[],
-  tr: Translate
-): { legacy: PullRequestRule | null; modern: PullRequestsConfig } {
+function parsePullRequestsField(raw: unknown, problems: string[], tr: Translate): PullRequestsConfig {
   if (raw === false) {
-    return { legacy: null, modern: { mode: 'off' } }
+    return { mode: 'off' }
   }
   if (raw === true) {
-    return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
+    return { mode: 'auto', provider: 'auto' }
   }
   if (!isObject(raw)) {
     problems.push(tr('configProblems.pullRequestsType'))
-    return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
+    return { mode: 'auto', provider: 'auto' }
   }
   let provider: 'github' | 'gitlab' = 'github'
   if (raw.provider !== undefined) {
@@ -167,11 +147,11 @@ function parsePullRequestsField(
       provider = raw.provider
     } else {
       problems.push(tr('configProblems.pullRequestsProvider'))
-      return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
+      return { mode: 'auto', provider: 'auto' }
     }
   }
   if (provider === 'gitlab' && raw.owner === undefined && raw.search === undefined) {
-    return { legacy: null, modern: { mode: 'auto', provider: 'gitlab' } }
+    return { mode: 'auto', provider: 'gitlab' }
   }
   let owner: string | null = null
   if (raw.owner !== undefined) {
@@ -179,19 +159,18 @@ function parsePullRequestsField(
       owner = raw.owner
     } else {
       problems.push(tr('configProblems.pullRequestsOwner'))
-      return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
+      return { mode: 'auto', provider: 'auto' }
     }
   } else if (provider === 'github') {
     problems.push(tr('configProblems.pullRequestsOwner'))
-    return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
+    return { mode: 'auto', provider: 'auto' }
   }
   const search = raw.search === undefined ? '{ticket}' : raw.search
   if (typeof search !== 'string' || !search.includes('{ticket}')) {
     problems.push(tr('configProblems.pullRequestsSearch'))
-    return { legacy: null, modern: { mode: 'auto', provider: 'auto' } }
+    return { mode: 'auto', provider: 'auto' }
   }
-  const legacy = provider === 'github' && owner ? { owner, search } : null
-  return { legacy, modern: { mode: 'search', provider, owner, search } }
+  return { mode: 'search', provider, owner, search }
 }
 
 const isSafeSegment = (value: string): boolean => SAFE_PATH_PART.test(value) && value !== '.' && value !== '..'
@@ -292,13 +271,10 @@ export function parseConfig(text: string | null, locale?: Locale): { config: Boa
     config.ticket = parseTicket(raw.ticket, problems, tr)
   }
   if (raw.pullRequests !== undefined) {
-    const parsed = parsePullRequestsField(raw.pullRequests, problems, tr)
-    config.pullRequests = parsed.legacy
-    config.pullRequestsConfig = parsed.modern
+    config.pullRequestsConfig = parsePullRequestsField(raw.pullRequests, problems, tr)
   }
   if (raw.apply !== undefined) {
     if (typeof raw.apply === 'string' && raw.apply.trim() !== '') {
-      config.apply = raw.apply
       config.procedures.apply = raw.apply
     } else {
       problems.push(tr('configProblems.applyTemplate'))
@@ -306,7 +282,6 @@ export function parseConfig(text: string | null, locale?: Locale): { config: Boa
   }
   if (raw.finish !== undefined) {
     if (typeof raw.finish === 'string' && raw.finish.trim() !== '') {
-      config.finish = raw.finish
       config.procedures.finish = raw.finish
     } else {
       problems.push(tr('configProblems.finishTemplate'))
@@ -314,22 +289,6 @@ export function parseConfig(text: string | null, locale?: Locale): { config: Boa
   }
   if (raw.procedures !== undefined) {
     config.procedures = parseProcedures(raw.procedures, config.procedures, problems, tr)
-    config.apply = config.procedures.apply
-    config.finish = config.procedures.finish
-  }
-  if (raw.agent !== undefined) {
-    if (typeof raw.agent === 'string' && AGENT.test(raw.agent)) {
-      config.agent = raw.agent
-    } else {
-      problems.push(tr('configProblems.agentName'))
-    }
-  }
-  if (raw.applyAnywhere !== undefined) {
-    if (typeof raw.applyAnywhere === 'boolean') {
-      config.applyAnywhere = raw.applyAnywhere
-    } else {
-      problems.push(tr('configProblems.applyAnywhere'))
-    }
   }
   if (raw.runs !== undefined) {
     config.runs = parseRunsRule(raw.runs, problems, tr)

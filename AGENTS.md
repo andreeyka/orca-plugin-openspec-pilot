@@ -38,8 +38,8 @@ for go in the git-ignored `.private-refs-patterns`, one regex per line.
 - The worker never writes a file. Editing belongs to the editor and the agent.
   Updating the plugin belongs to Orca: the worker runs `plugin update` through the
   local Orca CLI only after the user presses **Update**, and never passes `--approve`.
-- Every value typed into a terminal goes through `src/shared/apply.ts` (`applyText`,
-  `buildCommand`, `composeMessage`, `buildTargetPrefix`), which refuses control characters.
+- Every value typed into a terminal goes through `src/shared/apply.ts` (`buildCommand`,
+  `composeMessage`, `buildTargetPrefix`), which refuses control characters.
 - A path the panel sends is used only after it matches a file the worker listed itself.
   A model or reasoning effort for a new chat is used only after it matches the worker's
   own listing for that agent.

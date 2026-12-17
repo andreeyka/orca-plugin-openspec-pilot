@@ -1,4 +1,4 @@
-import type { PullRequestRule, PullRequestsConfig } from '../openspec/config'
+import type { PullRequestsConfig } from '../openspec/config'
 import type { PullRequest, Ticket } from './protocol'
 
 export interface RunOptions {
@@ -31,8 +31,6 @@ export interface RememberedBranchPullRequests extends BranchPullRequestResult {
 }
 
 export const CACHE_MS = 300_000
-export const TICKETS_PER_SEARCH = 6
-export const PARALLEL_SEARCHES = 3
 export const GH_TIMEOUT_MS = 10_000
 export const FAILURE_MS = 60_000
 const REMOTE_TIMEOUT_MS = 5_000
@@ -94,89 +92,6 @@ export function pullRequestsOf(found: PullRequest[], ticket: string): PullReques
   return found
     .filter((pr) => mentionsKey(pr.title, ticket))
     .sort((a, b) => a.repository.localeCompare(b.repository) || a.number - b.number)
-}
-
-function chunks<T>(items: T[], size: number): T[][] {
-  const result: T[][] = []
-  for (let start = 0; start < items.length; start += size) {
-    result.push(items.slice(start, start + size))
-  }
-  return result
-}
-
-export function pullRequestFinder(run: Runner, now: () => number = Date.now) {
-  const cache = new Map<string, { at: number; value: PullRequest[] }>()
-  const failedAt = new Map<string, number>()
-  const keyOf = (rule: PullRequestRule, ticket: string): string => `${rule.owner}\n${ticket}`
-
-  async function search(rule: PullRequestRule, tickets: string[]): Promise<PullRequest[] | null> {
-    const query = rule.search.replaceAll('{ticket}', tickets.join(' OR '))
-    const output = await run(
-      'gh',
-      [
-        'search',
-        'prs',
-        '--owner',
-        rule.owner,
-        '--json',
-        'repository,number,state,isDraft,title,url',
-        '--limit',
-        RESULTS_PER_SEARCH,
-        '--',
-        query
-      ],
-      GH_TIMEOUT_MS
-    )
-    return output === null ? null : parseSearch(output)
-  }
-
-  const lookedUp = (rule: PullRequestRule, unique: string[]): Map<string, PullRequest[] | null> =>
-    new Map(unique.map((ticket) => [ticket, cache.get(keyOf(rule, ticket))?.value ?? null]))
-
-  async function searchGroup(rule: PullRequestRule, group: string[]): Promise<void> {
-    const found = await search(rule, group)
-    for (const ticket of group) {
-      if (found === null) {
-        failedAt.set(keyOf(rule, ticket), now())
-      } else {
-        failedAt.delete(keyOf(rule, ticket))
-        cache.set(keyOf(rule, ticket), { at: now(), value: pullRequestsOf(found, ticket) })
-      }
-    }
-  }
-
-  const needsSearch = (rule: PullRequestRule, ticket: string, fresh: boolean): boolean => {
-    const key = keyOf(rule, ticket)
-    const cached = cache.get(key)
-    const failed = failedAt.get(key)
-    if (fresh) {
-      return true
-    }
-    if (failed !== undefined && now() - failed < FAILURE_MS) {
-      return false
-    }
-    return !cached || now() - cached.at >= CACHE_MS
-  }
-
-  const find = async (rule: PullRequestRule, tickets: string[], fresh = false): Promise<Map<string, PullRequest[] | null>> => {
-    const unique = [...new Set(tickets)]
-    const queue = chunks(
-      unique.filter((ticket) => needsSearch(rule, ticket, fresh)),
-      TICKETS_PER_SEARCH
-    )
-    const lane = async (): Promise<void> => {
-      for (let group = queue.shift(); group; group = queue.shift()) {
-        await searchGroup(rule, group)
-      }
-    }
-    await Promise.all(Array.from({ length: Math.min(PARALLEL_SEARCHES, queue.length) }, lane))
-    return lookedUp(rule, unique)
-  }
-
-  const remembered = (rule: PullRequestRule, tickets: string[]): Map<string, PullRequest[] | null> =>
-    lookedUp(rule, [...new Set(tickets)])
-
-  return Object.assign(find, { remembered })
 }
 
 interface RemoteInfo {

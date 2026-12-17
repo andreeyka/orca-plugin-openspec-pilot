@@ -218,7 +218,6 @@
   "specsTab.archivedDescription": "Изменение уже заархивировано, а его актуальные спецификации находятся в openspec/specs/.",
   "specsTab.emptyTitle": "Спецификаций пока нет",
   "specsTab.emptyDescription": "Используйте действия выше, чтобы создать proposal, specs и design.",
-  "specsTab.renamedFrom": "Переименовано из {from}",
   "specsTab.requirements": "требований",
   "specsTab.requirements_one": "требование",
   "specsTab.requirements_few": "требования",
@@ -403,8 +402,6 @@
   "configProblems.completeRemoved": "Поле complete больше не читается: изменение переходит на этап «Приёмка», когда все задачи отмечены или PR/MR влит, и завершается после архивации",
   "configProblems.applyTemplate": "apply должно быть непустой командой, например \"/opsx:apply {change}\"",
   "configProblems.finishTemplate": "finish должно быть непустой командой или инструкцией, например \"/opsx:archive {change}\"",
-  "configProblems.agentName": "agent должно быть именем агента Orca, например \"claude\" или \"codex\"",
-  "configProblems.applyAnywhere": "applyAnywhere должно быть true или false",
   "configProblems.filesExclude": "files.exclude должен быть списком имён папок",
 
   "worker.pluginUpdating": "OpenSpec Pilot обновляется. Отправьте сообщение после обновления.",

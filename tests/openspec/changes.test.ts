@@ -6,15 +6,15 @@ import {
   emptyStartProcedures,
   isSkipSpecs,
   listArchivedChanges,
-  listChangeFiles,
   listChanges,
+  listDirectoryMarkdownFiles,
   MAX_FILES,
   pilotStepOf,
   resumeLine,
-  SUPERPOWERS_BLOCK_REASON,
   ticketOf
 } from '../../src/openspec/changes'
 import { DEFAULT_CONFIG, parseConfig } from '../../src/openspec/config'
+import { en } from '../../src/shared/i18n/index'
 import { fakeFiles } from '../support/fake-files'
 import { fallbackChangeStatus, type CliChangeStatus } from '../../src/openspec/cli'
 import type { PreflightReport, PullRequest } from '../../src/shared/protocol'
@@ -281,7 +281,7 @@ test('procedures adapt across extended vs core profiles, validation gates, paral
     preflight: conflictPreflight,
     agent: 'claude'
   })
-  assert.ok(blockedActions.every((action) => action.disabledReason === SUPERPOWERS_BLOCK_REASON))
+  assert.ok(blockedActions.every((action) => action.disabledReason === en['blockers.superpowers']))
 })
 
 test('change files: every markdown file, main ones first, excluded folders never walked', async () => {
@@ -294,7 +294,7 @@ test('change files: every markdown file, main ones first, excluded folders never
     [`${dir}/specs/theme/spec.md`]: '',
     [`${dir}/research/huge/notes.md`]: ''
   })
-  const result = await listChangeFiles(files, ROOT, 'proj-7-dark-mode', ['research'])
+  const result = await listDirectoryMarkdownFiles(files, dir, ['research'])
   assert.deepEqual(result, {
     files: ['proposal.md', 'tasks.md', 'evidence.md', 'specs/theme/spec.md'],
     truncated: false,
@@ -305,7 +305,8 @@ test('change files: every markdown file, main ones first, excluded folders never
 
 test('only a verified metadata-only directory can suppress the no-delta error', async () => {
   const metadata = { [`${ROOT}/changes/demo/.openspec.yaml`]: 'schema: spec-driven' }
-  const inspect = async (tree: Record<string, string>) => (await listChangeFiles(fakeFiles(tree), ROOT, 'demo', ['specs'])).metadataOnly
+  const inspect = async (tree: Record<string, string>) =>
+    (await listDirectoryMarkdownFiles(fakeFiles(tree), `${ROOT}/changes/demo`, ['specs'])).metadataOnly
   assert.equal(await inspect(metadata), true)
   assert.equal(await inspect({ ...metadata, [`${ROOT}/changes/demo/.DS_Store`]: '' }), true)
   assert.equal(await inspect({}), false)
@@ -319,7 +320,7 @@ test('change files stop at the cap', async () => {
   for (let index = 0; index < MAX_FILES + 5; index += 1) {
     tree[`${dir}/note-${String(index).padStart(3, '0')}.md`] = ''
   }
-  const result = await listChangeFiles(fakeFiles(tree), ROOT, 'big', [])
+  const result = await listDirectoryMarkdownFiles(fakeFiles(tree), dir, [])
   assert.equal(result.files.length, MAX_FILES)
   assert.equal(result.truncated, true)
 })

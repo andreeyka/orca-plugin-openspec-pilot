@@ -3,11 +3,6 @@ import type { ValidationIssue } from './cli'
 
 export type DeltaKind = 'ADDED' | 'MODIFIED' | 'REMOVED' | 'RENAMED'
 
-export interface SpecScenario {
-  name: string
-  steps: string[]
-}
-
 export interface SpecRequirement {
   capability: string
   file: string
@@ -15,8 +10,7 @@ export interface SpecRequirement {
   line: number
   delta: DeltaKind
   name: string
-  summary: string
-  scenarios: SpecScenario[]
+  scenarios: number
   coveringTasks: string[]
 }
 
@@ -26,7 +20,6 @@ export interface TaskPackageItem {
   // Line of the checkbox in tasks.md, counted from 1.
   line: number
   done: boolean
-  hasVerification: boolean
 }
 
 export interface TaskPackage {
@@ -46,7 +39,6 @@ export interface SpecDecision {
 }
 
 export interface ParsedChange {
-  why: string | null
   declaredCapabilities: string[]
   requirements: SpecRequirement[]
   decisions: SpecDecision[]
@@ -73,8 +65,6 @@ export interface Checkpoint {
   fixAction: 'update' | null
 }
 
-const VERIFICATION_PATTERN =
-  /\b(test|tests|verify|verifying|check|checks|assert|validate|tsc|orca plugin|pytest|vitest|jest)\b/i
 const TRIVIAL_NONE = /^(none|n\/a|\(none\)|none\.)$/i
 const FENCE_LINE = /^\s*(```|~~~)/
 const HEADING_LINE = /^(#{1,6})\s+(.+?)\s*#*\s*$/
@@ -85,7 +75,6 @@ const METADATA_LINE = /^(?:[-*]\s+)?(?:\*\*)?(covers|files|depends\s+on)(?:\*\*)
 const DELTA_HEADING = /^(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements$/i
 const REQUIREMENT_HEADING = /^Requirement:\s*(.+?)\s*$/i
 const SCENARIO_HEADING = /^Scenario:\s*(.+?)\s*$/i
-const FROM_LINE = /^\s*(?:[-*]\s+)?FROM:\s*(.+?)\s*$/i
 const TO_LINE = /^\s*(?:[-*]\s+)?TO:\s*(.+?)\s*$/i
 const WORKFLOW_FOLLOW_UP = /^workflow\s+follow-?up$/i
 const TASK_ID_PREFIX = /^`?(\d+\.\d+(?:\.\d+)*)`?(?:[.:)]|\s|$)/
@@ -277,33 +266,12 @@ function parseCapabilityBullet(rawItem: string): string | null {
 }
 
 function parseProposal(markdown: string | null): {
-  why: string | null
   declaredCapabilities: string[]
   openQuestions: { source: 'proposal.md' | 'design.md'; text: string }[]
 } {
   if (!markdown) {
-    return { why: null, declaredCapabilities: [], openQuestions: [] }
+    return { declaredCapabilities: [], openQuestions: [] }
   }
-
-  const whyLines = extractSectionLines(markdown, 2, /^why$/i)
-  const paragraph: string[] = []
-  for (const line of whyLines) {
-    const trimmed = line.trim()
-    if (!trimmed) {
-      if (paragraph.length > 0) {
-        break
-      }
-      continue
-    }
-    if (HEADING_LINE.test(trimmed)) {
-      if (paragraph.length > 0) {
-        break
-      }
-      continue
-    }
-    paragraph.push(trimmed)
-  }
-  const why = paragraph.length > 0 ? paragraph.join(' ') : null
 
   const capLines = [
     ...extractSectionLines(markdown, 3, /^new\s+capabilities$/i),
@@ -324,7 +292,7 @@ function parseProposal(markdown: string | null): {
   }
 
   const openQuestions = extractOpenQuestions(markdown, 'proposal.md')
-  return { why, declaredCapabilities, openQuestions }
+  return { declaredCapabilities, openQuestions }
 }
 
 function capabilityFromSpecPath(specPath: string): string {
@@ -345,8 +313,7 @@ function cleanRenamedTarget(raw: string): string {
   return unquoted.replace(/^#{1,6}\s+Requirement:\s*/i, '').replace(/^Requirement:\s*/i, '').trim()
 }
 
-function parseSpecFile(spec: { path: string; text: string }, locale?: Locale): SpecRequirement[] {
-  const tr = createTranslator(locale)
+function parseSpecFile(spec: { path: string; text: string }): SpecRequirement[] {
   const capability = capabilityFromSpecPath(spec.path)
   const lines = stripHtmlCommentsOutsideFences(spec.text).split('\n')
   const requirements: SpecRequirement[] = []
@@ -354,18 +321,12 @@ function parseSpecFile(spec: { path: string; text: string }, locale?: Locale): S
   let inFence = false
   let currentDelta: DeltaKind | null = null
   let currentReq: SpecRequirement | null = null
-  let currentScenario: SpecScenario | null = null
-  let summaryLines: string[] = []
-  let pendingFrom: string | null = null
 
   const flushReq = () => {
     if (currentReq) {
-      currentReq.summary = summaryLines.join(' ').trim()
       requirements.push(currentReq)
     }
     currentReq = null
-    currentScenario = null
-    summaryLines = []
   }
 
   for (const [index, line] of lines.entries()) {
@@ -384,7 +345,6 @@ function parseSpecFile(spec: { path: string; text: string }, locale?: Locale): S
 
       if (level <= 2) {
         flushReq()
-        pendingFrom = null
         const deltaMatch = level === 2 ? DELTA_HEADING.exec(title) : null
         currentDelta = deltaMatch ? (deltaMatch[1].toUpperCase() as DeltaKind) : null
         continue
@@ -400,31 +360,21 @@ function parseSpecFile(spec: { path: string; text: string }, locale?: Locale): S
             line: index + 1,
             delta: currentDelta,
             name: reqMatch[1].trim(),
-            summary: '',
-            scenarios: [],
+            scenarios: 0,
             coveringTasks: []
           }
           continue
         }
       }
 
-      if (level === 4 && currentReq) {
-        const scenMatch = SCENARIO_HEADING.exec(title)
-        if (scenMatch) {
-          currentScenario = { name: scenMatch[1].trim(), steps: [] }
-          currentReq.scenarios.push(currentScenario)
-          continue
-        }
+      if (level === 4 && currentReq && SCENARIO_HEADING.test(title)) {
+        currentReq.scenarios += 1
+        continue
       }
       continue
     }
 
     if (currentDelta === 'RENAMED' && !currentReq) {
-      const fromMatch = FROM_LINE.exec(line)
-      if (fromMatch) {
-        pendingFrom = cleanRenamedTarget(fromMatch[1])
-        continue
-      }
       const toMatch = TO_LINE.exec(line)
       if (toMatch) {
         const toName = cleanRenamedTarget(toMatch[1])
@@ -435,32 +385,10 @@ function parseSpecFile(spec: { path: string; text: string }, locale?: Locale): S
             line: index + 1,
             delta: 'RENAMED',
             name: toName,
-            summary: pendingFrom ? tr('specsTab.renamedFrom', { from: pendingFrom }) : '',
-            scenarios: [],
+            scenarios: 0,
             coveringTasks: []
           })
         }
-        pendingFrom = null
-        continue
-      }
-      continue
-    }
-
-    if (currentScenario) {
-      const bullet = BULLET_LINE.exec(line)
-      if (bullet) {
-        const step = bullet[1].trim()
-        if (step) {
-          currentScenario.steps.push(step)
-        }
-      }
-      continue
-    }
-
-    if (currentReq) {
-      const trimmed = line.trim()
-      if (trimmed) {
-        summaryLines.push(trimmed)
       }
     }
   }
@@ -640,8 +568,7 @@ function parseTasks(markdown: string | null): TaskPackage[] {
         id: idMatch ? idMatch[1] : null,
         text,
         line: index + 1,
-        done,
-        hasVerification: VERIFICATION_PATTERN.test(text)
+        done
       })
       continue
     }
@@ -723,16 +650,14 @@ export function parseChangeArtifacts(input: {
   design: string | null
   tasks: string | null
   specs: { path: string; text: string }[]
-  locale?: Locale
 }): ParsedChange {
   const proposal = parseProposal(input.proposal)
   const design = parseDesign(input.design)
-  const requirements = input.specs.flatMap((spec) => parseSpecFile(spec, input.locale))
+  const requirements = input.specs.flatMap((spec) => parseSpecFile(spec))
   const packages = parseTasks(input.tasks)
   linkCoveringTasks(requirements, packages)
 
   return {
-    why: proposal.why,
     declaredCapabilities: proposal.declaredCapabilities,
     requirements,
     decisions: design.decisions,

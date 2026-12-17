@@ -91,7 +91,7 @@
   <rect x="860" y="229" width="74" height="25" rx="6" fill="#DBEAFE"/>
   <text x="897" y="247" font-size="13" font-weight="600" text-anchor="middle" fill="#1D4ED8">PROJ-7</text>
   <rect x="1394" y="228" width="66" height="26" rx="8" fill="#F1F5F9" stroke="#E2E8F0"/>
-  <text x="1427" y="246" font-size="13" font-weight="600" text-anchor="middle" fill="#334155">v1.13.1</text>
+  <text x="1427" y="246" font-size="13" font-weight="600" text-anchor="middle" fill="#334155">v1.13.2</text>
 
   <!-- Five-stage stepper: done, done, current (green), next, next (unnumbered captions) -->
   <rect x="860" y="276" width="110.4" height="8" rx="4" fill="#334155"/>

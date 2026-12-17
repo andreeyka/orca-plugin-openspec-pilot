@@ -121,10 +121,6 @@ test('parseChangeArtifacts parses proposal, delta specs, design decisions, open 
     ]
   })
 
-  assert.equal(
-    parsed.why,
-    'Teams need reliable outbound webhook delivery with clear retry semantics so partner integrations recover cleanly from brief outages.'
-  )
   assert.deepEqual(parsed.declaredCapabilities, ['webhooks', 'auth/oauth', 'billing'])
   assert.deepEqual(parsed.openQuestions, [
     { source: 'proposal.md', text: 'Should retry backoff cap at 15 minutes or 1 hour?' },
@@ -148,17 +144,8 @@ test('parseChangeArtifacts parses proposal, delta specs, design decisions, open 
       ['auth/oauth', 'ADDED', 'Token exchange']
     ]
   )
-  assert.equal(parsed.requirements[0].summary, 'Deliveries SHALL carry a stable idempotency key and retry transient failures with backoff.')
-  assert.deepEqual(parsed.requirements[0].scenarios, [
-    {
-      name: 'Transient server error triggers retry',
-      steps: [
-        '**WHEN** the target endpoint responds with HTTP 503',
-        '**THEN** the worker schedules an exponential retry keeping the same delivery key'
-      ]
-    }
-  ])
-  assert.equal(parsed.requirements[3].summary, 'Renamed from Basic event push')
+  assert.equal(parsed.requirements[0].scenarios, 1)
+  assert.equal(parsed.requirements[3].scenarios, 0)
 
   assert.equal(parsed.packages.length, 2)
   assert.deepEqual(parsed.packages[0], {
@@ -173,21 +160,18 @@ test('parseChangeArtifacts parses proposal, delta specs, design decisions, open 
         id: '1.1',
         text: '1.1 Implement delivery queue and exponential backoff retry scheduler',
         line: lineOf(SAMPLE_TASKS, '1.1 Implement delivery queue'),
-        done: true,
-        hasVerification: false
+        done: true
       },
       {
         id: '1.2',
         text: '1.2 Add unit tests verifying idempotent retry keys via vitest',
         line: lineOf(SAMPLE_TASKS, '1.2 Add unit tests'),
-        done: false,
-        hasVerification: true
+        done: false
       }
     ]
   })
   assert.equal(parsed.packages[1].dependsOn[0], '1')
   assert.equal(parsed.packages[1].parallel, true)
-  assert.equal(parsed.packages[1].tasks[0].hasVerification, true)
 
   assert.deepEqual(parsed.requirements[0].coveringTasks, ['1.1', '1.2'])
   assert.deepEqual(parsed.requirements[1].coveringTasks, ['2.1'])
@@ -322,8 +306,6 @@ test('parseChangeArtifacts handles plain markdown tasks without package metadata
   assert.equal(parsed.packages[0].parallel, false)
   assert.deepEqual(parsed.packages[0].files, [])
   assert.equal(parsed.packages[0].tasks[0].id, null)
-  assert.equal(parsed.packages[0].tasks[0].hasVerification, false)
-  assert.equal(parsed.packages[0].tasks[1].hasVerification, true)
   assert.equal(parsed.requirements[0].coveringTasks.length, 1)
 })
 
@@ -551,7 +533,7 @@ Depends on: serial
   assert.equal(checkpoints.some((cp) => cp.id === 'tasks-older-than-specs'), false)
 })
 
-test('collectCheckpoints and parseChangeArtifacts localize checkpoint copy in Russian while preserving raw CLI validation text', () => {
+test('collectCheckpoints localizes checkpoint copy in Russian while preserving raw CLI validation text', () => {
   const parsed = parseChangeArtifacts({
     proposal: SAMPLE_PROPOSAL,
     design: '# Design\n\n## Open Questions\n- Should we cache tokens?\n',
@@ -561,12 +543,11 @@ test('collectCheckpoints and parseChangeArtifacts localize checkpoint copy in Ru
         path: 'specs/offline-queue/spec.md',
         text: `## ADDED Requirements\n\n### Requirement: Local Edit Queue\nMust queue edits.\n\n## RENAMED Requirements\n- FROM: \`Old Queue\`\n- TO: \`New Queue\`\n`
       }
-    ],
-    locale: 'ru'
+    ]
   })
 
   const renamed = parsed.requirements.find((r) => r.delta === 'RENAMED')
-  assert.equal(renamed?.summary, 'Переименовано из Old Queue')
+  assert.equal(renamed?.name, 'New Queue')
 
   const checkpoints = collectCheckpoints({
     parsed,

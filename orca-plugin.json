@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "openspec-pilot",
   "name": "OpenSpec Pilot",
-  "version": "1.13.1",
+  "version": "1.13.2",
   "description": "Single-workspace OpenSpec pilot and instrument panel for Orca: explicit workspace task binding with reset, five-stage spec-driven workflow, Superpowers conflict preflight, cross-agent and native chat OpenSpec 2.4 commands with model selection, verdict-led Specs, Tasks, Workers, PR/MR and Review inspector with jump-to-line in Orca's editor and optional agent work time, English/Russian localization, and in-panel version check with update through Orca.",
   "repository": "https://github.com/andreeyka/orca-plugin-openspec-pilot",
   "license": "MIT",

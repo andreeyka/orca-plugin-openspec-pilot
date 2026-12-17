@@ -6,13 +6,10 @@ import {
   FAILURE_MS,
   GH_TIMEOUT_MS,
   mentionsKey as mentionsTicket,
-  PARALLEL_SEARCHES,
   parseBranchPullRequests,
   parseSearch,
-  pullRequestFinder,
   pullRequestsOf,
   repoSlugFromRemote,
-  TICKETS_PER_SEARCH,
   type RunOptions
 } from '../../src/shared/pull-requests'
 
@@ -24,8 +21,6 @@ const row = (number: number, title: string, state = 'open') => ({
   url: `https://github.com/example-org/app/pull/${number}`,
   repository: { nameWithOwner: 'example-org/app' }
 })
-
-const rule = { owner: 'example-org', search: '{ticket} in:title' }
 
 test('a ticket matches as a whole key, never as a prefix of a longer one', () => {
   assert.equal(mentionsTicket('PROJ-7: dark mode', 'PROJ-7'), true)
@@ -53,108 +48,6 @@ test('search rows are validated, then split by the ticket their title names', ()
   )
   assert.deepEqual(pullRequestsOf(found ?? [], 'PROJ-71').map((pr) => pr.number), [3])
   assert.equal(parseSearch('not json'), null)
-})
-
-test('one search covers up to six tickets, and the cache spares the next look', async () => {
-  const queries: string[] = []
-  let clock = 0
-  const find = pullRequestFinder(
-    async (_command, args) => {
-      queries.push(args[args.length - 1])
-      return JSON.stringify([row(1, 'PROJ-1: one'), row(8, 'PROJ-8: eight')])
-    },
-    () => clock
-  )
-  const tickets = Array.from({ length: TICKETS_PER_SEARCH + 2 }, (_, index) => `PROJ-${index + 1}`)
-  const found = await find(rule, tickets)
-  assert.equal(queries.length, 2)
-  assert.equal(queries[0], 'PROJ-1 OR PROJ-2 OR PROJ-3 OR PROJ-4 OR PROJ-5 OR PROJ-6 in:title')
-  assert.deepEqual(found.get('PROJ-1')?.map((pr) => pr.number), [1])
-  assert.deepEqual(found.get('PROJ-8')?.map((pr) => pr.number), [8])
-  assert.deepEqual(found.get('PROJ-2'), [])
-
-  await find(rule, tickets)
-  assert.equal(queries.length, 2)
-  clock = CACHE_MS
-  await find(rule, tickets)
-  assert.equal(queries.length, 4)
-  await find(rule, tickets, true)
-  assert.equal(queries.length, 6)
-})
-
-test('a failed search keeps what the last one found', async () => {
-  let fail = false
-  let clock = 0
-  const find = pullRequestFinder(
-    async () => (fail ? null : JSON.stringify([row(1, 'PROJ-1: one')])),
-    () => clock
-  )
-  assert.deepEqual((await find(rule, ['PROJ-1'])).get('PROJ-1')?.length, 1)
-  fail = true
-  clock = CACHE_MS
-  assert.deepEqual((await find(rule, ['PROJ-1'])).get('PROJ-1')?.length, 1)
-  assert.equal((await find(rule, ['PROJ-2'])).get('PROJ-2'), null)
-})
-
-test('searches run in parallel up to the cap, each with the gh timeout', async () => {
-  let running = 0
-  let peak = 0
-  const timeouts: (number | undefined)[] = []
-  const find = pullRequestFinder(async (_command, _args, options) => {
-    timeouts.push(typeof options === 'number' ? options : options?.timeoutMs)
-    running += 1
-    peak = Math.max(peak, running)
-    await new Promise((resolve) => setTimeout(resolve, 5))
-    running -= 1
-    return '[]'
-  })
-  const tickets = Array.from({ length: TICKETS_PER_SEARCH * (PARALLEL_SEARCHES + 2) }, (_, index) => `PROJ-${index + 1}`)
-  await find(rule, tickets)
-  assert.equal(timeouts.length, PARALLEL_SEARCHES + 2)
-  assert.equal(peak, PARALLEL_SEARCHES)
-  assert.deepEqual([...new Set(timeouts)], [GH_TIMEOUT_MS])
-})
-
-test('a search that hits its timeout answers null and leaves the tickets unknown', async () => {
-  const find = pullRequestFinder(async () => null)
-  const found = await find(rule, ['PROJ-1', 'PROJ-2'])
-  assert.equal(found.get('PROJ-1'), null)
-  assert.equal(found.get('PROJ-2'), null)
-})
-
-test('a failed search is not repeated for a minute, a fresh look repeats it', async () => {
-  let calls = 0
-  let clock = 0
-  const find = pullRequestFinder(
-    async () => {
-      calls += 1
-      return null
-    },
-    () => clock
-  )
-  await find(rule, ['PROJ-1'])
-  await find(rule, ['PROJ-1'])
-  assert.equal(calls, 1)
-  clock = FAILURE_MS - 1
-  await find(rule, ['PROJ-1'])
-  assert.equal(calls, 1)
-  clock = FAILURE_MS
-  await find(rule, ['PROJ-1'])
-  assert.equal(calls, 2)
-  await find(rule, ['PROJ-1'], true)
-  assert.equal(calls, 3)
-})
-
-test('remembered answers from the cache without a search', async () => {
-  let calls = 0
-  const find = pullRequestFinder(async () => {
-    calls += 1
-    return JSON.stringify([row(1, 'PROJ-1: one')])
-  })
-  assert.equal(find.remembered(rule, ['PROJ-1']).get('PROJ-1'), null)
-  await find(rule, ['PROJ-1'])
-  assert.equal(find.remembered(rule, ['PROJ-1']).get('PROJ-1')?.length, 1)
-  assert.equal(calls, 1)
 })
 
 test('detectProviderFromRemote distinguishes GitHub, GitLab, self-hosted remotes, and invalid URLs', () => {

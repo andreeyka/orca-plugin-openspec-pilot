@@ -117,15 +117,6 @@ export function buildTargetPrefix(
   return { text }
 }
 
-export function applyText(
-  template: string,
-  change: string,
-  ticket: Ticket | null,
-  locale?: Locale
-): { text: string } | { refused: string } {
-  return buildCommand(template, { change, ticket }, null, locale)
-}
-
 export const MAX_NOTE_LENGTH = 8000
 
 export function composeMessage(

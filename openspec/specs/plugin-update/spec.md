@@ -10,16 +10,16 @@ Lets the user see the installed OpenSpec Pilot version next to the newest versio
 The panel SHALL show the installed plugin version and the newest version tag on the plugin's Git repository, with the time of the last check. The header SHALL carry a version button whether or not a workspace is focused. The button names the installed version, adds the newer Git version when one exists and opens a version card with both versions.
 
 #### Scenario: A newer version is on Git
-- **WHEN** version `1.13.1` is installed and the repository has the tags `v1.13.1` and `v1.14.0`
-- **THEN** the header button reads `v1.13.1 → v1.14.0` with an accent tone
-- **AND** the version card shows `1.13.1` as installed, `v1.14.0` as the version on Git, an **Update to v1.14.0** button, and a release link when the repository is hosted on GitHub
+- **WHEN** version `1.13.2` is installed and the repository has the tags `v1.13.2` and `v1.14.0`
+- **THEN** the header button reads `v1.13.2 → v1.14.0` with an accent tone
+- **AND** the version card shows `1.13.2` as installed, `v1.14.0` as the version on Git, an **Update to v1.14.0** button, and a release link when the repository is hosted on GitHub
 
 #### Scenario: The installed version is the newest
-- **WHEN** version `1.13.1` is installed and the newest tag on the repository is `v1.13.1`
-- **THEN** the header button reads `v1.13.1` with a neutral tone and the card reports that the plugin is up to date without an update button
+- **WHEN** version `1.13.2` is installed and the newest tag on the repository is `v1.13.2`
+- **THEN** the header button reads `v1.13.2` with a neutral tone and the card reports that the plugin is up to date without an update button
 
 #### Scenario: Git is behind the installed version
-- **WHEN** version `1.13.1` is installed and the newest tag on the repository is `v1.12.0`
+- **WHEN** version `1.13.2` is installed and the newest tag on the repository is `v1.12.0`
 - **THEN** the card shows both versions, notes that the installed version is newer than the newest tag and offers no update
 
 #### Scenario: Tags that are not plain versions
@@ -56,7 +56,7 @@ The plugin SHALL update itself only when the user presses **Update**. It SHALL a
 
 #### Scenario: Successful update
 - **WHEN** the user presses **Update to v1.14.0** and Orca installs `1.14.0`
-- **THEN** after the panel reloads, the card reports once that the plugin was updated from `1.13.1` to `1.14.0` and shows `1.14.0` as installed
+- **THEN** after the panel reloads, the card reports once that the plugin was updated from `1.13.2` to `1.14.0` and shows `1.14.0` as installed
 
 #### Scenario: Orca has nothing to install
 - **WHEN** Orca answers that the installation is already current or pinned to a commit

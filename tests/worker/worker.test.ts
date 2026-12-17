@@ -2,10 +2,9 @@ import { assert, mockHost, mount, mountWorker, test } from 'orca/testing'
 import type { HostMethods } from 'orca/host'
 import type { OrcaWorkerApi } from 'orca/worker'
 import * as panel from '../../src/panel/index'
-import { SUPERPOWERS_BLOCK_REASON } from '../../src/openspec/changes'
 import { fakeFiles } from '../support/fake-files'
 import { register } from '../../src/worker/handlers'
-import { t } from '../../src/shared/i18n/index'
+import { en, t } from '../../src/shared/i18n/index'
 import type { AgentState, WorkspaceLockRecord, WorkspaceSnapshot } from '../../src/shared/protocol'
 
 const PATH = '/work/app'
@@ -639,7 +638,7 @@ test('Superpowers conflict hard-blocks procedures in the worker without sending 
     command: '',
     note: ''
   })
-  assert.deepEqual(procResult, { kind: 'refused', reason: SUPERPOWERS_BLOCK_REASON })
+  assert.deepEqual(procResult, { kind: 'refused', reason: en['blockers.superpowers'] })
 
   assert.deepEqual(host.callsOf('terminal.sendText'), [])
   await worker.deactivate()
@@ -1529,7 +1528,7 @@ test('Free chat stays available with Superpowers and does not lock OpenSpec', as
   const worker = await mountWorker(main, { host })
   const target = { kind: 'chat', agent: 'claude', sessionId: 'orca-chat-1' } as const
   const blocked = await worker.request('message.send', { ...NEW_PROMPT, target })
-  assert.deepEqual(blocked, { kind: 'refused', reason: SUPERPOWERS_BLOCK_REASON })
+  assert.deepEqual(blocked, { kind: 'refused', reason: en['blockers.superpowers'] })
   const free = await worker.request('message.send', {
     workspaceId: 'w1', target, intent: { kind: 'free' }, command: '', note: 'Explore options'
   })

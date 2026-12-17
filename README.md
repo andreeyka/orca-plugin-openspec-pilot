@@ -254,8 +254,8 @@ on the same machine. Avoid entering secrets. Draft text is held in panel memory.
 ## Version and updates
 
 A button in the second header row displays the
-installed version, such as `v1.13.1`. When the plugin's Git repository has a newer
-`vX.Y.Z` tag, the button reads `v1.13.1 → v1.14.0`. Press it to open the version card.
+installed version, such as `v1.13.2`. When the plugin's Git repository has a newer
+`vX.Y.Z` tag, the button reads `v1.13.2 → v1.14.0`. Press it to open the version card.
 The card shows the installed version, the newest version on Git and the time of the
 last check, with **Check now**, **Open v1.14.0 on GitHub** (when the repository is
 hosted on GitHub) and, when Orca can update this copy, **Update to v1.14.0**.
@@ -363,8 +363,6 @@ Fenced examples, HTML comments and the Workflow follow-up section are excluded.
 | `procedures` | OpenSpec 2.4 `/opsx:*` commands and built-in prompts | Custom command templates for `init`, `explore`, `newChange`, `continueChange`, `propose`, `ff`, `update`, `apply`, `parallelDispatch`, `verify` and `finish` (`{change}`, `{ticket}`, `{branch}`, `{artifact}`). Defaults adapt `init`, `parallelDispatch` and `finish` when the `orca-openspec` skill is installed. Top-level `apply` and `finish` remain supported. A `task` template from an earlier version is accepted and not used |
 | `files.exclude` | none | Subfolders inside a change skipped when scanning change markdown artifacts |
 | `runs` | off (`false`) | `true`, `false`, or `{ "file": "agent-runs.jsonl", "folders": ["tmp/agent-runs"] }` |
-
-Legacy top-level `agent` and `applyAnywhere` keys from earlier configs are still validated for compatibility and not used by the pilot.
 
 ## Agent time (optional)
 

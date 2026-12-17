@@ -22,17 +22,19 @@ test('a full config is read', () => {
       finish: '/close {ticket}',
       task: '/work {ticket} only {task}',
       agent: 'codex',
+      applyAnywhere: true,
       files: { exclude: ['research'] }
     })
   )
   assert.deepEqual(problems, [])
   assert.deepEqual(config.requiredArtifacts, ['proposal.md', 'tasks.md'])
-  assert.equal(config.finish, '/close {ticket}')
-  assert.equal(config.agent, 'codex')
-  // A template an earlier version read is accepted and left unused.
+  assert.equal(config.procedures.finish, '/close {ticket}')
+  // Retired fields from earlier versions load without a problem and are not used.
   assert.equal('task' in config, false)
-  assert.equal(config.pullRequests?.search, '{ticket}')
-  assert.equal(config.apply, '/work {ticket}')
+  assert.equal('agent' in config, false)
+  assert.equal('applyAnywhere' in config, false)
+  assert.deepEqual(config.pullRequestsConfig, { mode: 'search', provider: 'github', owner: 'example-org', search: '{ticket}' })
+  assert.equal(config.procedures.apply, '/work {ticket}')
   assert.deepEqual(config.exclude, ['research'])
 })
 
@@ -44,15 +46,13 @@ test('invalid fields are reported one by one and fall back', () => {
       resumeLine: '(',
       ticket: { pattern: '^x', key: 'X', url: 'javascript:alert(1)' },
       pullRequests: { owner: 'bad owner' },
-      agent: 'claude; rm -rf ~',
       files: { exclude: 'research' }
     })
   )
-  assert.equal(problems.length, 7)
-  assert.equal(config.agent, 'claude')
+  assert.equal(problems.length, 6)
   assert.deepEqual(config.requiredArtifacts, DEFAULT_CONFIG.requiredArtifacts)
   assert.equal(config.ticket, null)
-  assert.equal(config.pullRequests, null)
+  assert.deepEqual(config.pullRequestsConfig, DEFAULT_CONFIG.pullRequestsConfig)
 })
 
 test('the old complete setting is reported as no longer read', () => {

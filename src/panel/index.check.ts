@@ -23,8 +23,8 @@ const ticket = (key: string) => ({ key, url: `${TRACKER}${key}` })
 // Every scenario answers plugin.version itself: otherwise check would run the real
 // worker, which reads version tags over the network.
 const UP_TO_DATE: PluginVersionView = {
-  installed: '1.13.1',
-  latest: 'v1.13.1',
+  installed: '1.13.2',
+  latest: 'v1.13.2',
   comparison: 'same',
   checkedAt: Date.UTC(2026, 3, 17, 9, 30),
   check: 'ok',
@@ -135,7 +135,6 @@ const DEMO_TASK: ActiveTaskView = {
     }
   ],
   parsed: {
-    why: 'Notes written on a train or a plane are lost when the app closes before it reconnects.',
     declaredCapabilities: ['offline-queue', 'conflict-copy'],
     requirements: [
       {
@@ -144,13 +143,7 @@ const DEMO_TASK: ActiveTaskView = {
         line: 3,
         name: 'Local Edit Queue',
         delta: 'ADDED',
-        summary: 'The client SHALL persist note edits locally while offline and replay them in order upon reconnect.',
-        scenarios: [
-          {
-            name: 'Edit saved offline replays after reconnect',
-            steps: ['WHEN the user edits a note without network access', 'THEN the edit is queued locally and sent on reconnect']
-          }
-        ],
+        scenarios: 1,
         coveringTasks: ['1.1', '1.2']
       },
       {
@@ -159,8 +152,7 @@ const DEMO_TASK: ActiveTaskView = {
         line: 3,
         name: 'Conflict Copy Preservation',
         delta: 'MODIFIED',
-        summary: 'The sync engine SHALL keep both versions when two devices edit the same note offline.',
-        scenarios: [],
+        scenarios: 0,
         coveringTasks: []
       }
     ],
@@ -175,8 +167,8 @@ const DEMO_TASK: ActiveTaskView = {
         dependsOn: [],
         parallel: true,
         tasks: [
-          { id: '1.1', text: '1.1 build the IndexedDB queue store in src/sync/queue.ts', line: 3, done: false, hasVerification: false },
-          { id: '1.2', text: '1.2 verify offline replay ordering in src/sync/queue.test.ts', line: 4, done: false, hasVerification: true }
+          { id: '1.1', text: '1.1 build the IndexedDB queue store in src/sync/queue.ts', line: 3, done: false },
+          { id: '1.2', text: '1.2 verify offline replay ordering in src/sync/queue.test.ts', line: 4, done: false }
         ]
       },
       {
@@ -187,8 +179,8 @@ const DEMO_TASK: ActiveTaskView = {
         dependsOn: ['1'],
         parallel: false,
         tasks: [
-          { id: '2.1', text: '2.1 show queued edit count in the toolbar', line: 8, done: false, hasVerification: false },
-          { id: '2.2', text: '2.2 add reconnect retry control and verify tests', line: 9, done: false, hasVerification: true }
+          { id: '2.1', text: '2.1 show queued edit count in the toolbar', line: 8, done: false },
+          { id: '2.2', text: '2.2 add reconnect retry control and verify tests', line: 9, done: false }
         ]
       }
     ]
@@ -342,7 +334,7 @@ const BOUND_START_SNAPSHOT: WorkspaceSnapshot = {
     resume: null,
     checkpoints: [],
     artifacts: artifactsWith(['ready', 'blocked', 'blocked', 'blocked'], []),
-    parsed: { why: null, declaredCapabilities: [], requirements: [], decisions: [], openQuestions: [], packages: [] }
+    parsed: { declaredCapabilities: [], requirements: [], decisions: [], openQuestions: [], packages: [] }
   }
 }
 
@@ -381,14 +373,14 @@ const THREE_SECTION_TASK: ActiveTaskView = {
         ...QUEUE_PACKAGE,
         tasks: [
           ...QUEUE_PACKAGE.tasks,
-          { id: '1.3', text: '1.3 keep the queue across tab reloads and browser restarts', line: 5, done: false, hasVerification: false }
+          { id: '1.3', text: '1.3 keep the queue across tab reloads and browser restarts', line: 5, done: false }
         ]
       },
       {
         ...STATUS_PACKAGE,
         tasks: [
           ...STATUS_PACKAGE.tasks,
-          { id: '2.3', text: '2.3 announce sync state changes to screen readers', line: 10, done: false, hasVerification: false }
+          { id: '2.3', text: '2.3 announce sync state changes to screen readers', line: 10, done: false }
         ]
       },
       {
@@ -399,8 +391,8 @@ const THREE_SECTION_TASK: ActiveTaskView = {
         dependsOn: ['1', '2'],
         parallel: false,
         tasks: [
-          { id: '3.1', text: '3.1 run types, validate, test and check on the whole change', line: 14, done: false, hasVerification: true },
-          { id: '3.2', text: '3.2 describe offline editing in README.md', line: 15, done: false, hasVerification: false }
+          { id: '3.1', text: '3.1 run types, validate, test and check on the whole change', line: 14, done: false },
+          { id: '3.2', text: '3.2 describe offline editing in README.md', line: 15, done: false }
         ]
       }
     ]

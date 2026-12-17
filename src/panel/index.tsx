@@ -152,12 +152,7 @@ const WORKER_MARK: Record<Exclude<ChildWorkerStatus['state'], 'working'>, { mark
   inactive: { mark: '◌' }
 }
 
-export const AGENT_STATE_LABEL: Record<AgentState, string> = {
-  working: en['agentState.working'],
-  blocked: en['agentState.blocked'],
-  waiting: en['agentState.waiting'],
-  done: en['agentState.done']
-}
+const AGENT_STATES = new Set<AgentState>(['working', 'blocked', 'waiting', 'done'])
 
 const currentLocale = (): Locale => resolveLocale(env.locale)
 const currentTranslator = (): Translate => createTranslator(currentLocale())
@@ -462,7 +457,7 @@ function updateDestinations({ workspaceId, context }: ChatSnapshot): void {
       const submitted = last?.kind === 'finished' && last.checking && last.result.kind === 'confirmed' &&
         sameTarget(last.result.target, target)
       const running = submitted ? last.intent : previous.find(option => sameTarget(option.target, target))?.running
-      const status = Object.hasOwn(AGENT_STATE_LABEL, state) ? ` · ${tr(`agentState.${state}`)}` : ''
+      const status = AGENT_STATES.has(state) ? ` · ${tr(`agentState.${state}`)}` : ''
       const blocker = agentBlocker(target.kind, state)
       return {
         value: destinationKey(target), target, state,
@@ -1725,7 +1720,7 @@ function RequirementRow({ ref, req }: { ref: ChangeRef; req: SpecRequirement }) 
 // How much the plan holds: the requirements with what happens to them, then the scenarios and the decisions.
 function SpecSummary({ parsed, tr }: { parsed: ActiveTaskView['parsed']; tr: Translate }) {
   const requirements = parsed.requirements
-  const scenarios = requirements.reduce((sum, req) => sum + req.scenarios.length, 0)
+  const scenarios = requirements.reduce((sum, req) => sum + req.scenarios, 0)
   const decisions = parsed.decisions.length
   const deltas = DELTAS.flatMap((delta) => {
     const count = requirements.filter((req) => req.delta === delta).length

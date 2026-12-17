@@ -69,7 +69,6 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
       }
     ],
     parsed: {
-      why: 'People working late need a low-glare theme.',
       declaredCapabilities: ['dark-theme'],
       requirements: [
         {
@@ -78,13 +77,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
           line: 3,
           name: 'Theme Persistence',
           delta: 'ADDED',
-          summary: 'The app SHALL persist the chosen theme across reloads.',
-          scenarios: [
-            {
-              name: 'Reload preserves dark mode',
-              steps: ['WHEN dark mode is selected', 'THEN reloading keeps dark mode active']
-            }
-          ],
+          scenarios: 1,
           coveringTasks: ['1.1', '1.2']
         },
         {
@@ -93,8 +86,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
           line: 12,
           name: 'High Contrast Mode',
           delta: 'MODIFIED',
-          summary: 'The app SHALL increase border contrast when requested.',
-          scenarios: [],
+          scenarios: 0,
           coveringTasks: []
         }
       ],
@@ -109,8 +101,8 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
           dependsOn: [],
           parallel: true,
           tasks: [
-            { id: '1.1', text: '1.1 store the flag', line: 3, done: true, hasVerification: false },
-            { id: '1.2', text: secondTaskText, line: 4, done: false, hasVerification: true }
+            { id: '1.1', text: '1.1 store the flag', line: 3, done: true },
+            { id: '1.2', text: secondTaskText, line: 4, done: false }
           ]
         }
       ]
@@ -1198,7 +1190,7 @@ test('open and completed tasks use distinct read-only marks that follow the file
 test('tasks sit under their sections in file order, with the section in work open', async () => {
   const task = makeTask({ step: 'apply' })
   const section = task.parsed.packages[0]
-  const done = { id: null, text: 'Repeated label', line: 9, done: true, hasVerification: false }
+  const done = { id: null, text: 'Repeated label', line: 9, done: true }
   task.parsed.packages = [
     { ...section, title: 'Already finished', tasks: [done] }, section,
     { ...section, tasks: [{ ...done, done: false }] }

@@ -1,6 +1,6 @@
 import { buildCommand } from '../shared/apply'
 import { DEFAULT_PROCEDURES, type BoardConfig } from './config'
-import { createTranslator, en, type Locale } from '../shared/i18n/index'
+import { createTranslator, type Locale } from '../shared/i18n/index'
 import type { CliChangeStatus } from './cli'
 import type { PreflightReport } from './preflight'
 import { independentPackages, reviewBlockers, type Checkpoint, type ParsedChange, type TaskPackage } from './spec-parser'
@@ -28,8 +28,6 @@ export const ARCHIVE = 'archive'
 export const MAX_FILES = 200
 const MAX_DEPTH = 6
 const SKIP_SPECS = /^skip_specs:\s*true\s*$/m
-
-export const SUPERPOWERS_BLOCK_REASON = en['blockers.superpowers']
 
 const ORCA_OPENSPEC_INIT_PROMPT =
   'Use the orca-openspec skill to prepare OpenSpec in this local integration worktree and stop before creating a change.'
@@ -470,13 +468,4 @@ export async function listDirectoryMarkdownFiles(
   }
   await walk('', 0)
   return { files: found.sort(fileOrder), truncated, metadataOnly }
-}
-
-export async function listChangeFiles(
-  files: Files,
-  root: string,
-  change: string,
-  exclude: string[]
-): Promise<ChangeFiles> {
-  return listDirectoryMarkdownFiles(files, `${changesDir(root)}/${change}`, exclude)
 }

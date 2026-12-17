@@ -11,7 +11,6 @@ export type {
   DeltaKind,
   ParsedChange,
   SpecRequirement,
-  SpecScenario,
   TaskPackage,
   TaskPackageItem
 } from '../openspec/spec-parser'

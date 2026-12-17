@@ -18,6 +18,7 @@ import {
 import { CONFIG_FILE, parseConfig, type BoardConfig } from './config'
 import { createTranslator, resolveLocale, t, type Locale } from './i18n/index'
 import {
+  artifactViews,
   fallbackChangeStatus,
   readCliStatus,
   readCliValidation,
@@ -745,7 +746,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       directory: displayDirectory,
       step,
       schemaName: status.schemaName,
-      artifacts: status.artifacts,
+      artifacts: artifactViews(status.artifacts, listedFiles.files),
       tasks,
       resume: archived ? null : resumeLine(tasksText, located.config.resumeLine),
       ticket,

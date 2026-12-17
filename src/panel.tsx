@@ -42,12 +42,13 @@ import { createTranslator, en, resolveLocale, type Locale, type Translate } from
 import { instructionFor, needsConfirmation, procedureInstruction, type GuidedIntent } from './message'
 import { PLUGIN_ABOUT } from './plugin-update'
 import { allTasksComplete } from './changes'
+import { SPECS_OUTPUT } from './openspec-cli'
 import { reviewBlockers } from './spec-parser'
 import { sameTarget } from './protocol'
 import type {
   ActiveTaskView,
   AgentModel,
-  ArtifactNode,
+  ArtifactView,
   ChangeRef,
   ChangeSpendDetail,
   Checkpoint,
@@ -109,12 +110,14 @@ const PROCEDURE_ICON: Record<ProcedureId, IconName> = {
   finish: 'flag'
 }
 
-const ARTIFACT_TONE: Record<ArtifactNode['status'], Tone> = {
-  done: 'success',
-  skipped: 'neutral',
-  ready: 'accent',
-  blocked: 'neutral'
-}
+const ARTIFACT_ICON = new Map<string, IconName>([
+  ['proposal', 'file-text'],
+  ['specs', 'book'],
+  ['design', 'lightbulb'],
+  ['tasks', 'check']
+])
+// How OpenSpec's pattern for delta specs reads to a person.
+const SPECS_OUTPUT_SHOWN = 'specs/…/spec.md'
 
 const DELTA_TONE: Record<DeltaKind, Tone> = {
   ADDED: 'success',
@@ -1981,6 +1984,86 @@ function SpendHistoryBlock({ locale, tr }: { locale: Locale; tr: Translate }) {
   )
 }
 
+const listedArtifact = atom<string | null>(null)
+
+const artifactKey = (ref: ChangeRef, id: string): string => `${ref.workspaceId}:${ref.change}:${id}`
+
+function artifactLabel(id: string, tr: Translate): string {
+  return id === 'proposal' || id === 'specs' || id === 'design' || id === 'tasks' ? tr(`artifact.label.${id}`) : id
+}
+
+function artifactHint(artifact: ArtifactView, all: ArtifactView[], listed: boolean, tr: Translate): string {
+  const label = artifactLabel(artifact.id, tr)
+  if (artifact.files.length === 1) {
+    return tr('artifact.open', { label, file: artifact.files[0] })
+  }
+  if (artifact.files.length > 1) {
+    return listed ? tr('artifact.hideFiles', { label }) : tr('artifact.showFiles', { label, count: artifact.files.length })
+  }
+  if (artifact.status === 'done') {
+    return tr('artifact.unavailable', { label })
+  }
+  const file = artifact.output === SPECS_OUTPUT ? SPECS_OUTPUT_SHOWN : artifact.output
+  if (artifact.status === 'ready') {
+    return tr('artifact.next', { label, file })
+  }
+  const awaited = all
+    .filter((other) => artifact.requires.includes(other.id) && other.status !== 'done' && other.status !== 'skipped')
+    .map((other) => artifactLabel(other.id, tr))
+  return awaited.length > 0
+    ? tr('artifact.after', { label, file, deps: awaited.join(', ') })
+    : tr('artifact.later', { label, file })
+}
+
+// One icon per planning document: it opens the file, or says which file comes and when.
+function ArtifactButtons({ ref, artifacts, tr }: { ref: ChangeRef; artifacts: ArtifactView[]; tr: Translate }) {
+  const listedKey = read(listedArtifact)
+  return (
+    <Box direction="row" gap="none" align="center" shrink={false}>
+      {artifacts.filter((artifact) => artifact.status !== 'skipped').map((artifact) => {
+        const key = artifactKey(ref, artifact.id)
+        const [first, ...more] = artifact.files
+        const listed = listedKey === key && more.length > 0
+        return (
+          <IconButton
+            key={artifact.id}
+            icon={ARTIFACT_ICON.get(artifact.id) ?? 'file'}
+            size="sm"
+            variant={listed ? 'outline' : 'ghost'}
+            label={artifactLabel(artifact.id, tr)}
+            tooltip={artifactHint(artifact, artifacts, listed, tr)}
+            disabled={first === undefined}
+            onPress={() => {
+              if (more.length > 0) {
+                set(listedArtifact, listed ? null : key)
+              } else if (first !== undefined) {
+                void editFile(ref, first)
+              }
+            }}
+          />
+        )
+      })}
+    </Box>
+  )
+}
+
+function ArtifactFiles({ ref, artifacts, tr }: { ref: ChangeRef; artifacts: ArtifactView[]; tr: Translate }) {
+  const listedKey = read(listedArtifact)
+  const listed = artifacts.find((artifact) => artifact.files.length > 1 && artifactKey(ref, artifact.id) === listedKey)
+  if (!listed) {
+    return null
+  }
+  return (
+    <List label={tr('artifact.filesLabel', { label: artifactLabel(listed.id, tr) })}>
+      {listed.files.map((file) => (
+        <ListItem key={file} icon="file" onPress={() => editFile(ref, file)}>
+          <Text size="sm">{file}</Text>
+        </ListItem>
+      ))}
+    </List>
+  )
+}
+
 function InspectorTab({ value, label, children }: { value: TabId; label: string; children: OrcaNode }) {
   return (
     <Tab value={value} label={label}>
@@ -2032,28 +2115,31 @@ function ActiveTaskCockpit({
 
       <Box key="change-inspector" border background="card" radius="lg" paddingY="md" gap="sm">
         <Box paddingX="sm" gap="xs">
-          <Row justify="between" align="center" gap="xs" wrap>
-            <Text weight="semibold">{task.change}</Text>
-            {task.tasks.total > 0 ? (
-              <Text muted size="xs">{tr('taskCard.tasksProgress', { done: task.tasks.done, total: task.tasks.total, count: task.tasks.total })}</Text>
-            ) : !task.archived ? <Text muted size="xs">{tr('taskCard.noTasksYet')}</Text> : null}
-          </Row>
-          <Row gap="xs" wrap>
-            {task.archived ? <Badge tone="success">{tr('taskCard.archivedBadge')}</Badge> : null}
-            {task.artifacts.map((artifact) => (
-              <Badge key={artifact.id} tone={ARTIFACT_TONE[artifact.status]}>
-                {artifact.status === 'done'
-                  ? `${artifact.id} ✓`
-                  : artifact.status === 'ready'
-                    ? `${artifact.id} •`
-                    : artifact.id}
-              </Badge>
-            ))}
-            {task.childWorkers.length > 0 ? (
-              <Badge tone="accent">{tr('taskCard.workersBadge', { count: task.childWorkers.length })}</Badge>
-            ) : null}
-          </Row>
-          {task.tasks.total > 0 ? <Progress label={tr('taskCard.tasksProgressLabel', { change: task.change })} labelHidden value={progress} /> : null}
+          <Box direction="row" justify="between" align="center" gap="xs">
+            <Box grow minWidth={0}>
+              <Text weight="semibold">{task.change}</Text>
+            </Box>
+            <ArtifactButtons ref={ref} artifacts={task.artifacts} tr={tr} />
+          </Box>
+          <ArtifactFiles ref={ref} artifacts={task.artifacts} tr={tr} />
+          {task.archived || task.childWorkers.length > 0 ? (
+            <Row gap="xs" wrap>
+              {task.archived ? <Badge tone="success">{tr('taskCard.archivedBadge')}</Badge> : null}
+              {task.childWorkers.length > 0 ? (
+                <Badge tone="accent">{tr('taskCard.workersBadge', { count: task.childWorkers.length })}</Badge>
+              ) : null}
+            </Row>
+          ) : null}
+          {task.tasks.total > 0 ? (
+            <Box direction="row" align="center" gap="sm">
+              <Box grow minWidth={0} align="stretch">
+                <Progress label={tr('taskCard.tasksProgressLabel', { change: task.change })} labelHidden value={progress} />
+              </Box>
+              <Box shrink={false}>
+                <Text muted size="xs">{tr('taskCard.tasksProgress', { done: task.tasks.done, total: task.tasks.total, count: task.tasks.total })}</Text>
+              </Box>
+            </Box>
+          ) : null}
           {readyForVerification ? <Text muted size="xs">{tr('taskCard.readyForVerification')}</Text> : null}
           {task.resume ? <Text size="sm">{tr('taskCard.resumePrefix', { resume: task.resume })}</Text> : null}
           <PullRequestsBlock task={task} pending={snap.pullRequestsPending} tr={tr} />

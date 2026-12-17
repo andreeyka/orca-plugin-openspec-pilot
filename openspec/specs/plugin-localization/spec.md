@@ -56,7 +56,15 @@ In Russian UI (`ru`), the system SHALL translate workflow stages compactly for t
 
 #### Scenario: Active Russian task card preserves OpenSpec syntax tokens
 - **WHEN** the active locale is `ru` and the panel renders an active change with artifacts, delta requirements, and a task package declaring `Covers:`, `Files:`, and `Depends on:`
-- **THEN** artifact badges keep `proposal`, `specs`, `design`, `tasks`, delta badges keep `ADDED`/`MODIFIED`/`REMOVED`/`RENAMED`, and task package metadata renders Russian prefixes (`Покрывает:`, `Файлы:`, `Зависит от:`)
+- **THEN** delta badges keep `ADDED`/`MODIFIED`/`REMOVED`/`RENAMED`, and task package metadata renders Russian prefixes (`Покрывает:`, `Файлы:`, `Зависит от:`)
+
+### Requirement: Russian names for planning documents
+In Russian UI (`ru`), the planning document icons SHALL name the standard documents in Russian, while every file name in their tooltips stays as written.
+
+#### Scenario: Planning documents carry Russian names and English file names
+- **WHEN** the active locale is `ru` and the panel renders the document icons of an active change
+- **THEN** the standard documents are named `Описание`, `Требования`, `Решения` and `Задачи`, and an artifact of a custom schema keeps its own id
+- **AND** each tooltip keeps the file name as written, such as `proposal.md`
 
 ### Requirement: English-invariant agent prompts and pointers
 The system SHALL keep all guided procedure commands, built-in prompts (`DEFAULT_PROCEDURES`, `ORCA_OPENSPEC_*_PROMPT`, `translateOpsx`), and `"To chat ↗"` artifact context prefixes (`Regarding openspec/...: `) in English regardless of the active UI locale, while preserving user-typed notes verbatim in any language.

@@ -15,7 +15,7 @@ The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md
 
 #### Scenario: Summary and navigation
 - **WHEN** the panel displays a change with planning artifacts and task progress
-- **THEN** the overall task count appears beside the change name or directly below it at narrow widths, separately from the artifact labels
+- **THEN** the overall task count appears in one row with the task progress bar below the change name, and a change without tasks shows neither
 - **AND** the inspector tabs immediately follow the summary with no list of findings between them
 - **AND** one shared surface contains the summary, tabs, divider and selected content, including on a narrow panel with all four tabs
 - **AND** the count is not repeated on the Tasks tab when space is tight
@@ -87,6 +87,33 @@ The system SHALL present pre-code findings in a non-alarmist localized section (
 - **WHEN** some findings prevent implementation or parallel dispatch
 - **THEN** the user can see the number of findings affecting each restricted action, a brief reason and a way to reach Review from that action
 - **AND** a file overlap or uncommitted parallel plan alone restricts parallel dispatch and leaves otherwise eligible individual work available
+
+### Requirement: Planning document icons beside the change name
+The system SHALL show each planning artifact the schema does not skip as an icon button beside the change name, in place of status labels. An artifact with a listed file SHALL open it in Orca's editor on a press, and one without SHALL be disabled. The worker SHALL take an artifact's files only from its own listing of the change.
+
+#### Scenario: Opening a document from its icon
+- **WHEN** a change has `proposal.md` and the user presses the proposal icon
+- **THEN** Orca's editor opens `proposal.md` of that change
+- **AND** the icon's tooltip names the document and the file it opens
+
+#### Scenario: A document with several files
+- **WHEN** the specs artifact has two or more listed delta files and the user presses its icon
+- **THEN** the files are listed under the change name and each opens on a press
+- **AND** pressing the icon again hides the list
+
+#### Scenario: A document that does not exist yet
+- **WHEN** an artifact is ready or blocked and has no listed file
+- **THEN** its icon is disabled and its tooltip names the file to be created
+- **AND** a blocked artifact's tooltip names the documents it waits for
+
+#### Scenario: A skipped artifact
+- **WHEN** the change's schema skips an artifact
+- **THEN** no icon is shown for it
+
+#### Scenario: Files of an artifact
+- **WHEN** `openspec status` reports an artifact's output pattern inside the change, such as `specs/**/*.md`
+- **THEN** the artifact's files are the listed files of the change that match the pattern
+- **AND** a reported pattern that is absolute or leaves the change is ignored in favour of the conventional file name
 
 ### Requirement: Inputless chat targeting from artifact cards
 The stage action composer SHALL remain separate from artifact pointers. Checkpoints, requirements, design items and task rows with a unique listed file SHALL offer a localized chat action and tooltip to insert a sanitized English reference into an idle terminal without pressing Enter or show a copy-ready block for native chats. Result notices and refusals SHALL use the active locale.

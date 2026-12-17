@@ -140,6 +140,7 @@ export interface WorkspaceSnapshot {
   branch: string | null
   openspecByDefault: boolean
   sessionLocked: boolean
+  lockPending: boolean
   workspaceSealed: boolean
   sealedNotice: string | null
   preflight: PreflightReport | null
@@ -225,12 +226,13 @@ export interface SendMessage {
   locale?: Locale
 }
 
-export interface SendResult {
-  sent: boolean
-  message: string
-  opened?: ChatTarget
-  locked?: boolean
-}
+export type SendResult =
+  | { kind: 'refused'; reason: string; opened?: ChatTarget }
+  | { kind: 'uncertain'; opened?: ChatTarget }
+  | ({ kind: 'confirmed'; lock: 'none' | 'saved' | 'pending' } & (
+      | { delivery: 'accepted' | 'queued'; target: ChatTarget }
+      | { delivery: 'terminal'; target: Extract<MessageTarget, { kind: 'terminal' }> }
+    ))
 
 declare module 'orca' {
   interface PluginRequests {

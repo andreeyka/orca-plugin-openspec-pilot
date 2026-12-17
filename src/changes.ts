@@ -3,7 +3,7 @@ import { DEFAULT_PROCEDURES, type BoardConfig } from './config'
 import { createTranslator, en, type Locale } from './i18n/index'
 import type { CliChangeStatus } from './openspec-cli'
 import type { PreflightReport } from './preflight'
-import { buildDependencyReachability, type Checkpoint, type ParsedChange, type TaskPackage } from './spec-parser'
+import { independentPackages, reviewBlockers, type Checkpoint, type ParsedChange, type TaskPackage } from './spec-parser'
 import type {
   Count,
   PilotStep,
@@ -12,16 +12,6 @@ import type {
   PullRequest,
   Ticket
 } from './protocol'
-
-export interface TaskItem {
-  text: string
-  done: boolean
-}
-
-export interface TaskSection {
-  title: string
-  tasks: TaskItem[]
-}
 
 export interface Entry {
   name: string
@@ -39,10 +29,6 @@ export const MAX_FILES = 200
 const MAX_DEPTH = 6
 const SKIP_SPECS = /^skip_specs:\s*true\s*$/m
 
-const HEADING = /^#{1,6}\s+(.+?)\s*#*\s*$/
-const TASK = /^\s*[-*]\s+\[([ xX])\]\s+(.*)$/
-const WORKFLOW_FOLLOW_UP = /^workflow\s+follow-?up$/i
-
 export const SUPERPOWERS_BLOCK_REASON = en['blockers.superpowers']
 
 const ORCA_OPENSPEC_INIT_PROMPT =
@@ -53,24 +39,6 @@ const ORCA_OPENSPEC_FINISH_PROMPT =
   'Use the orca-openspec skill to verify completion, documentation updates and readiness for {change}, then archive {change} on branch "{branch}" before opening the merge request.'
 
 export const isSkipSpecs = (metadataYaml: string | null): boolean => SKIP_SPECS.test(metadataYaml ?? '')
-
-export function taskSections(markdown: string): TaskSection[] {
-  const sections: TaskSection[] = [{ title: '', tasks: [] }]
-  let skipSection = false
-  for (const line of markdown.split('\n')) {
-    const heading = HEADING.exec(line)
-    const task = TASK.exec(line)
-    if (heading) {
-      skipSection = WORKFLOW_FOLLOW_UP.test(heading[1])
-      if (!skipSection) {
-        sections.push({ title: heading[1], tasks: [] })
-      }
-    } else if (task && !skipSection) {
-      sections[sections.length - 1].tasks.push({ text: task[2].trim(), done: task[1] !== ' ' })
-    }
-  }
-  return sections.filter((section) => section.tasks.length > 0)
-}
 
 // Count the parsed packages, never the raw markdown: progress and the stage
 // must match the task list, which skips fenced examples, HTML comments and the
@@ -88,6 +56,8 @@ export function countTasks(packages: TaskPackage[]): Count {
   }
   return { done, total }
 }
+
+export const allTasksComplete = ({ done, total }: Count): boolean => total > 0 && done === total
 
 const PARAGRAPH_BREAK = /^\s*($|[-*+]\s|\d+\.\s|#|>|```)/
 const MAX_RESUME_LENGTH = 400
@@ -123,7 +93,7 @@ export function ticketOf(change: string, config: BoardConfig): Ticket | null {
 
 export function pilotStepOf(input: {
   archived: boolean
-  isPlanningComplete: boolean
+  status: Pick<CliChangeStatus, 'isPlanningComplete' | 'artifacts'>
   tasks: Count
   pullRequests: PullRequest[] | null
   pullRequestsUnknown: boolean
@@ -131,13 +101,14 @@ export function pilotStepOf(input: {
   if (input.archived) {
     return 'verify-finish'
   }
-  if (!input.isPlanningComplete) {
+  if (!input.status.artifacts.some((artifact) => artifact.status === 'done')) {
+    return 'start'
+  }
+  if (!input.status.isPlanningComplete) {
     return 'build-plan'
   }
-  const prs = input.pullRequests ?? []
-  const hasOpenOrMergedPr = prs.some((pr) => pr.state === 'open' || pr.state === 'merged')
-  const allTicked = input.tasks.total > 0 && input.tasks.done === input.tasks.total
-  if ((allTicked && !input.pullRequestsUnknown) || hasOpenOrMergedPr) {
+  const merged = input.pullRequests?.some((pr) => pr.state === 'merged')
+  if ((allTasksComplete(input.tasks) && !input.pullRequestsUnknown) || merged) {
     return 'verify-finish'
   }
   return input.tasks.done > 0 ? 'apply' : 'review-plan'
@@ -235,20 +206,6 @@ function skillAvailable(preflight: PreflightReport | null, skill: 'new' | 'conti
   return preflight.installedSkills.includes(skill)
 }
 
-function countIndependentOpenPackages(packages: TaskPackage[]): number {
-  const candidates = packages.filter(
-    (pkg) => pkg.parallel && (pkg.tasks.length === 0 || pkg.tasks.some((task) => !task.done))
-  )
-  if (candidates.length < 2) {
-    return 0
-  }
-  const dependsOn = buildDependencyReachability(packages)
-  const hasIndependentPair = candidates.some((a, index) =>
-    candidates.slice(index + 1).some((b) => !dependsOn(a, b) && !dependsOn(b, a))
-  )
-  return hasIndependentPair ? candidates.length : 0
-}
-
 export function emptyStartProcedures(input: {
   hasOpenspecRoot: boolean
   suggestedSlug: string
@@ -293,7 +250,6 @@ export function activeTaskProcedures(input: {
   tasks: Count
   checkpoints: Checkpoint[]
   parsed: ParsedChange
-  planDirty: boolean
   ticket: Ticket | null
   branch: string | null
   config: BoardConfig
@@ -316,16 +272,9 @@ export function activeTaskProcedures(input: {
     agent: input.agent,
     locale: input.locale
   }
-  const blocking = input.checkpoints.find((checkpoint) => checkpoint.blockingApply) ?? null
-  const overlapCheckpoint = input.checkpoints.find((checkpoint) => checkpoint.id.startsWith('parallel-overlap')) ?? null
-  const parallelCount = countIndependentOpenPackages(input.parsed.packages)
-  const parallelBlocker =
-    blocking?.title ??
-    (overlapCheckpoint
-      ? tr('blockers.parallelOverlap')
-      : input.planDirty
-        ? tr('blockers.parallelPlanDirty')
-        : null)
+  const [blocking] = reviewBlockers(input.checkpoints, 'apply')
+  const parallelBlocker = reviewBlockers(input.checkpoints, 'parallel')[0]?.title ?? null
+  const parallelAvailable = !independentPackages(input.parsed.packages).next().done
 
   switch (input.step) {
     case 'start':
@@ -368,7 +317,7 @@ export function activeTaskProcedures(input: {
       const actions: ProcedureAction[] = [
         buildAction({ ...base, id: 'apply', label: tr('procedure.label.startImplementation'), tooltip: tr('procedure.tooltip.startImplementation'), primary: true })
       ]
-      if (parallelCount >= 2) {
+      if (parallelAvailable) {
         actions.push(
           buildAction({
             ...base,
@@ -397,7 +346,7 @@ export function activeTaskProcedures(input: {
           disabledReason: blocking?.title ?? null
         })
       ]
-      if (parallelCount >= 2) {
+      if (parallelAvailable) {
         actions.push(
           buildAction({
             ...base,
@@ -416,25 +365,26 @@ export function activeTaskProcedures(input: {
     }
     case 'verify-finish': {
       const actions: ProcedureAction[] = []
-      const hasOpenTasks = input.tasks.total === 0 || input.tasks.done < input.tasks.total
+      const complete = allTasksComplete(input.tasks)
       if (skillAvailable(input.preflight, 'verify')) {
         actions.push(
-          buildAction({ ...base, id: 'verify', label: tr('procedure.label.verifyAgainstSpecs'), tooltip: tr('procedure.tooltip.verifyAgainstSpecs'), primary: !hasOpenTasks }),
-          buildAction({ ...base, id: 'finish', label: tr('procedure.label.finishAndArchive'), tooltip: tr('procedure.tooltip.finishAndArchive'), primary: hasOpenTasks })
+          buildAction({ ...base, id: 'verify', label: tr('procedure.label.verifyAgainstSpecs'), tooltip: tr('procedure.tooltip.verifyAgainstSpecs'), primary: complete }),
+          buildAction({ ...base, id: 'finish', label: tr('procedure.label.finishAndArchive'), tooltip: tr('procedure.tooltip.finishAndArchive'), primary: !complete })
         )
       } else {
         actions.push(
           buildAction({ ...base, id: 'finish', label: tr('procedure.label.verifyAndArchive'), tooltip: tr('procedure.tooltip.verifyAndArchive'), primary: true })
         )
       }
-      if (hasOpenTasks && input.tasks.total > 0) {
+      if (!complete && input.tasks.total > 0) {
         actions.push(
           buildAction({
             ...base,
             id: 'apply',
             label: tr('procedure.label.continueImplementation'),
             tooltip: tr('procedure.tooltip.continueImplementation'),
-            primary: false
+            primary: false,
+            disabledReason: blocking?.title
           })
         )
       }
@@ -477,24 +427,33 @@ const fileOrder = (a: string, b: string): number => {
   return rank(a) - rank(b) || a.localeCompare(b)
 }
 
+interface ChangeFiles {
+  files: string[]
+  truncated: boolean
+  metadataOnly: boolean
+}
+
 export async function listDirectoryMarkdownFiles(
   files: Files,
   baseDir: string,
   exclude: string[]
-): Promise<{ files: string[]; truncated: boolean }> {
+): Promise<ChangeFiles> {
   const found: string[] = []
   let truncated = false
+  let metadataOnly = false
   const walk = async (relative: string, depth: number): Promise<void> => {
     const entries = await files.list(relative ? `${baseDir}/${relative}` : baseDir)
-    for (const entry of (entries ?? []).slice().sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entries) return
+    const visible = entries.filter(entry => !entry.name.startsWith('.'))
+    if (depth === 0) {
+      metadataOnly = visible.length === 0 && entries.some(entry => entry.name === '.openspec.yaml' && !entry.directory)
+    }
+    for (const entry of visible.sort((a, b) => a.name.localeCompare(b.name))) {
       if (found.length >= MAX_FILES) {
         truncated = true
         return
       }
       const path = relative ? `${relative}/${entry.name}` : entry.name
-      if (entry.name.startsWith('.')) {
-        continue
-      }
       if (entry.directory) {
         if (depth < MAX_DEPTH && !exclude.includes(entry.name)) {
           await walk(path, depth + 1)
@@ -505,7 +464,7 @@ export async function listDirectoryMarkdownFiles(
     }
   }
   await walk('', 0)
-  return { files: found.sort(fileOrder), truncated }
+  return { files: found.sort(fileOrder), truncated, metadataOnly }
 }
 
 export async function listChangeFiles(
@@ -513,6 +472,6 @@ export async function listChangeFiles(
   root: string,
   change: string,
   exclude: string[]
-): Promise<{ files: string[]; truncated: boolean }> {
+): Promise<ChangeFiles> {
   return listDirectoryMarkdownFiles(files, `${changesDir(root)}/${change}`, exclude)
 }

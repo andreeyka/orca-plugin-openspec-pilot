@@ -7,14 +7,36 @@ Displays specifications, design decisions, task packages, review checkpoints and
 ## Requirements
 
 ### Requirement: Structured specification and design card display
-The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md` into structured cards inside a dedicated `Specs` tab alongside `Tasks` (and optional `Agent runs`), omitting any in-panel raw markdown file-picker tab (`Files`) while providing one-click `Open in editor` buttons to open artifacts in Orca's editor.
+The system SHALL parse `proposal.md`, delta files under `specs/`, and `design.md` into structured cards inside a dedicated `Specs` tab alongside `Tasks`, a conditional `Review` tab and optional `Agent runs`, omitting any in-panel raw markdown file-picker tab (`Files`) while providing one-click `Open in editor` buttons to open artifacts in Orca's editor.
 
 #### Scenario: Viewing delta requirements during plan review
 - **WHEN** a change in `build-plan` or `review-plan` contains `specs/webhooks/spec.md` with an `ADDED` requirement and scenarios
 - **THEN** the `Specs` tab opens by default, renders the requirement with its delta badge, collapsible `WHEN`/`THEN` scenarios, linked task count, and `Open in editor` action, and no `Files` tab is rendered in the inspector
 
+#### Scenario: Summary and navigation
+- **WHEN** the panel displays a change with planning artifacts and task progress
+- **THEN** the overall task count appears beside the change name or directly below it at narrow widths, separately from the artifact labels
+- **AND** the inspector tabs immediately follow the summary with no list of findings between them
+- **AND** one shared surface contains the summary, tabs, divider and selected content, including on a narrow panel with all four tabs
+- **AND** the count is not repeated on the Tasks tab when space is tight
+
+#### Scenario: Ready for verification
+- **WHEN** the unsealed workspace displays an active change at Verify & MR with every task in a nonempty list checked
+- **THEN** the summary shows a localized readiness message below the progress bar ("All tasks complete. Ready for verification." in English)
+- **AND** this message stays hidden for earlier stages, empty or partial task lists, archived changes and completed workspaces
+
+#### Scenario: Review appears without taking focus
+- **WHEN** a change with no findings acquires eight findings during refresh
+- **THEN** Review (8) appears after Specs and Tasks without changing the active tab or the workflow stage
+- **AND** the user can still reach Agent runs when spend data exists, including in a narrow panel
+
+#### Scenario: The last finding clears
+- **WHEN** a refresh leaves zero findings, including on the Review plan stage
+- **THEN** the Review tab disappears and no empty findings section occupies space
+- **AND** a valid manual selection stays active, otherwise the panel selects Specs for Start, Build plan and Review plan or Tasks for Implement and Verify & MR
+
 ### Requirement: Task package metadata and parallel worker readiness
-The system SHALL parse `tasks.md` sections with optional `Covers:`, `Files:`, and `Depends on:` metadata lines alongside standard markdown task checkboxes, checking parallel-eligible packages (`Depends on: none`) for overlapping file scopes and uncommitted plan files.
+The system SHALL parse `tasks.md` sections with optional `Covers:`, `Files:`, and `Depends on:` metadata lines alongside standard markdown task checkboxes, checking parallel-eligible packages (`Depends on: none`) for overlapping file scopes and uncommitted plan files. The Tasks tab SHALL display all tasks in one flat list in file order, retaining access to their package metadata.
 
 #### Scenario: Parallel task packages have overlapping file scopes
 - **WHEN** two task sections with `Depends on: none` declare overlapping paths in `Files:` (such as `src/api` and `src/api/client.ts`)
@@ -22,37 +44,79 @@ The system SHALL parse `tasks.md` sections with optional `Covers:`, `Files:`, an
 
 #### Scenario: Plain OpenSpec task list without package metadata
 - **WHEN** `tasks.md` contains standard `- [ ]` checkboxes under headings without `Covers:`, `Files:`, or `Depends on:` lines
-- **THEN** the panel renders every section and checkbox normally without reporting metadata errors
+- **THEN** the panel displays every checkbox from every section in file order without reporting metadata errors or requiring sections to be expanded
+
+#### Scenario: Mixed completion across sections
+- **WHEN** a file contains several sections with completed and open tasks
+- **THEN** the list includes every task exactly once, including completed tasks, with its original number when present, full text and checkbox state
+- **AND** open and completed tasks have distinct read-only shapes with visible contrast in light and dark themes
+- **AND** no section headers, group counters or expand controls stand between the task rows
+- **AND** the user can inspect the relevant coverage, files and dependencies, see live child worker status and open the task file
+- **AND** task pointers remain available and only eligible open tasks can start a reviewed run
+
+#### Scenario: Completed work remains readable
+- **WHEN** a completed or archived change still has a task file
+- **THEN** all tasks are directly visible in order without expanding any groups and the panel does not write checkbox changes to disk
 
 ### Requirement: Calm pre-code review checkpoints
-The system SHALL present pre-code findings in a non-alarmist review section (`Points to review` in English, localized in other supported UI locales) combining `openspec validate --strict` issues, unresolved `Open Questions` bullets, declared capabilities missing spec files, uncovered `ADDED` or `MODIFIED` requirements, and artifact timestamp drift, with localized titles, explanations, and action tooltips while preserving raw CLI validation text verbatim.
-
-#### Scenario: Open question and uncovered requirement before coding
-- **WHEN** `design.md` lists an item under `## Open Questions` and an `ADDED` requirement in `specs/` is not covered by any task in `tasks.md`
-- **THEN** the review section displays neutral/warning cards for both items with localized titles, details, and actions to focus them in chat or reconcile the plan
+The system SHALL present pre-code findings in a non-alarmist localized section (`Points to review` inside `Review (N)` in English) combining `openspec validate --strict` issues, unresolved `Open Questions` bullets, declared capabilities missing spec files, uncovered `ADDED` or `MODIFIED` requirements, and artifact timestamp drift. Raw CLI validation text SHALL stay verbatim.
 
 #### Scenario: Review checkpoints in Russian locale
 - **WHEN** the active UI locale is `ru` and an uncovered requirement or overlapping parallel `Files:` scope exists
 - **THEN** the review section renders Russian headings, checkpoint titles, details, and button tooltips while preserving file paths and requirement names verbatim
 
+#### Scenario: Open question and uncovered requirement before coding
+- **WHEN** `design.md` lists an item under `## Open Questions` and an `ADDED` requirement in `specs/` is not covered by any task in `tasks.md`
+- **THEN** the Review tab shows both findings with their details and eligible actions to focus them in chat or reconcile the plan
+
+#### Scenario: An empty change is ready for its first document
+- **WHEN** the only expected diagnostic on a metadata-only change is the absence of specification deltas
+- **THEN** the panel explains how to start the first document on Start without counting that diagnostic as a finding or opening Review
+- **AND** other errors remain visible and strict validation still governs implementation
+
+#### Scenario: A plan is missing required deltas
+- **WHEN** planning documents exist and strict validation reports missing required deltas
+- **THEN** the finding appears in Review and a blocking error still prevents implementation
+
+#### Scenario: Many advisory findings
+- **WHEN** seven requirements have no task and one finding reports older tasks
+- **THEN** Review (8) groups related findings by kind and shows each group count, with access to every detail and its available actions
+- **AND** these eight findings alone do not disable implementation or occupy the area above Specs or Tasks
+
+#### Scenario: Different restrictions for different actions
+- **WHEN** some findings prevent implementation or parallel dispatch
+- **THEN** the user can see the number of findings affecting each restricted action, a brief reason and a way to reach Review from that action
+- **AND** a file overlap or uncommitted parallel plan alone restricts parallel dispatch and leaves otherwise eligible individual work available
+
 ### Requirement: Inputless chat targeting from artifact cards
-The stage action composer SHALL remain separate from artifact pointers. Cards for checkpoints, requirements, design items, and task sections SHALL offer a localized chat-targeting action (`"To chat ↗"` in English, `"В чат ↗"` in Russian) with a localized tooltip that inserts a sanitized English context prefix into a PTY agent terminal (`enter: false` with focus) or renders a copy-ready `CodeView` block for native Orca chats (`terminalId: null`).
+The stage action composer SHALL remain separate from artifact pointers. Checkpoints, requirements, design items and task rows with a unique listed file SHALL offer a localized chat action and tooltip to insert a sanitized English reference into an idle terminal without pressing Enter or show a copy-ready block for native chats. Result notices and refusals SHALL use the active locale.
 
 #### Scenario: Targeting a spec requirement into the main chat
-- **WHEN** the user presses the chat-targeting action on requirement `Idempotent retries` in `specs/webhooks/spec.md` while a PTY terminal agent is idle
+- **WHEN** the user presses the chat action (`To chat ↗` or `В чат ↗`) on requirement `Idempotent retries` in `specs/webhooks/spec.md` while a PTY terminal agent is idle
 - **THEN** the worker validates the file against the listed change files, verifies the prefix contains no control characters, calls `terminal.sendText` with `enter: false`, and focuses the agent terminal
 
 #### Scenario: Targeting a spec requirement when using an Orca native chat-pane agent
-- **WHEN** the user presses the chat-targeting action on requirement `Idempotent retries` while the selected workspace agent has `terminalId: null`
-- **THEN** the worker validates the file and sanitizes the English prefix, and the panel displays the prepared pointer inside a copy-ready `CodeView` callout with localized title and notice
+- **WHEN** the user presses `"To chat ↗"` on requirement `Idempotent retries` while the selected workspace agent has `terminalId: null`
+- **THEN** the worker validates the file and sanitizes the prefix, and the panel displays the prepared pointer inside a copy-ready `CodeView` callout
 
 #### Scenario: Rejecting a target containing control characters
-- **WHEN** an artifact heading or item passed to the chat-targeting action contains a newline, carriage return, escape sequence, or Unicode line separator
-- **THEN** the worker refuses the request with a localized error and neither sends terminal text nor prepares a chat snippet
+- **WHEN** an artifact heading or item passed to `"To chat ↗"` contains a newline, carriage return, escape sequence, or Unicode line separator
+- **THEN** the worker refuses the request and neither sends terminal text nor prepares a chat snippet
 
 #### Scenario: A reference is prepared during composition
 - **WHEN** a user prepares a reference while a guided message is being drafted
 - **THEN** the reference action leaves the note intact and does not submit the guided message
+
+#### Scenario: No identifiable file for a finding
+- **WHEN** a finding has no existing eligible source file or its source is ambiguous across specifications
+- **THEN** the panel presents the finding without a usable To chat or Open in editor action
+- **AND** the worker refuses unresolved file requests without substituting an arbitrary specification
+- **AND** a separately eligible Reconcile action remains available for review
+
+#### Scenario: A finding targets a specific file
+- **WHEN** a user selects Open in editor or To chat for a finding with a unique listed source file
+- **THEN** the action targets that exact file and the worker rechecks membership in the current change before acting
+- **AND** if the file has disappeared the worker refuses the action without opening another file or preparing a pointer
 
 ### Requirement: Child Orca worker status display
 While a change is in implementation, the `Tasks` view SHALL list any local child Orca workspaces associated with the current task or branch alongside their live agent execution status from Orca.

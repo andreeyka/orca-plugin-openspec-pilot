@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" font-family="Inter, system-ui, sans-serif">
+  <!--
+    Plugin page cover. Source for assets/cover.png (1600×1000), which orca-plugin.json
+    points at: Orca reads PNG, JPEG or WEBP covers, not SVG. Text is set in Inter.
+    The panel mock-up uses invented example data only.
+  -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1322"/>
+      <stop offset="1" stop-color="#0A2230"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="1160" cy="470" r="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#22C55E" stop-opacity="0.28"/>
+      <stop offset="0.55" stop-color="#14B8A6" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#14B8A6" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="16" cy="16" r="1.6" fill="#FFFFFF" fill-opacity="0.07"/>
+    </pattern>
+    <linearGradient id="mark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4ADE80"/>
+      <stop offset="1" stop-color="#16A34A"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="24" stdDeviation="32" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="toastShadow" x="-30%" y="-60%" width="160%" height="220%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000000" flood-opacity="0.4"/>
+    </filter>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1600" height="1000" fill="url(#bg)"/>
+  <rect width="1600" height="1000" fill="url(#dots)"/>
+  <rect width="1600" height="1000" fill="url(#glow)"/>
+
+  <!-- Brand block -->
+  <g transform="translate(120 252)">
+    <rect width="112" height="112" rx="30" fill="url(#mark)"/>
+    <g transform="translate(20 20) scale(3)" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3 L21 7.5 L12 12 L3 7.5 Z" fill="#FFFFFF"/>
+      <path d="M3 12 L12 16.5 L21 12"/>
+      <path d="M3 16.5 L12 21 L21 16.5"/>
+    </g>
+  </g>
+  <text x="114" y="490" font-size="112" font-weight="800" letter-spacing="-3" fill="#FFFFFF">OpenSpec</text>
+  <text x="114" y="610" font-size="112" font-weight="800" letter-spacing="-3" fill="#4ADE80">Pilot</text>
+  <text x="120" y="690" font-size="34" font-weight="500" fill="#A8B5C8">From spec to merge request,</text>
+  <text x="120" y="736" font-size="34" font-weight="500" fill="#A8B5C8">one workspace at a time.</text>
+
+  <!-- Panel mock-up, bleeding off the bottom edge -->
+  <g filter="url(#shadow)">
+    <rect x="820" y="110" width="680" height="960" rx="24" fill="#FFFFFF"/>
+  </g>
+
+  <!-- Panel tab strip -->
+  <g transform="translate(852 128) scale(1)" fill="none" stroke="#64748B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3 L21 7.5 L12 12 L3 7.5 Z"/>
+    <path d="M3 12 L12 16.5 L21 12"/>
+    <path d="M3 16.5 L12 21 L21 16.5"/>
+  </g>
+  <text x="886" y="148" font-size="18" font-weight="600" fill="#334155">OpenSpec Pilot</text>
+  <rect x="820" y="170" width="680" height="1" fill="#E8EDF3"/>
+
+  <!-- Header -->
+  <text x="860" y="226" font-size="32" font-weight="700" letter-spacing="-0.5" fill="#0F172A">add-dark-mode</text>
+  <text x="860" y="259" font-size="17" fill="#64748B">feat/add-dark-mode</text>
+  <rect x="1032" y="241" width="74" height="25" rx="6" fill="#DBEAFE"/>
+  <text x="1069" y="259" font-size="14" font-weight="600" text-anchor="middle" fill="#1D4ED8">PROJ-7</text>
+  <rect x="1352" y="202" width="108" height="31" rx="8" fill="#DBEAFE"/>
+  <text x="1406" y="223" font-size="15" font-weight="600" text-anchor="middle" fill="#1D4ED8">OpenSpec</text>
+
+  <!-- Five-stage stepper: done, done, current (green), next, next -->
+  <rect x="860" y="292" width="110.4" height="10" rx="5" fill="#334155"/>
+  <rect x="982.4" y="292" width="110.4" height="10" rx="5" fill="#334155"/>
+  <rect x="1104.8" y="292" width="110.4" height="10" rx="5" fill="#22C55E"/>
+  <rect x="1227.2" y="292" width="110.4" height="10" rx="5" fill="#E2E8F0"/>
+  <rect x="1349.6" y="292" width="110.4" height="10" rx="5" fill="#E2E8F0"/>
+  <g font-size="15" text-anchor="middle">
+    <text x="915.2" y="330" fill="#334155">1. Start ✓</text>
+    <text x="1037.6" y="330" fill="#334155">2. Build</text>
+    <text x="1037.6" y="350" fill="#334155">plan ✓</text>
+    <text x="1160" y="330" font-weight="600" fill="#15803D">3. Review</text>
+    <text x="1160" y="350" font-weight="600" fill="#15803D">plan</text>
+    <text x="1282.4" y="330" fill="#94A3B8">4. Implement</text>
+    <text x="1404.8" y="330" fill="#94A3B8">5. Verify</text>
+    <text x="1404.8" y="350" fill="#94A3B8">&amp; MR</text>
+  </g>
+
+  <!-- Actions card -->
+  <rect x="860.5" y="380.5" width="599" height="203" rx="16" fill="#F8FAFC" stroke="#E2E8F0"/>
+  <text x="884" y="418" font-size="18" font-weight="600" fill="#0F172A">Review plan actions</text>
+  <rect x="884" y="438" width="184" height="46" rx="10" fill="#0F172A"/>
+  <text x="976" y="467" font-size="17" font-weight="600" text-anchor="middle" fill="#FFFFFF">Review plan</text>
+  <rect x="1080.5" y="438.5" width="143" height="45" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="1152" y="467" font-size="17" font-weight="600" text-anchor="middle" fill="#0F172A">Reconcile</text>
+  <text x="1244" y="467" font-size="17" font-weight="500" fill="#334155">To chat ↗</text>
+  <rect x="884.5" y="500.5" width="551" height="59" rx="10" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="904" y="536" font-size="15" fill="#94A3B8">Add details by typing or dictating (optional)…</text>
+
+  <!-- Points to review -->
+  <rect x="860.5" y="604.5" width="599" height="55" rx="12" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="882" y="639" font-size="17" fill="#D97706">⚠</text>
+  <text x="912" y="638" font-size="16" font-weight="500" fill="#92400E">1 requirement has no covering task yet</text>
+
+  <!-- Inspector tabs -->
+  <text x="860" y="708" font-size="17" font-weight="600" fill="#0F172A">Specs</text>
+  <text x="944" y="708" font-size="17" font-weight="500" fill="#64748B">Tasks 4/9</text>
+  <text x="1056" y="708" font-size="17" font-weight="500" fill="#64748B">Pull request</text>
+  <rect x="860" y="721" width="600" height="1" fill="#E2E8F0"/>
+  <rect x="860" y="719" width="50" height="3" rx="1.5" fill="#0F172A"/>
+
+  <!-- Requirement cards -->
+  <rect x="860.5" y="744.5" width="599" height="95" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <rect x="880" y="764" width="72" height="26" rx="6" fill="#DCFCE7"/>
+  <text x="916" y="782" font-size="13" font-weight="700" text-anchor="middle" fill="#15803D">ADDED</text>
+  <text x="966" y="783" font-size="17" font-weight="600" fill="#0F172A">Theme preference persists</text>
+  <text x="880" y="820" font-size="15" fill="#64748B">Stored per user, restored on launch</text>
+  <rect x="1322" y="802" width="118" height="26" rx="6" fill="#DCFCE7"/>
+  <text x="1381" y="820" font-size="13" font-weight="600" text-anchor="middle" fill="#15803D">covered by 2.1</text>
+
+  <rect x="860.5" y="856.5" width="599" height="95" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <rect x="880" y="876" width="92" height="26" rx="6" fill="#DBEAFE"/>
+  <text x="926" y="894" font-size="13" font-weight="700" text-anchor="middle" fill="#1D4ED8">MODIFIED</text>
+  <text x="986" y="895" font-size="17" font-weight="600" fill="#0F172A">Settings show an appearance section</text>
+  <text x="880" y="932" font-size="15" fill="#64748B">Light, dark or follow the system</text>
+  <rect x="1340" y="914" width="100" height="26" rx="6" fill="#FEF3C7"/>
+  <text x="1390" y="932" font-size="13" font-weight="600" text-anchor="middle" fill="#B45309">no task yet</text>
+
+  <rect x="860.5" y="968.5" width="599" height="95" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <rect x="880" y="988" width="72" height="26" rx="6" fill="#DCFCE7"/>
+  <text x="916" y="1006" font-size="13" font-weight="700" text-anchor="middle" fill="#15803D">ADDED</text>
+</svg>

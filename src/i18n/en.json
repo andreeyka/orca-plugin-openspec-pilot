@@ -327,7 +327,7 @@
   "orcaChat.refused": "Orca refused the message. Check the selected chat and review the draft.",
   "orcaChat.unavailable": "Could not confirm the chat in this workspace. Check the local Orca CLI and refresh.",
   "orcaChat.installAgent": "Install a chat agent in Orca and refresh.",
-  "orcaChat.launchNotConfirmed": "Orca did not confirm a new chat. No message sent. Check the agent’s chat support and refresh.",
+  "orcaChat.launchNotConfirmed": "Could not verify the new chat’s address. No message sent. Refresh the panel and check whether the chat opened.",
   "orcaChat.deliveryNotConfirmed": "Delivery was not confirmed. Check the chat before sending again.",
   "orcaChat.queued": "Message queued in chat.",
   "orcaChat.started": "Chat started.",

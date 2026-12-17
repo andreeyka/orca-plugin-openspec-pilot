@@ -141,6 +141,7 @@ function makeSnapshot(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnap
     openspecByDefault: true,
     sessionLocked: true,
     lockPending: false,
+    matchedBy: null,
     workspaceSealed: false,
     sealedNotice: null,
     preflight: CLEAN_PREFLIGHT,
@@ -204,6 +205,8 @@ interface HostSetup {
   context?: () => ChatContext
   onSend?: (input: SendMessage) => SendResult | Promise<SendResult>
   focusedId?: () => string
+  onBind?: (change: string) => { bound: boolean; message: string }
+  onReset?: () => { reset: boolean; message: string }
 }
 
 function hostWith(options: HostSetup = {}) {
@@ -231,6 +234,14 @@ function hostWith(options: HostSetup = {}) {
       }),
       'workspace.get': (input) => getSnap(input),
       'workspace.pullRequests': (input) => getPrs(input),
+      'workspace.bind': (input) => {
+        dispatched.push({ kind: 'bind', input })
+        return options.onBind?.(input.change) ?? { bound: true, message: `Bound to ${input.change}.` }
+      },
+      'workspace.reset': (input) => {
+        dispatched.push({ kind: 'reset', input })
+        return options.onReset?.() ?? { reset: true, message: 'Binding reset.' }
+      },
       'change.edit': (input) => {
         dispatched.push({ kind: 'edit', input })
         return { opened: true, message: `Opened ${input.path}` }
@@ -334,7 +345,7 @@ test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, 
   assert.equal(view.find({ type: 'Progress', label: '4. Implement completion' })?.props.value, 0)
   assert.ok(view.find({ text: 'Locked to workspace' }))
   await view.press({ label: 'Show workspace details' })
-  assert.ok(view.find({ text: /OpenSpec is permanent/ }))
+  assert.ok(view.find({ text: /OpenSpec is locked in this workspace\. Reset the binding/ }))
   assert.equal(view.find({ text: 'feat/proj-7-dark-mode' })?.props.truncate, false)
   await view.press({ label: 'Collapse workspace details' })
   assert.ok(view.find({ text: 'Next: wire the toggle' }))
@@ -467,13 +478,13 @@ test('blockers lead to Review with the right count and no ambiguous file action'
   await view.unmount()
 })
 
-test('Pre-start Step 0 allows toggling OpenSpec off/on, and locks irreversibly hiding the Switch once a procedure starts', async () => {
+test('Pre-start Step 0 allows toggling OpenSpec off/on, and locks hiding the Switch once a procedure starts', async () => {
   const dispatched: unknown[] = []
   let locked = false
   const makeStep0 = () =>
     makeSnapshot({
       sessionLocked: locked,
-      availableChanges: locked ? [] : ['proj-8-unclaimed'],
+      availableChanges: ['proj-8-unclaimed', 'proj-9-unclaimed'],
       task: null,
       emptyStart: {
         suggestedSlug: 'proj-7-dark-mode',
@@ -546,7 +557,8 @@ test('Pre-start Step 0 allows toggling OpenSpec off/on, and locks irreversibly h
   ])
   assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
   assert.ok(view.find({ type: 'Text', text: '🔒 OpenSpec' }))
-  assert.equal(view.find({ label: 'Bind an existing active change' }), null)
+  // An unclaimed change stays on offer while the locked session has no change yet.
+  assert.ok(view.find({ label: 'Bind an existing active change' }))
 
   await view.unmount()
 })
@@ -879,7 +891,130 @@ test('sealed completed workspace marks all 5 stages done, blocks second change, 
   assert.ok(view.find({ text: 'Archived on branch' }))
   assert.ok(view.find({ text: 'app!29' }))
   assert.equal(view.find({ label: 'Run task 1.2' }), null)
+  // A wrongly sealed workspace is not a dead end.
+  assert.ok(view.find({ type: 'IconButton', label: 'Reset binding' }))
 
+  await view.unmount()
+})
+
+test('a matched change is offered, not locked: Bind asks the worker and the banner goes away', async () => {
+  const dispatched: unknown[] = []
+  let bound = false
+  const view = await mount(panel, {
+    host: hostWith({
+      dispatched,
+      snapshot: () => makeSnapshot(bound ? {} : { sessionLocked: false, matchedBy: 'name' }),
+      onBind: (change) => {
+        bound = true
+        return { bound: true, message: `Bound to ${change}.` }
+      }
+    })
+  })
+  assert.ok(view.find({ type: 'Switch', label: 'OpenSpec' }))
+  assert.equal(view.find({ type: 'IconButton', label: 'Reset binding' }), null)
+  assert.ok(view.find({ type: 'Callout', text: /Not bound yet: proj-7-dark-mode/ }))
+  assert.ok(view.find({ text: /workspace or branch name mentions this change/ }))
+  assert.ok(view.find({ text: 'Start implementation' }))
+
+  await view.press({ type: 'Button', text: 'Bind' })
+  assert.deepEqual(dispatched, [
+    { kind: 'bind', input: { workspaceId: 'w1', change: 'proj-7-dark-mode', locale: 'en' } }
+  ])
+  assert.equal(view.find({ text: /Not bound yet/ }), null)
+  assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
+  assert.ok(view.find({ type: 'Text', text: '🔒 OpenSpec' }))
+  assert.ok(view.find({ text: 'Bound to proj-7-dark-mode.' }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+
+  const russian = await mount(panel, {
+    locale: 'ru',
+    host: hostWith({ snapshot: makeSnapshot({ sessionLocked: false, matchedBy: 'touched' }) })
+  })
+  assert.ok(russian.find({ type: 'Callout', text: /Ещё не привязано: proj-7-dark-mode/ }))
+  assert.ok(russian.find({ text: /единственное изменение, которое затронула ветка/ }))
+  assert.ok(russian.find({ type: 'Button', text: 'Привязать' }))
+  assert.ok(russian.find({ type: 'Button', text: 'Не это изменение' }))
+  await russian.unmount()
+})
+
+test('Not this change resets at once before the lock; a locked workspace asks first and Keep cancels', async () => {
+  const dispatched: unknown[] = []
+  let state: 'matched' | 'bound' | 'start' = 'matched'
+  const startSnap = makeSnapshot({
+    sessionLocked: false,
+    task: null,
+    availableChanges: ['proj-7-dark-mode'],
+    emptyStart: { suggestedSlug: 'proj-7-dark-mode', ticket: null, hasOpenspecRoot: true, procedures: [] }
+  })
+  const view = await mount(panel, {
+    host: hostWith({
+      dispatched,
+      snapshot: () =>
+        state === 'start' ? startSnap : makeSnapshot(state === 'bound' ? {} : { sessionLocked: false, matchedBy: 'name' }),
+      onReset: () => {
+        state = 'start'
+        return { reset: true, message: 'Binding reset.' }
+      },
+      onBind: (change) => {
+        state = 'bound'
+        return { bound: true, message: `Bound to ${change}.` }
+      }
+    })
+  })
+
+  await view.press({ type: 'Button', text: 'Not this change' })
+  assert.deepEqual(dispatched, [{ kind: 'reset', input: { workspaceId: 'w1', locale: 'en' } }])
+  assert.equal(view.find({ text: /Not bound yet/ }), null)
+  assert.ok(view.find({ text: 'Binding reset.' }))
+  assert.ok(view.find({ type: 'Switch', label: 'OpenSpec' }))
+
+  // After the reset the one unclaimed change is offered with a single press.
+  assert.ok(view.find({ type: 'Code', text: 'proj-7-dark-mode' }))
+  assert.equal(view.find({ label: 'Bind an existing active change' }), null)
+  await view.press({ type: 'Button', text: 'Bind' })
+  assert.deepEqual(dispatched[1], {
+    kind: 'bind', input: { workspaceId: 'w1', change: 'proj-7-dark-mode', locale: 'en' }
+  })
+  assert.ok(view.find({ type: 'Text', text: '🔒 OpenSpec' }))
+
+  await view.press({ type: 'IconButton', label: 'Reset binding' })
+  assert.ok(view.find({ type: 'Callout', text: /Detach this workspace from proj-7-dark-mode\?/ }))
+  assert.equal(dispatched.length, 2)
+  await view.press({ type: 'Button', text: 'Keep' })
+  assert.equal(view.find({ text: /Detach this workspace/ }), null)
+  assert.equal(dispatched.length, 2)
+
+  await view.press({ type: 'IconButton', label: 'Reset binding' })
+  await view.press({ type: 'Button', text: 'Reset' })
+  assert.deepEqual(dispatched[2], { kind: 'reset', input: { workspaceId: 'w1', locale: 'en' } })
+  assert.equal(view.find({ text: /Detach this workspace/ }), null)
+  assert.equal(view.find({ type: 'IconButton', label: 'Reset binding' }), null)
+  assert.ok(view.find({ type: 'Switch', label: 'OpenSpec' }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('several unclaimed changes are bound from the Start select, and a refusal is shown without binding', async () => {
+  const dispatched: unknown[] = []
+  const view = await mount(panel, {
+    host: hostWith({
+      dispatched,
+      snapshot: makeSnapshot({
+        sessionLocked: false,
+        task: null,
+        availableChanges: ['proj-8-unclaimed', 'proj-9-unclaimed'],
+        emptyStart: { suggestedSlug: 'proj-7-dark-mode', ticket: null, hasOpenspecRoot: true, procedures: [] }
+      }),
+      onBind: () => ({ bound: false, message: 'That change is not available to this workspace. Refresh the panel.' })
+    })
+  })
+  await view.select({ label: 'Bind an existing active change' }, 'proj-9-unclaimed')
+  assert.deepEqual(dispatched, [
+    { kind: 'bind', input: { workspaceId: 'w1', change: 'proj-9-unclaimed', locale: 'en' } }
+  ])
+  assert.ok(view.find({ text: /not available to this workspace/ }))
+  assert.ok(view.find({ type: 'Switch', label: 'OpenSpec' }))
   await view.unmount()
 })
 

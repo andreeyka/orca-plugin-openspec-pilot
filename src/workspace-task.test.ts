@@ -1,6 +1,7 @@
 import { assert, test } from 'orca/testing'
 import { DEFAULT_CONFIG, parseConfig } from './config'
 import {
+  archivesOfChange,
   belongsToChange,
   isDefaultBaseBranch,
   resolveWorkspaceTask,
@@ -74,72 +75,54 @@ test('belongsToChange matches whole ticket keys and change names, and stripArchi
   assert.equal(stripArchiveDatePrefix('2026-12-17-'), '2026-12-17-')
 })
 
-test('resolveWorkspaceTask honors pre-lock selectedChange once, locks available to that single change, and ignores stale selections', () => {
-  const chosen = resolveWorkspaceTask({
+test('resolveWorkspaceTask keeps a bound change over a name match and falls back to a guess when the bound name never appeared', () => {
+  const bound = resolveWorkspaceTask({
     workspaceName: 'proj-42',
     branch: 'feat/proj-42-webhooks',
-    selectedChange: 'add-dark-mode',
+    lock: { lockedAt: 100, boundChange: 'add-dark-mode', completedChange: null },
     hasOpenspecRoot: true,
     activeChanges: ['proj-42-webhooks', 'add-dark-mode'],
     archivedDirs: [],
     git: { committedPaths: [], dirtyPaths: [] },
     config: ticketConfig
   })
-  assert.deepEqual(chosen, {
+  assert.deepEqual(bound, {
     kind: 'active',
     change: 'add-dark-mode',
     available: ['add-dark-mode'],
+    matchedBy: null,
     sessionLocked: true,
     workspaceSealed: false,
     sealedNotice: null
   })
 
-  // Once boundChange is persisted in lock, selectedChange cannot flip the workspace to another change
-  const locked = resolveWorkspaceTask({
+  // A guided "new" expected one name and the agent created another: the guess
+  // is shown inside the locked session, still waiting to be bound.
+  const expectedNameNeverCreated = resolveWorkspaceTask({
     workspaceName: 'proj-42',
     branch: 'feat/proj-42-webhooks',
-    selectedChange: 'add-dark-mode',
-    lock: { lockedAt: 100, boundChange: 'proj-42-webhooks', completedChange: null },
+    lock: { lockedAt: 100, boundChange: 'proj-42', completedChange: null },
     hasOpenspecRoot: true,
     activeChanges: ['proj-42-webhooks', 'add-dark-mode'],
     archivedDirs: [],
     git: { committedPaths: [], dirtyPaths: [] },
     config: ticketConfig
   })
-  assert.deepEqual(locked, {
+  assert.deepEqual(expectedNameNeverCreated, {
     kind: 'active',
     change: 'proj-42-webhooks',
     available: ['proj-42-webhooks'],
-    sessionLocked: true,
-    workspaceSealed: false,
-    sealedNotice: null
-  })
-
-  const stale = resolveWorkspaceTask({
-    workspaceName: 'proj-42',
-    branch: 'feat/proj-42-webhooks',
-    selectedChange: 'deleted-change',
-    hasOpenspecRoot: true,
-    activeChanges: ['proj-42-webhooks', 'add-dark-mode'],
-    archivedDirs: [],
-    git: { committedPaths: [], dirtyPaths: [] },
-    config: ticketConfig
-  })
-  assert.deepEqual(stale, {
-    kind: 'active',
-    change: 'proj-42-webhooks',
-    available: ['proj-42-webhooks'],
+    matchedBy: 'name',
     sessionLocked: true,
     workspaceSealed: false,
     sealedNotice: null
   })
 })
 
-test('resolveWorkspaceTask binds to matching active change, excludes sibling-claimed changes, and keeps own change with child workers', () => {
+test('resolveWorkspaceTask matches an active change by name without locking, and excludes sibling-claimed changes', () => {
   const exactSlug = resolveWorkspaceTask({
     workspaceName: 'work',
     branch: 'feat/proj-42-webhooks',
-    selectedChange: null,
     siblings: [
       { name: 'proj-42-pkg1', branch: 'feat/proj-42-webhooks-pkg1' },
       { name: 'PROJ-39', branch: 'feat/proj-39-auth' }
@@ -154,7 +137,8 @@ test('resolveWorkspaceTask binds to matching active change, excludes sibling-cla
     kind: 'active',
     change: 'proj-42-webhooks',
     available: ['proj-42-webhooks'],
-    sessionLocked: true,
+    matchedBy: 'name',
+    sessionLocked: false,
     workspaceSealed: false,
     sealedNotice: null
   })
@@ -162,7 +146,6 @@ test('resolveWorkspaceTask binds to matching active change, excludes sibling-cla
   const freshExcludingSibling = resolveWorkspaceTask({
     workspaceName: 'work',
     branch: 'feat/proj-42-webhooks',
-    selectedChange: null,
     siblings: [{ name: 'PROJ-39', branch: 'feat/proj-39-auth' }],
     hasOpenspecRoot: true,
     activeChanges: ['proj-39-auth', 'legacy-cleanup', 'other-task'],
@@ -182,11 +165,10 @@ test('resolveWorkspaceTask binds to matching active change, excludes sibling-cla
   })
 })
 
-test('resolveWorkspaceTask binds sole touched change or sole active change on feature branch, never on base branch', () => {
+test('resolveWorkspaceTask matches the sole touched change and only offers an untouched one, on any branch', () => {
   const touched = resolveWorkspaceTask({
     workspaceName: 'work',
     branch: 'feat/misc-cleanup',
-    selectedChange: null,
     hasOpenspecRoot: true,
     activeChanges: ['alpha-task', 'beta-task'],
     archivedDirs: [],
@@ -197,7 +179,8 @@ test('resolveWorkspaceTask binds sole touched change or sole active change on fe
     kind: 'active',
     change: 'beta-task',
     available: ['beta-task'],
-    sessionLocked: true,
+    matchedBy: 'touched',
+    sessionLocked: false,
     workspaceSealed: false,
     sealedNotice: null
   })
@@ -205,7 +188,6 @@ test('resolveWorkspaceTask binds sole touched change or sole active change on fe
   const ambiguousTouched = resolveWorkspaceTask({
     workspaceName: 'work',
     branch: 'feat/misc-cleanup',
-    selectedChange: null,
     hasOpenspecRoot: true,
     activeChanges: ['alpha-task', 'beta-task'],
     archivedDirs: [],
@@ -217,7 +199,6 @@ test('resolveWorkspaceTask binds sole touched change or sole active change on fe
   const soleFeature = resolveWorkspaceTask({
     workspaceName: 'work',
     branch: 'feat/something-new',
-    selectedChange: null,
     hasOpenspecRoot: true,
     activeChanges: ['add-dark-mode'],
     archivedDirs: [],
@@ -225,10 +206,12 @@ test('resolveWorkspaceTask binds sole touched change or sole active change on fe
     config: DEFAULT_CONFIG
   })
   assert.deepEqual(soleFeature, {
-    kind: 'active',
-    change: 'add-dark-mode',
-    available: ['add-dark-mode'],
-    sessionLocked: true,
+    kind: 'empty',
+    suggestedSlug: 'something-new',
+    ticket: null,
+    inheritedChanges: ['add-dark-mode'],
+    hasOpenspecRoot: true,
+    sessionLocked: false,
     workspaceSealed: false,
     sealedNotice: null
   })
@@ -236,7 +219,6 @@ test('resolveWorkspaceTask binds sole touched change or sole active change on fe
   const soleOnMain = resolveWorkspaceTask({
     workspaceName: 'repo-root',
     branch: 'main',
-    selectedChange: null,
     hasOpenspecRoot: true,
     activeChanges: ['add-dark-mode'],
     archivedDirs: [],
@@ -260,7 +242,6 @@ test('resolveWorkspaceTask seals workspace on branch-archived changes even if ar
   const sealedWithIntruder = resolveWorkspaceTask({
     workspaceName: 'work',
     branch: 'feat/unrelated-name',
-    selectedChange: null,
     hasOpenspecRoot: true,
     activeChanges: ['proj-43-second'],
     archivedDirs: ['2026-12-10-old-work', '2026-12-17-proj-42-webhooks'],
@@ -288,7 +269,6 @@ test('resolveWorkspaceTask seals workspace on branch-archived changes even if ar
   const deletedArchiveFolder = resolveWorkspaceTask({
     workspaceName: 'Proactive spec task',
     branch: 'feat/proactive-spec-task',
-    selectedChange: null,
     hasOpenspecRoot: true,
     activeChanges: [],
     archivedDirs: [],
@@ -309,7 +289,6 @@ test('resolveWorkspaceTask seals workspace on branch-archived changes even if ar
   const specsDeliveredOnly = resolveWorkspaceTask({
     workspaceName: 'PROJ-42',
     branch: 'feat/proj-42-webhooks',
-    selectedChange: null,
     hasOpenspecRoot: true,
     activeChanges: [],
     archivedDirs: [],
@@ -329,7 +308,6 @@ test('resolveWorkspaceTask seals workspace on branch-archived changes even if ar
   const ignoredOnBase = resolveWorkspaceTask({
     workspaceName: 'proj-42-webhooks',
     branch: 'main',
-    selectedChange: null,
     hasOpenspecRoot: true,
     activeChanges: [],
     archivedDirs: ['2026-12-17-proj-42-webhooks'],
@@ -339,11 +317,10 @@ test('resolveWorkspaceTask seals workspace on branch-archived changes even if ar
   assert.equal(ignoredOnBase.kind, 'empty')
 })
 
-test('resolveWorkspaceTask locks Step 0 empty state once Explore/Init lock record exists', () => {
+test('resolveWorkspaceTask locks Step 0 empty state once Explore/Init lock record exists and keeps unclaimed changes on offer', () => {
   const lockedStep0 = resolveWorkspaceTask({
     workspaceName: 'work',
     branch: 'feat/proj-42-webhooks',
-    selectedChange: null,
     lock: { lockedAt: 500, boundChange: null, completedChange: null },
     hasOpenspecRoot: true,
     activeChanges: ['other-b', 'other-a'],
@@ -355,7 +332,7 @@ test('resolveWorkspaceTask locks Step 0 empty state once Explore/Init lock recor
     kind: 'empty',
     suggestedSlug: 'proj-42-webhooks',
     ticket: { key: 'PROJ-42', url: 'https://tracker.example.com/browse/PROJ-42' },
-    inheritedChanges: [],
+    inheritedChanges: ['other-a', 'other-b'],
     hasOpenspecRoot: true,
     sessionLocked: true,
     workspaceSealed: false,
@@ -365,7 +342,6 @@ test('resolveWorkspaceTask locks Step 0 empty state once Explore/Init lock recor
   const uninitialized = resolveWorkspaceTask({
     workspaceName: 'work',
     branch: 'feat/PROJ-99-alerts',
-    selectedChange: null,
     hasOpenspecRoot: false,
     activeChanges: [],
     archivedDirs: [],
@@ -388,7 +364,6 @@ test('resolveWorkspaceTask localizes sealed second-change notice in Russian', ()
   const sealed = resolveWorkspaceTask({
     workspaceName: 'work',
     branch: 'feat/unrelated-name',
-    selectedChange: null,
     hasOpenspecRoot: true,
     activeChanges: ['proj-43-second'],
     archivedDirs: ['2026-12-17-proj-42-webhooks'],
@@ -406,4 +381,121 @@ test('resolveWorkspaceTask localizes sealed second-change notice in Russian', ()
   assert.match(sealed.sealedNotice ?? '', /proj-42-webhooks/)
   assert.match(sealed.sealedNotice ?? '', /proj-43-second/)
   assert.match(sealed.sealedNotice ?? '', /новый воркспейс Orca/)
+})
+
+test('resolveWorkspaceTask stops inferring after a reset: nothing is matched or sealed until a change is bound', () => {
+  const reset = { lockedAt: null, boundChange: null, completedChange: null, resetAt: 900 }
+  const start = {
+    kind: 'empty',
+    suggestedSlug: 'proj-42-webhooks',
+    ticket: { key: 'PROJ-42', url: 'https://tracker.example.com/browse/PROJ-42' },
+    hasOpenspecRoot: true,
+    sessionLocked: false,
+    workspaceSealed: false,
+    sealedNotice: null
+  }
+
+  const nameMatchOffered = resolveWorkspaceTask({
+    workspaceName: 'work',
+    branch: 'feat/proj-42-webhooks',
+    lock: reset,
+    hasOpenspecRoot: true,
+    activeChanges: ['proj-42-webhooks', 'add-dark-mode'],
+    archivedDirs: [],
+    git: { committedPaths: ['openspec/changes/proj-42-webhooks/tasks.md'], dirtyPaths: [] },
+    config: ticketConfig
+  })
+  assert.deepEqual(nameMatchOffered, { ...start, inheritedChanges: ['add-dark-mode', 'proj-42-webhooks'] })
+
+  const historyAndSpecsIgnored = resolveWorkspaceTask({
+    workspaceName: 'work',
+    branch: 'feat/proj-42-webhooks',
+    lock: reset,
+    hasOpenspecRoot: true,
+    activeChanges: [],
+    archivedDirs: ['2026-12-17-proj-42-webhooks'],
+    git: {
+      committedPaths: ['openspec/changes/archive/2026-12-17-proj-42-webhooks/proposal.md', 'openspec/specs/webhooks/spec.md'],
+      dirtyPaths: []
+    },
+    config: ticketConfig
+  })
+  assert.deepEqual(historyAndSpecsIgnored, { ...start, inheritedChanges: [] })
+
+  const boundAfterReset = resolveWorkspaceTask({
+    workspaceName: 'work',
+    branch: 'feat/proj-42-webhooks',
+    lock: { lockedAt: 950, boundChange: 'add-dark-mode', completedChange: null, resetAt: 900 },
+    hasOpenspecRoot: true,
+    activeChanges: ['proj-42-webhooks', 'add-dark-mode'],
+    archivedDirs: [],
+    git: { committedPaths: [], dirtyPaths: [] },
+    config: ticketConfig
+  })
+  assert.equal(boundAfterReset.kind === 'active' && boundAfterReset.change, 'add-dark-mode')
+  assert.equal(boundAfterReset.kind === 'active' && boundAfterReset.matchedBy, null)
+  assert.equal(boundAfterReset.sessionLocked, true)
+
+  const archivedAfterReset = resolveWorkspaceTask({
+    workspaceName: 'work',
+    branch: 'feat/proj-42-webhooks',
+    lock: { lockedAt: 950, boundChange: 'add-dark-mode', completedChange: null, resetAt: 900 },
+    hasOpenspecRoot: true,
+    activeChanges: ['proj-42-webhooks'],
+    archivedDirs: ['2026-12-18-add-dark-mode'],
+    git: { committedPaths: [], dirtyPaths: [] },
+    config: ticketConfig
+  })
+  assert.equal(archivedAfterReset.workspaceSealed, true)
+  assert.equal(archivedAfterReset.kind === 'archived' && archivedAfterReset.change, 'add-dark-mode')
+})
+
+test('resolveWorkspaceTask does not complete a change by an archive that carried its name before the binding', () => {
+  const input = {
+    workspaceName: 'work',
+    branch: 'feat/proj-42-webhooks',
+    hasOpenspecRoot: true,
+    activeChanges: [] as string[],
+    git: { committedPaths: ['openspec/changes/archive/2026-12-01-proj-42-webhooks/proposal.md'], dirtyPaths: [] },
+    config: ticketConfig
+  }
+  const lock = {
+    lockedAt: 950,
+    boundChange: 'proj-42-webhooks',
+    completedChange: null,
+    resetAt: 900,
+    ignoredArchives: ['2026-12-01-proj-42-webhooks']
+  }
+  assert.deepEqual(archivesOfChange('proj-42-webhooks', ['2026-11-02-other', '2026-12-01-proj-42-webhooks'], input.git), [
+    '2026-12-01-proj-42-webhooks'
+  ])
+  assert.deepEqual(archivesOfChange('proj-42-webhooks', [], input.git), ['2026-12-01-proj-42-webhooks'])
+
+  // The change is expected but not created yet. Its namesake from an earlier
+  // round is in the archive and must not seal the workspace again.
+  const waiting = resolveWorkspaceTask({ ...input, lock, archivedDirs: ['2026-12-01-proj-42-webhooks'] })
+  assert.equal(waiting.kind, 'empty')
+  assert.equal(waiting.sessionLocked, true)
+
+  const withoutTheNote = resolveWorkspaceTask({
+    ...input,
+    lock: { ...lock, ignoredArchives: [] },
+    archivedDirs: ['2026-12-01-proj-42-webhooks']
+  })
+  assert.equal(withoutTheNote.workspaceSealed, true)
+
+  const archivedAgain = resolveWorkspaceTask({
+    ...input,
+    lock,
+    archivedDirs: ['2026-12-01-proj-42-webhooks', '2026-12-18-proj-42-webhooks']
+  })
+  assert.deepEqual(archivedAgain, {
+    kind: 'archived',
+    change: 'proj-42-webhooks',
+    archiveDir: 'archive/2026-12-18-proj-42-webhooks',
+    available: [],
+    sessionLocked: true,
+    workspaceSealed: true,
+    sealedNotice: null
+  })
 })

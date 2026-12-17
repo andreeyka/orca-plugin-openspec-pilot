@@ -52,7 +52,7 @@ The system SHALL parse `tasks.md` sections with optional `Covers:`, `Files:`, an
 - **AND** open and completed tasks have distinct read-only shapes with visible contrast in light and dark themes
 - **AND** no section headers, group counters or expand controls stand between the task rows
 - **AND** the user can inspect the relevant coverage, files and dependencies, see live child worker status and open the task file
-- **AND** task pointers remain available and only eligible open tasks can start a reviewed run
+- **AND** task pointers remain available and only eligible open tasks can start a run
 
 #### Scenario: Completed work remains readable
 - **WHEN** a completed or archived change still has a task file
@@ -126,11 +126,17 @@ While a change is in implementation, the `Tasks` view SHALL list any local child
 - **THEN** the `Tasks` tab displays each child workspace's name and current status (`working`, `permission`, `done`, `active`, or `inactive`)
 
 ### Requirement: Reviewable inspector actions
-The inspector SHALL open the shared action composer for reconciliation and single-task actions. Submission SHALL use the current destination, the active change and an eligible action or open task.
+The inspector SHALL send reconciliation and single-task actions under the same rules as stage actions: on the first press where no review is required, otherwise through the shared action composer. Submission SHALL use the current destination, the active change and an eligible action or open task. A first-press outcome SHALL also appear beside the button that sent it.
 
 #### Scenario: Reconcile from a checkpoint
 - **WHEN** the user selects an available `Reconcile` action from a review checkpoint
-- **THEN** the prepared message uses the change's update instruction and awaits explicit submission
+- **THEN** the message uses the change's update instruction and goes to an open destination at once, or awaits explicit submission where review is required
+- **AND** after a first-press send the outcome appears under the `Reconcile` button
+
+#### Scenario: Running a single task during implementation
+- **WHEN** the change is on Implement, a chat is open and the user presses the run button of an open task
+- **THEN** the task instruction is sent on the first press and the row shows the outcome
+- **AND** on Review plan the same button opens the composer, because it starts implementation
 
 #### Scenario: A plan error blocks implementation
 - **WHEN** a blocking review issue prevents implementation

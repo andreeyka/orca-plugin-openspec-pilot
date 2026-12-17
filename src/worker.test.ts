@@ -115,7 +115,7 @@ interface SetupOptions {
   tree?: Record<string, string>
   // A mapped copy of the record type: storage takes JSON, which an interface is not.
   storage?: Record<string, Pick<WorkspaceLockRecord, keyof WorkspaceLockRecord>>
-  settings?: Record<string, boolean>
+  settings?: Record<string, boolean | string>
   commandResponder?: (command: string, args: string[]) => string | null
   extraWorkspaces?: {
     id: string
@@ -375,7 +375,9 @@ test('a live panel follows a single change from locked Start to the last task wi
     assert.ok(view.find({ text: 'Start actions' }))
     assert.equal(view.find({ text: 'Start ✓' }), null)
     assert.deepEqual(tabs(), ['Specs', 'Tasks'])
-    await view.press({ text: 'Next artifact: proposal' })
+    // A stage action would leave at once here, so the note goes in through the composer.
+    await view.press({ text: 'Add instructions…' })
+    assert.ok(view.find({ text: 'Selected action · Next artifact: proposal' }))
     await view.type(field, 'Keep accessible colors')
     tree[`${CHANGE}/proposal.md`] = PROPOSAL_MD
     await refresh()
@@ -414,13 +416,18 @@ test('a live panel follows a single change from locked Start to the last task wi
     assert.equal(view.valueOf(inspector), 'tasks')
     assert.deepEqual(taskMarks(), ['✓', '☐'])
     assert.equal(view.find(readiness), null)
+    // Once implementation runs, continuing it needs no review: the first press sends.
+    await view.press({ text: 'Continue implementation' })
+    assert.ok(view.find({ text: 'Continue implementation · Sent to terminal.' }))
+    assert.equal(view.find(field), null)
+    assert.equal(host.callsOf('terminal.sendText').length, 2)
     tree[tasksFile] = tree[tasksFile].replace('[ ] 1.2', '[x] 1.2')
     await refresh()
     assert.ok(view.find({ text: 'Verify & MR actions' }))
     assert.ok(view.find({ text: '2 of 2 tasks' }))
     assert.deepEqual(taskMarks(), ['✓', '✓'])
     assert.ok(view.find(readiness))
-    assert.equal(host.callsOf('terminal.sendText').length, 1)
+    assert.equal(host.callsOf('terminal.sendText').length, 2)
     assert.equal(runs.filter(row => row[2] === 'send').length, 0)
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.refusals, [])
@@ -951,6 +958,145 @@ test('new chat launches once and sends exactly the preview as one argument to it
   ])
   assert.equal((await worker.request('workspace.get', { agent: 'pi' })).sessionLocked, true)
   assert.deepEqual(host.callsOf('terminal.sendText'), [])
+  await worker.deactivate()
+})
+
+const MODEL_LISTING = response({ agent: 'pi', origin: 'provider', models: [
+  { id: 'pi/fast', label: 'Pi Fast', isDefault: true, efforts: [] },
+  { id: 'pi/deep', label: 'Pi Deep', isDefault: false, efforts: [
+    { value: 'low', label: 'Low' }, { value: 'high', label: 'High' }, 'max', { value: 'low', label: 'Again' }, { label: 'No value' }
+  ] },
+  { id: 'pi/deep', label: 'Listed twice' },
+  { id: 'pi/\u001b[2J', label: 'Control character' },
+  { id: '  ', label: 'Blank' },
+  { label: 'No id' },
+  { id: 'pi/bare' }
+] })
+
+function modelSetup(listing: string | null, launch: string | null = LAUNCHED) {
+  return setUp({
+    noAgent: true,
+    tree: FRESH_TREE,
+    commandResponder: (cmd, args) => {
+      if (args[0] !== 'agent') return defaultResponder(cmd, args)
+      switch (args[1]) {
+        case 'list': return response({ agents: [], truncated: false })
+        case 'installed': return response({ agents: [{ id: 'pi', name: 'Pi', default: true }] })
+        case 'models': return listing
+        case 'launch': return launch
+        case 'send': return accepted('created')
+        default: return null
+      }
+    }
+  })
+}
+
+test('the models of an installed agent are listed once, cleaned, and offered only before a chat exists', async () => {
+  const { host, main, runs } = modelSetup(MODEL_LISTING)
+  const worker = await mountWorker(main, { host })
+  const expected = [
+    { id: 'pi/fast', label: 'Pi Fast', preferred: true, efforts: [] },
+    { id: 'pi/deep', label: 'Pi Deep', preferred: false, efforts: [
+      { id: 'low', label: 'Low' }, { id: 'high', label: 'High' }, { id: 'max', label: 'max' }
+    ] },
+    { id: 'pi/bare', label: 'pi/bare', preferred: false, efforts: [] }
+  ]
+  assert.deepEqual(await worker.request('chat.models', { workspaceId: 'w1', agent: 'pi' }), { models: expected })
+  assert.deepEqual(await worker.request('chat.models', { workspaceId: 'w1', agent: 'pi' }), { models: expected })
+  assert.deepEqual(runs.filter((row) => row[2] === 'models').map((row) => row.slice(1)), [
+    ['agent', 'models', '--agent', 'pi', '--worktree', 'path:/work/app', '--environment', 'local', '--json']
+  ])
+  // An agent Orca did not list as installed, or another workspace, is never passed to the CLI.
+  assert.deepEqual(await worker.request('chat.models', { workspaceId: 'w1', agent: '--help' }), { models: null })
+  assert.deepEqual(await worker.request('chat.models', { workspaceId: 'other', agent: 'pi' }), { models: null })
+  assert.equal(runs.filter((row) => row[2] === 'models').length, 1)
+  await worker.deactivate()
+
+  for (const listing of [
+    null,
+    'incomplete JSON',
+    response({ models: [] }),
+    response({ models: 'none' }),
+    JSON.stringify({ ok: false, error: { code: 'capability_unsupported' } })
+  ]) {
+    const empty = modelSetup(listing)
+    const other = await mountWorker(empty.main, { host: empty.host })
+    assert.deepEqual(await other.request('chat.models', { workspaceId: 'w1', agent: 'pi' }), { models: null })
+    await other.deactivate()
+  }
+
+  // With a chat open nothing can be launched, so no listing is read.
+  const open = setUp({ terminalId: null, tree: FRESH_TREE })
+  const busy = await mountWorker(open.main, { host: open.host })
+  assert.deepEqual(await busy.request('chat.models', { workspaceId: 'w1', agent: 'claude' }), { models: null })
+  assert.equal(open.runs.some((row) => row[2] === 'models'), false)
+  await busy.deactivate()
+})
+
+test('a new chat launches with a listed model and effort, and anything unlisted starts nothing', async () => {
+  const { host, main, runs } = modelSetup(MODEL_LISTING)
+  const worker = await mountWorker(main, { host })
+  const launches = () => runs.filter((row) => row[2] === 'launch').map((row) => row.slice(7))
+  for (const target of [
+    { kind: 'new', agent: 'pi', model: 'pi/unknown' },
+    { kind: 'new', agent: 'pi', model: 'pi/deep', effort: 'extreme' },
+    { kind: 'new', agent: 'pi', model: 'pi/fast', effort: 'high' },
+    { kind: 'new', agent: 'pi', effort: 'high' },
+    { kind: 'new', agent: 'pi', model: '--focus' }
+  ] as const) {
+    const refused = await worker.request('message.send', { ...NEW_PROMPT, target })
+    assert.equal(refused.kind, 'refused')
+    assert.match(refused.reason, /model or reasoning effort is no longer available/)
+  }
+  assert.deepEqual(launches(), [])
+  assert.equal(host.data().storage['workspace-lock:w1'], undefined)
+
+  const sent = await worker.request('message.send', {
+    ...NEW_PROMPT, target: { kind: 'new', agent: 'pi', model: 'pi/deep', effort: 'high' }
+  })
+  assert.equal(sent.kind, 'confirmed')
+  assert.deepEqual(launches(), [
+    ['--surface', 'chat', '--focus', '--model=pi/deep', '--effort=high', '--environment', 'local', '--json']
+  ])
+  assert.equal(runs.filter((row) => row[2] === 'models').length, 1)
+  await worker.deactivate()
+
+  // A model alone is enough, and without a listing only the agent's own default can start.
+  const alone = modelSetup(MODEL_LISTING)
+  const second = await mountWorker(alone.main, { host: alone.host })
+  await second.request('message.send', { ...NEW_PROMPT, target: { kind: 'new', agent: 'pi', model: 'pi/fast' } })
+  assert.deepEqual(alone.runs.find((row) => row[2] === 'launch')?.slice(7),
+    ['--surface', 'chat', '--focus', '--model=pi/fast', '--environment', 'local', '--json'])
+  await second.deactivate()
+
+  const unlisted = modelSetup(null)
+  const third = await mountWorker(unlisted.main, { host: unlisted.host })
+  assert.equal((await third.request('message.send', {
+    ...NEW_PROMPT, target: { kind: 'new', agent: 'pi', model: 'pi/fast' }
+  })).kind, 'refused')
+  assert.equal((await third.request('message.send', NEW_PROMPT)).kind, 'confirmed')
+  assert.equal(unlisted.runs.filter((row) => row[2] === 'launch').length, 1)
+  await third.deactivate()
+})
+
+test('the review setting reaches the panel and anything unrecognised means irreversible actions only', async () => {
+  for (const { settings, expected } of [
+    { settings: undefined, expected: 'irreversible' },
+    { settings: { confirmBeforeSend: 'never' }, expected: 'never' },
+    { settings: { confirmBeforeSend: 'always' }, expected: 'always' },
+    { settings: { confirmBeforeSend: 'sometimes' }, expected: 'irreversible' },
+    { settings: { confirmBeforeSend: true }, expected: 'irreversible' }
+  ] as const) {
+    for (const tree of [TREE, FRESH_TREE]) {
+      const { host, main } = setUp({ settings, tree })
+      const worker = await mountWorker(main, { host })
+      assert.equal((await worker.request('workspace.get', undefined)).confirmBeforeSend, expected)
+      await worker.deactivate()
+    }
+  }
+  const { host, main } = setUp({ unfocused: true })
+  const worker = await mountWorker(main, { host })
+  assert.equal((await worker.request('workspace.get', undefined)).confirmBeforeSend, 'irreversible')
   await worker.deactivate()
 })
 

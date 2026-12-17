@@ -5,6 +5,8 @@ import type { Ticket } from './protocol'
 const LINE_SEPARATORS = String.fromCharCode(0x2028, 0x2029)
 const CONTROL = new RegExp(`[\\u0000-\\u001f\\u007f-\\u009f${LINE_SEPARATORS}]`)
 
+export const hasControlCharacter = (value: string): boolean => CONTROL.test(value)
+
 export type OpsxCommand =
   | 'explore'
   | 'new'

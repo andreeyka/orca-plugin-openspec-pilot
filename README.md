@@ -27,9 +27,16 @@ archive, and pull or merge request tracking.
   back on in the same conversation. The switch gives way to the **OpenSpec** lock when
   Orca accepts the first guided message sent from the panel, or when you bind a change.
   Drafting, cancelling and sending a Free chat message leave the switch available.
-- **Review before sending.** Stage actions, **Reconcile** and individual task buttons
-  open a composer. Type or dictate optional instructions and expand **What the agent
-  will receive** to review the combined message. **Cancel action** discards the draft.
+- **One press sends. Review where it counts.** With a chat or terminal open, a stage
+  action, **Reconcile** or a task button sends its instruction on the first press. The
+  actions card names what went out and how it ended. A composer opens first for what
+  is hard to take back: the first guided message of a workspace, which locks it, the
+  start of implementation, **Dispatch parallel workers** and **Finish & archive**. It
+  also opens when a new chat would start and when the action cannot be sent yet.
+  **Add instructions…** opens the composer for the stage's main action. There you type
+  or dictate a note and expand **What the agent will receive** to read the combined
+  message. **Cancel action** discards the draft. **Review before sending**
+  (`confirmBeforeSend`) in the plugin's settings changes this to **Always** or **Never**.
   When a plan error blocks implementation, individual task buttons are blocked too.
   Use **Reconcile** if available, then refresh the plan.
   **To chat ↗** keeps its separate behavior. It prepares a copyable reference for
@@ -50,25 +57,36 @@ After locking, the header shows a lock next to **OpenSpec**. Use the branch
 control to expand the workspace name, branch and lock explanation. The ✕ beside
 the lock resets the binding after a confirmation. Refresh remains available separately. A locked workspace can still be on **Start**.
 
-1. With no agent open, choose an installed agent and press **Start chat** after
-   composing. Orca must return a native chat handle before the panel sends any text.
-   If the agent opens in a terminal instead, the draft stays in the panel.
-2. With one open native chat, **Send to chat** continues that conversation. If the
-   agent is busy, Orca queues the message. With multiple chats, the selector above
-   the header remembers the chosen session in that workspace. Orca 1.4.312 exposes
-   the focused workspace but does not tell plugins which chat tab is selected.
-   Check the selector when changing tabs. The panel never guesses from activity.
-3. With terminal agents only, select an idle terminal and press **Send to terminal**.
-   Terminal input must fit on one line. Native chats accept line breaks.
-4. The actions card reports acceptance, a queued message or a refusal. A new chat
-   needs its own matching session receipt. Opening it alone leaves the draft intact.
-   Acceptance clears the draft. It does not mean that the agent finished the task.
-5. If confirmation is missing, check the chat or terminal before trying again.
+1. With no agent open, choose an installed agent. Every action opens the composer,
+   and **Start chat** launches the chat with it. Orca must return a native chat handle
+   before the panel sends any text. If the agent opens in a terminal instead, the
+   draft stays in the panel.
+2. **Model** and **Reasoning effort** appear above the actions when Orca lists models
+   for that agent. They apply to the chat you are about to start and are remembered
+   for the next one. **Default** leaves the choice to the agent. The worker passes
+   only a model and an effort from its own listing. Orca offers no way to change the
+   model of a chat that is already open, so the panel offers none either.
+3. With one open native chat, an action goes to that conversation, on the first press
+   or through **Send to chat** in the composer. If the agent is busy, Orca queues the
+   message. With multiple chats, the selector above the header remembers the chosen
+   session in that workspace. Orca 1.4.312 exposes the focused workspace but does not
+   tell plugins which chat tab is selected. Check the selector when changing tabs.
+   The panel never guesses from activity.
+4. With terminal agents only, select an idle terminal. An action goes there on the
+   first press or through **Send to terminal**. A busy terminal receives nothing: the
+   press opens the composer and the card says why. Terminal input must fit on one
+   line. Native chats accept line breaks.
+5. The actions card reports acceptance, a queued message or a refusal, and names the
+   action after a first-press send. A task row and **Reconcile** repeat the outcome
+   beside the button. A new chat needs its own matching session receipt. Opening it
+   alone leaves the draft intact. Acceptance clears the draft. It does not mean that
+   the agent finished the task.
+6. If confirmation is missing, check the chat or terminal before trying again.
    The panel keeps the note through refresh and never retries delivery automatically.
    A closed destination requires an explicit choice. If the change, stage or
    instruction changes, review the saved text and select a current action before
    submitting. Drafts stay in memory only while this workspace is open in the panel.
-6. A separate storage warning means the lock remains in memory. **Refresh** retries
+7. A separate storage warning means the lock remains in memory. **Refresh** retries
    saving the lock without sending the message again. The panel does not monitor
    messages typed in Orca's own composer.
 
@@ -155,7 +173,8 @@ orca plugin install andreeyka/orca-plugin-openspec-pilot
 The trusted worker requests workspace access, agent status and launch, terminal
 text delivery, and plugin-owned settings and storage. It runs the local Orca CLI
 (`ORCA_CLI_COMMAND`, otherwise `orca-ide` on Linux or `orca` elsewhere) with
-`agent list`, `agent installed`, `agent launch --surface chat` and `agent send`.
+`agent list`, `agent installed`, `agent models`, `agent launch --surface chat` and
+`agent send`.
 For the version card it also runs `plugin list` and, on request, `plugin update`, and
 reads version tags with `git ls-remote`.
 Text travels as a command-line argument and may be visible to other processes

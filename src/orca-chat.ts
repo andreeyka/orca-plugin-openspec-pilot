@@ -1,10 +1,15 @@
+import { hasControlCharacter } from './apply'
 import { createTranslator, type Locale } from './i18n/index'
 import { isRecord, parseJsonObject } from './json'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AgentState, ChatContext, ChatTarget, NewChatTarget, OpenSession, SendResult } from './protocol'
+import type { AgentModel, AgentState, ChatContext, ChatTarget, NewChatTarget, OpenSession, SendResult } from './protocol'
 import type { Runner } from './pull-requests'
 
 const SESSION_PREFIX = 'orca_session_id:'
+// Orca waits for the provider on the first listing; the panel keeps working meanwhile.
+const MODELS_TIMEOUT_MS = 60_000
+// A panel Select refuses more than 500 options.
+const MAX_MODELS = 200
 export const ORCA_CLI = process.env.ORCA_CLI_COMMAND || (process.platform === 'linux' ? 'orca-ide' : 'orca')
 
 interface LocalWorkspace {
@@ -92,6 +97,31 @@ export async function chatContext(
     : { kind: 'unavailable', problem: tr('orcaChat.installAgent') }
 }
 
+const cleanText = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() !== '' && !hasControlCharacter(value) ? value : null
+
+// The models and reasoning efforts an agent takes at launch. Null when the agent takes
+// no model there, the provider listed none or the listing did not arrive in time.
+export async function agentModels(run: Runner, workspace: LocalWorkspace, agent: string): Promise<AgentModel[] | null> {
+  const { result } = await agentCommand(run, workspace, ['models', '--agent', agent, ...scope(workspace)], MODELS_TIMEOUT_MS)
+  if (!Array.isArray(result?.models)) return null
+  const models: AgentModel[] = []
+  const seen = new Set<string>()
+  for (const row of result.models) {
+    const id = isRecord(row) ? cleanText(row.id) : null
+    if (!isRecord(row) || !id || seen.has(id) || models.length === MAX_MODELS) continue
+    seen.add(id)
+    const efforts: AgentModel['efforts'] = []
+    for (const entry of Array.isArray(row.efforts) ? row.efforts : []) {
+      const value = cleanText(isRecord(entry) ? entry.value : entry)
+      if (!value || efforts.some((known) => known.id === value)) continue
+      efforts.push({ id: value, label: (isRecord(entry) ? cleanText(entry.label) : null) ?? value })
+    }
+    models.push({ id, label: cleanText(row.label) ?? id, preferred: row.isDefault === true, efforts })
+  }
+  return models.length ? models : null
+}
+
 export async function sendToChat(
   run: Runner,
   workspace: LocalWorkspace,
@@ -104,8 +134,12 @@ export async function sendToChat(
   if (target.kind === 'new') {
     // Orca can fall back to a terminal. Keep user input out of the launch until
     // the host confirms a structured chat handle.
+    // The handler matched both against the worker's own listing; `=` keeps a value from reading as a flag.
+    const options = target.model
+      ? [`--model=${target.model}`, ...(target.effort ? [`--effort=${target.effort}`] : [])]
+      : []
     const { result: launch } = await agentCommand(run, workspace, [
-      'launch', ...scope(workspace), '--agent', target.agent, '--surface', 'chat', '--focus'
+      'launch', ...scope(workspace), '--agent', target.agent, '--surface', 'chat', '--focus', ...options
     ], 20_000)
     const outcome = launch?.outcome
     if (!isRecord(outcome) || outcome.kind !== 'structured' || typeof outcome.handle !== 'string' ||

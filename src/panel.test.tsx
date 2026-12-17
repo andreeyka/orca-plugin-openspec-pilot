@@ -1,7 +1,7 @@
 import { assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
 import type {
-  ActiveTaskView, ChatContext, ChatTarget, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
+  ActiveTaskView, AgentModel, ChatContext, ChatTarget, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
   Spend, WorkspaceQueryInput, WorkspaceSnapshot
 } from './protocol'
 
@@ -139,6 +139,8 @@ function makeSnapshot(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnap
     workspaceName: 'PROJ-7',
     branch: 'feat/proj-7-dark-mode',
     openspecByDefault: true,
+    // Most tests here exercise the composer and its draft; the first-press tests opt out.
+    confirmBeforeSend: 'always',
     sessionLocked: true,
     lockPending: false,
     matchedBy: null,
@@ -209,6 +211,8 @@ interface HostSetup {
   onReset?: () => { reset: boolean; message: string }
   version?: (input?: PluginVersionInput) => PluginVersionView
   update?: () => { started: boolean; message: string }
+  models?: (agent: string) => AgentModel[] | null
+  modelRequests?: string[]
 }
 
 function hostWith(options: HostSetup = {}) {
@@ -234,6 +238,10 @@ function hostWith(options: HostSetup = {}) {
           }]
         }
       }),
+      'chat.models': ({ agent }) => {
+        options.modelRequests?.push(agent)
+        return { models: options.models?.(agent) ?? null }
+      },
       'workspace.get': (input) => getSnap(input),
       'workspace.pullRequests': (input) => getPrs(input),
       'workspace.bind': (input) => {
@@ -1830,3 +1838,290 @@ test('the version card speaks Russian', async () => {
   assert.ok(view.find({ type: 'Link', text: 'Открыть v1.4.0 на GitHub' }))
   await view.unmount()
 })
+
+const IMPLEMENT_PROCEDURES: ActiveTaskView['procedures'] = [
+  { id: 'apply', label: 'Continue implementation', primary: true, disabledReason: null,
+    previewCommand: '/openspec-apply-change proj-7-dark-mode' },
+  { id: 'parallel', label: 'Dispatch parallel workers', primary: false, disabledReason: null,
+    previewCommand: 'Dispatch the independent packages of proj-7-dark-mode' },
+  { id: 'update', label: 'Reconcile plan', primary: false, disabledReason: null,
+    previewCommand: '/openspec-update-change proj-7-dark-mode' }
+]
+
+const implementing = (confirmBeforeSend: WorkspaceSnapshot['confirmBeforeSend'] = 'irreversible') =>
+  makeSnapshot({ confirmBeforeSend, task: makeTask({ step: 'apply', procedures: IMPLEMENT_PROCEDURES }) })
+
+const CHAT = { kind: 'chat', agent: 'claude', sessionId: 'sess-42' } as const
+
+test('a stage action or task goes to the open chat on the first press and names what was sent', async () => {
+  const dispatched: unknown[] = []
+  const view = await mount(panel, { host: hostWith({ dispatched, terminalId: null, snapshot: implementing() }) })
+  assertZeroTextInputsAndNoFilesTab(view)
+
+  await view.press({ text: 'Continue implementation' })
+  assert.deepEqual(dispatched, [{
+    kind: 'procedure', input: {
+      workspaceId: 'w1', target: CHAT, intent: { kind: 'procedure', change: 'proj-7-dark-mode', procedure: 'apply' },
+      command: '/openspec-apply-change proj-7-dark-mode', note: '', locale: 'en'
+    }
+  }])
+  assert.equal(view.find({ text: 'Continue implementation · Sent to chat.' })?.props.tone, 'success')
+  assert.equal(view.find({ text: /^Selected action/ }), null)
+  assertZeroTextInputsAndNoFilesTab(view)
+
+  assert.equal(view.find({ label: 'Run task 1.2' })?.props.tooltip, 'Send this single task to the agent for implementation')
+  await view.press({ label: 'Run task 1.2' })
+  assert.deepEqual(dispatched[1], {
+    kind: 'task', input: {
+      workspaceId: 'w1', target: CHAT, intent: { kind: 'task', change: 'proj-7-dark-mode', task: '1.2 wire the toggle' },
+      command: '/openspec-apply-change proj-7-dark-mode only task 1.2 wire the toggle', note: '', locale: 'en'
+    }
+  })
+  assert.ok(view.find({ type: 'Card', text: /Task 1\.2 · Sent to chat\./ }))
+  // The row itself reports the outcome, since the actions card can be scrolled away.
+  assert.equal(view.findAll({ type: 'Text', text: 'Sent to chat.' }).length, 1)
+  assertZeroTextInputsAndNoFilesTab(view)
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('irreversible actions still open the composer, and Add instructions opens it for any other', async () => {
+  const dispatched: unknown[] = []
+  const view = await mount(panel, { host: hostWith({ dispatched, terminalId: null, snapshot: implementing() }) })
+  const field = { label: 'Additional instructions' }
+
+  await view.press({ text: 'Dispatch parallel workers' })
+  assert.ok(view.find({ text: 'Selected action · Dispatch parallel workers' }))
+  assert.ok(view.find(field))
+  assert.deepEqual(dispatched, [])
+  // An open draft takes the next action instead of sending it.
+  assert.equal(view.find({ text: 'Add instructions…' }), null)
+  assert.equal(view.find({ label: 'Run task 1.2' })?.props.tooltip,
+    'Prepare this single task for implementation in the actions panel')
+  await view.press({ text: 'Reconcile plan' })
+  assert.ok(view.find({ text: 'Selected action · Reconcile plan' }))
+  assert.deepEqual(dispatched, [])
+  await view.press({ text: 'Cancel action' })
+
+  await view.press({ text: 'Add instructions…' })
+  assert.ok(view.find({ text: 'Selected action · Continue implementation' }))
+  await view.type(field, 'Keep the tests')
+  await view.press({ text: 'Send to chat' })
+  assert.equal(dispatched.length, 1)
+  assert.deepEqual((dispatched[0] as { input: SendMessage }).input.note, 'Keep the tests')
+  assert.equal(view.find(field), null)
+  assert.ok(view.find({ type: 'Text', text: 'Sent to chat.' }))
+  assert.ok(view.find({ text: 'Add instructions…' }))
+  await view.unmount()
+
+  // Review plan: starting implementation is reviewed, whether from the stage or a task row.
+  const review = await mount(panel, { host: hostWith({
+    dispatched, terminalId: null, snapshot: makeSnapshot({ confirmBeforeSend: 'irreversible' })
+  }) })
+  await review.press({ text: 'Start implementation' })
+  assert.ok(review.find({ text: 'Selected action · Start implementation' }))
+  await review.press({ text: 'Cancel action' })
+  await review.select({ label: 'Inspector' }, 'tasks')
+  await review.press({ label: 'Run task 1.2' })
+  // The composer names the task it is about to send.
+  assert.ok(review.findAll({ type: 'Text', text: '1.2 wire the toggle' }).some((node) => node.props.weight === 'semibold'))
+  await review.press({ text: 'Cancel action' })
+  assert.equal(dispatched.length, 1)
+  await review.select({ label: 'Inspector' }, 'review')
+  await review.press({ text: 'Reconcile' })
+  assert.equal(dispatched.length, 2)
+  assert.deepEqual((dispatched[1] as { input: SendMessage }).input.intent,
+    { kind: 'procedure', change: 'proj-7-dark-mode', procedure: 'update' })
+  assert.ok(review.find({ type: 'Card', text: /Reconcile · Sent to chat\./ }))
+  assert.equal(review.findAll({ type: 'Text', text: 'Sent to chat.' }).length, 1)
+  assert.deepEqual(review.errors, [])
+  await review.unmount()
+})
+
+test('a matched change is reviewed before its first action binds it, and sends on the first press once bound', async () => {
+  const dispatched: unknown[] = []
+  let bound = false
+  const task = makeTask({ step: 'apply', procedures: IMPLEMENT_PROCEDURES })
+  const view = await mount(panel, { host: hostWith({
+    dispatched,
+    terminalId: null,
+    snapshot: () => makeSnapshot({
+      confirmBeforeSend: 'irreversible', task, ...(bound ? {} : { sessionLocked: false, matchedBy: 'name' as const })
+    }),
+    onBind: (change) => {
+      bound = true
+      return { bound: true, message: `Bound to ${change}.` }
+    }
+  }) })
+  assert.ok(view.find({ type: 'Callout', text: /Not bound yet: proj-7-dark-mode/ }))
+  // Nothing would go out on the first press, so there is nothing to add instructions to.
+  assert.equal(view.find({ text: 'Add instructions…' }), null)
+
+  await view.press({ text: 'Continue implementation' })
+  assert.ok(view.find({ text: 'Selected action · Continue implementation' }))
+  assert.ok(view.find({ text: 'Sending this action locks the workspace to OpenSpec.' }))
+  assert.deepEqual(dispatched, [])
+  await view.press({ text: 'Cancel action' })
+
+  await view.press({ type: 'Button', text: 'Bind' })
+  assert.equal(view.find({ text: /Not bound yet/ }), null)
+  await view.press({ text: 'Continue implementation' })
+  assert.equal(dispatched.length, 2)
+  assert.equal((dispatched[1] as { kind: string }).kind, 'procedure')
+  assert.ok(view.find({ text: 'Continue implementation · Sent to chat.' }))
+  assert.equal(view.find({ label: 'Additional instructions' }), null)
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('the review setting sends everything at once or nothing without review', async () => {
+  const dispatched: unknown[] = []
+  let locked = false
+  const start = () => ({ ...FIRST_STEP, confirmBeforeSend: 'never' as const, sessionLocked: locked })
+  const first = await mount(panel, { host: hostWith({
+    dispatched, snapshot: start, onSend: ({ target }) => {
+      locked = true
+      return target.kind === 'terminal'
+        ? { kind: 'confirmed', target, delivery: 'terminal', lock: 'saved' } : { kind: 'uncertain' }
+    }
+  }) })
+  assert.ok(first.find({ type: 'Switch', label: 'OpenSpec' }))
+  await first.press({ text: 'Draft full plan' })
+  assert.equal(dispatched.length, 1)
+  assert.ok(first.find({ text: 'Draft full plan · Sent to terminal.' }))
+  assert.equal(first.find({ type: 'Switch', label: 'OpenSpec' }), null)
+  await first.unmount()
+
+  const finishing = await mount(panel, { host: hostWith({
+    dispatched, snapshot: makeSnapshot({ confirmBeforeSend: 'never', task: verificationTask() })
+  }) })
+  await finishing.press({ text: 'Finish & archive' })
+  assert.equal(dispatched.length, 2)
+  assert.equal(finishing.find({ label: 'Additional instructions' }), null)
+  await finishing.unmount()
+
+  const reviewed = await mount(panel, { host: hostWith({ dispatched, snapshot: implementing('always') }) })
+  assert.equal(reviewed.find({ text: 'Add instructions…' }), null)
+  await reviewed.press({ text: 'Reconcile plan' })
+  assert.ok(reviewed.find({ label: 'Additional instructions' }))
+  assert.equal(dispatched.length, 2)
+  await reviewed.unmount()
+})
+
+test('a first-press send that fails says so beside the actions and leaves them ready', async () => {
+  for (const failure of ['refusal', 'timeout'] as const) {
+    const dispatched: unknown[] = []
+    let fail = true
+    const view = await mount(panel, { host: hostWith({
+      dispatched, terminalId: null, snapshot: implementing(),
+      onSend: ({ target }) => {
+        if (!fail && target.kind === 'chat') return { kind: 'confirmed', target, delivery: 'queued', lock: 'saved' }
+        if (failure === 'timeout') throw new Error('timeout')
+        return { kind: 'refused', reason: 'The chat changed. Review the destination.' }
+      }
+    }) })
+    await view.press({ text: 'Reconcile plan' })
+    const expected = failure === 'refusal' ? 'Reconcile plan · The chat changed. Review the destination.'
+      : 'Reconcile plan · Delivery was not confirmed. Check the chat before sending again.'
+    assert.equal(view.find({ text: expected })?.props.tone, 'warning')
+    assert.equal(view.find({ label: 'Additional instructions' }), null)
+    assert.equal(view.find({ text: 'Reconcile plan' })?.disabled, false)
+    fail = false
+    await view.press({ text: 'Reconcile plan' })
+    assert.equal(dispatched.length, 2)
+    assert.ok(view.find({ text: 'Reconcile plan · Message queued in chat.' }))
+    assert.deepEqual(view.errors, [])
+    await view.unmount()
+  }
+})
+
+test('a busy terminal and a missing destination never receive a first-press send', async () => {
+  const dispatched: unknown[] = []
+  const busy = await mount(panel, { host: hostWith({ dispatched, agentState: 'working', snapshot: implementing() }) })
+  assert.equal(busy.find({ text: 'Continue implementation' })?.disabled, true)
+  assert.equal(busy.find({ text: 'Add instructions…' }), null)
+  await busy.unmount()
+
+  // Two chats and no choice yet: the action opens the composer, which asks for a destination.
+  const undecided = await mount(panel, { host: hostWith({
+    dispatched, snapshot: implementing(), context: () => chats(FIRST_CHAT, SECOND_CHAT)
+  }) })
+  await undecided.press({ text: 'Continue implementation' })
+  assert.ok(undecided.find({ text: 'Selected action · Continue implementation' }))
+  assert.equal(undecided.find({ text: 'Send to chat' })?.disabled, true)
+  assert.deepEqual(dispatched, [])
+  await undecided.unmount()
+})
+
+const CODEX_MODELS: AgentModel[] = [
+  { id: 'gpt-fast', label: 'GPT Fast', preferred: true, efforts: [] },
+  { id: 'gpt-deep', label: 'GPT Deep', preferred: false, efforts: [
+    { id: 'low', label: 'Low' }, { id: 'high', label: 'High' }
+  ] }
+]
+
+test('a new chat starts with the chosen model and reasoning effort, and only after an explicit Start', async () => {
+  const dispatched: unknown[] = []
+  const modelRequests: string[] = []
+  const agents = [
+    { id: 'claude', name: 'Claude', preferred: false },
+    { id: 'codex', name: 'Codex', preferred: true }
+  ]
+  const view = await mount(panel, {
+    persisted: { plugin: { newChatModel: 'retired-model', newChatEffort: 'high' } },
+    host: hostWith({
+      dispatched,
+      modelRequests,
+      snapshot: { ...FIRST_STEP, confirmBeforeSend: 'never' },
+      context: () => ({ kind: 'start', agents }),
+      models: (agent) => agent === 'codex' ? CODEX_MODELS : null,
+      onSend: () => ({ kind: 'confirmed', delivery: 'accepted', target: FIRST_CHAT, lock: 'saved' })
+    })
+  })
+  const model = { label: 'Model' }
+  const effort = { label: 'Reasoning effort' }
+  // A remembered model the provider no longer lists falls back to the agent's default.
+  assert.equal(view.valueOf(model), ':default')
+  assert.deepEqual(view.find(model)?.props.options, [
+    { value: ':default', label: 'Agent default · GPT Fast' },
+    { value: 'gpt-fast', label: 'GPT Fast' },
+    { value: 'gpt-deep', label: 'GPT Deep' }
+  ])
+  assert.equal(view.find(effort), null)
+  await view.select(model, 'gpt-deep')
+  assert.equal(view.valueOf(effort), 'high')
+  await view.select(effort, 'low')
+  assert.deepEqual(view.persisted.plugin, { newChatModel: 'gpt-deep', newChatEffort: 'low' })
+
+  // Even with review off, a stage action never starts an agent on the first press.
+  await view.press({ text: 'Draft full plan' })
+  assert.deepEqual(dispatched, [])
+  await view.press({ text: 'Start chat with Codex' })
+  assert.deepEqual(dispatched[0], {
+    kind: 'procedure', input: {
+      workspaceId: 'w1', target: { kind: 'new', agent: 'codex', model: 'gpt-deep', effort: 'low' },
+      intent: { kind: 'procedure', change: null, procedure: 'propose' },
+      command: '$openspec-propose add-dark-mode', note: '', locale: 'en'
+    }
+  })
+  // The listing is read once per agent, however often the panel refreshes its destinations.
+  await view.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p1', state: 'working', receivedAt: 1 })
+  assert.deepEqual(modelRequests, ['codex'])
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+
+  // An agent without a listing offers no choice and launches with its own default.
+  const plain = await mount(panel, { host: hostWith({
+    dispatched: [], snapshot: FIRST_STEP, context: () => ({ kind: 'start', agents }),
+    models: (agent) => agent === 'codex' ? CODEX_MODELS : null
+  }) })
+  await plain.select({ label: 'Agent for new chat' }, 'new:claude')
+  assert.equal(plain.find(model), null)
+  assert.equal(plain.find(effort), null)
+  await plain.select({ label: 'Agent for new chat' }, 'new:codex')
+  assert.ok(plain.find(model))
+  assert.deepEqual(plain.errors, [])
+  await plain.unmount()
+})
+

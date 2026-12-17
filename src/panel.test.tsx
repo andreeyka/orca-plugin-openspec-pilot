@@ -136,6 +136,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
 function makeSnapshot(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot {
   return {
     workspaceId: 'w1',
+    workspaceMissing: null,
     workspaceName: 'PROJ-7',
     branch: 'feat/proj-7-dark-mode',
     openspecByDefault: true,
@@ -1927,6 +1928,32 @@ test('the version button stays without a focused workspace and before the worker
   await silent.press({ type: 'Button', text: /^v\d+\.\d+\.\d+$/ })
   assert.match(silent.find({ type: 'Card', label: 'OpenSpec Pilot version' })?.text ?? '', /On Git\s*unknown/)
   await silent.unmount()
+})
+
+test('a workspace that is not on this computer gets a quiet placeholder, not a warning', async () => {
+  const away = { workspaceId: null, workspaceName: null, branch: null, task: null, sessionLocked: false }
+  const remote = await mount(panel, {
+    locale: 'ru-RU',
+    host: hostWith({ snapshot: makeSnapshot({ ...away, workspaceMissing: 'notLocal' }) })
+  })
+  const placeholder = remote.find({ type: 'EmptyState' })
+  assert.equal(placeholder?.props.icon, 'cloud')
+  assert.equal(placeholder?.props.title, 'Воркспейс не на этом компьютере')
+  assert.equal(placeholder?.props.description, 'OpenSpec Pilot читает только локальные воркспейсы. Выберите воркспейс на этом компьютере.')
+  assert.equal(remote.find({ type: 'Callout' }), null)
+  await remote.unmount()
+
+  const unfocused = await mount(panel, { host: hostWith({ snapshot: makeSnapshot({ ...away, workspaceMissing: 'unfocused' }) }) })
+  assert.equal(unfocused.find({ type: 'EmptyState' })?.props.title, 'No workspace focused')
+  assert.equal(unfocused.find({ type: 'Callout' }), null)
+  await unfocused.unmount()
+
+  const truncated = await mount(panel, { host: hostWith({
+    snapshot: makeSnapshot({ ...away, problems: ['Orca did not list the focused workspace'] })
+  }) })
+  assert.equal(truncated.find({ type: 'EmptyState' }), null)
+  assert.equal(truncated.find({ type: 'Callout' })?.props.tone, 'warning')
+  await truncated.unmount()
 })
 
 test('the version card speaks Russian', async () => {

@@ -33,6 +33,8 @@
   "header.loading": "Загрузка состояния OpenSpec",
   "header.noWorkspaceTitle": "Воркспейс не выбран",
   "header.noWorkspaceDescription": "Выберите локальный воркспейс в Orca, чтобы работать с OpenSpec Pilot.",
+  "header.notLocalTitle": "Воркспейс не на этом компьютере",
+  "header.notLocalDescription": "OpenSpec Pilot читает только локальные воркспейсы. Выберите воркспейс на этом компьютере.",
 
   "destinations.chatTitle": "Название чата",
   "destinations.defaultAgent": "Агент",
@@ -325,10 +327,9 @@
   "workspaceTask.sealedSecondChange": "В этом воркспейсе уже завершено изменение «{completed}». Создайте новый воркспейс Orca для «{intruding}» вместо повторного использования этого.",
 
   "worker.noWorkspaceFocused": "Ни один воркспейс не выбран",
-  "worker.noLocalWorkspaceFocused": "Не выбран локальный воркспейс. OpenSpec Pilot работает на этом компьютере и не может читать воркспейсы на удалённом сервере Orca или SSH-хосте.",
   "worker.workspaceNotListed": "Orca не вернула активный воркспейс в списке",
   "worker.multipleWorkspacesMatch": "Несколько воркспейсов совпадают с активным, поэтому панель не может определить каталог",
-  "worker.remoteWorkspaceUnsupported": "Этот воркспейс находится на удалённом сервере Orca или SSH-хосте. OpenSpec Pilot работает на этом компьютере и читает только локальные воркспейсы.",
+  "worker.remoteWorkspaceUnsupported": "Выбранный воркспейс не на этом компьютере. OpenSpec Pilot читает только локальные воркспейсы.",
   "worker.lockSaveWarning": "Orca не смогла сохранить блокировку OpenSpec. Она действует до перезапуска воркера; нажмите «Обновить» для повторной попытки.",
   "worker.targetClosedOrUnavailable": "Чат закрылся или агент недоступен. Проверьте получателя.",
   "worker.targetChanged": "Список чатов изменился. Проверьте получателя.",

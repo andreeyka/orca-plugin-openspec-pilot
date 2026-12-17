@@ -33,6 +33,11 @@ The system SHALL resolve the focused local Orca workspace to at most one OpenSpe
 - **WHEN** `proj-42-webhooks` has been archived on the current feature branch (`<base>..HEAD`) before the branch is merged, regardless of whether `HEAD` itself touched `openspec/changes`
 - **THEN** the panel continues displaying `proj-42-webhooks` as completed in the final verification and merge-request stage instead of showing `1. Scope`
 
+#### Scenario: Focused workspace is not on this computer
+- **WHEN** the focused workspace is on an SSH host, or on a paired Orca server so that this computer's complete workspace list has no row with its id
+- **THEN** the panel shows a neutral placeholder saying the workspace is not on this computer instead of a warning, and the worker reads nothing from it
+- **AND** when Orca cut the workspace list short, the panel keeps the warning that Orca did not list the focused workspace
+
 ### Requirement: Strict Superpowers conflict blocking in Pilot mode
 Whenever the OpenSpec workflow is active, the system SHALL inspect the selected agent's effective plugin and skill configuration in read-only mode and block all guided procedure and task dispatches without bypass when a conflicting `Superpowers` interceptor is active, offering to turn `OpenSpec` off only if the workspace session is not yet locked.
 

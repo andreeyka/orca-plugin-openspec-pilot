@@ -102,6 +102,7 @@ const BRANCH_PR_JSON = JSON.stringify([
 interface SetupOptions {
   workspaceId?: string
   unfocused?: boolean
+  listTruncated?: boolean
   hostId?: string
   focusedId?: () => string
   agent?: string
@@ -204,7 +205,7 @@ function setUp(options: SetupOptions = {}) {
           },
           ...(options.extraWorkspaces ?? [])
         ],
-        truncated: false
+        truncated: options.listTruncated ?? false
       },
       'agents.list': {
         agents: options.noAgent ? [] : [
@@ -1726,27 +1727,20 @@ const REMOTE_WORKSPACE = {
   hostId: 'runtime:example-server'
 }
 
-test('without a focused workspace the panel says why when Orca lists remote workspaces', async () => {
-  const local = setUp({ unfocused: true })
-  const localWorker = await mountWorker(local.main, { host: local.host })
-  assert.deepEqual((await localWorker.request('workspace.get', undefined)).problems, [
-    t('en', 'worker.noWorkspaceFocused')
-  ])
-  await localWorker.deactivate()
-
-  const remote = setUp({ unfocused: true, extraWorkspaces: [REMOTE_WORKSPACE] })
-  const remoteWorker = await mountWorker(remote.main, { host: remote.host })
-  const snap = await remoteWorker.request('workspace.get', undefined)
-  assert.equal(snap.workspaceId, null)
-  assert.deepEqual(snap.problems, [t('en', 'worker.noLocalWorkspaceFocused')])
-  assert.deepEqual((await remoteWorker.request('workspace.get', { locale: 'ru' })).problems, [
-    t('ru', 'worker.noLocalWorkspaceFocused')
-  ])
-  assert.deepEqual(remote.runs, [])
-  await remoteWorker.deactivate()
+test('without a focused workspace the panel shows a placeholder, even when Orca lists remote workspaces', async () => {
+  for (const extraWorkspaces of [[], [REMOTE_WORKSPACE]]) {
+    const { host, main, runs } = setUp({ unfocused: true, extraWorkspaces })
+    const worker = await mountWorker(main, { host })
+    const snap = await worker.request('workspace.get', undefined)
+    assert.equal(snap.workspaceId, null)
+    assert.equal(snap.workspaceMissing, 'unfocused')
+    assert.deepEqual(snap.problems, [])
+    assert.deepEqual(runs, [])
+    await worker.deactivate()
+  }
 })
 
-test('a failing workspace list still reports that no workspace is focused', async () => {
+test('without a focused workspace the worker does not need the workspace list', async () => {
   const { main } = setUp({ unfocused: true })
   const failing = mockHost({
     results: {
@@ -1755,19 +1749,41 @@ test('a failing workspace list still reports that no workspace is focused', asyn
     }
   })
   const worker = await mountWorker(main, { host: failing })
-  assert.deepEqual((await worker.request('workspace.get', undefined)).problems, [
-    t('en', 'worker.noWorkspaceFocused')
-  ])
+  const snap = await worker.request('workspace.get', undefined)
+  assert.equal(snap.workspaceMissing, 'unfocused')
+  assert.deepEqual(snap.problems, [])
   await worker.deactivate()
 })
 
-test('a focused workspace on another host is named as remote and never read locally', async () => {
+test('a focused workspace on another host is not on this computer and is never read locally', async () => {
   const { host, main, runs, watchers } = setUp({ hostId: 'ssh:dev-box' })
   const worker = await mountWorker(main, { host })
   const snap = await worker.request('workspace.get', { locale: 'ru' })
   assert.equal(snap.workspaceId, null)
-  assert.deepEqual(snap.problems, [t('ru', 'worker.remoteWorkspaceUnsupported')])
+  assert.equal(snap.workspaceMissing, 'notLocal')
+  assert.deepEqual(snap.problems, [])
   assert.deepEqual(runs, [])
   assert.deepEqual(watchers, [])
+  const chat = await worker.request('chat.context', { locale: 'ru' })
+  assert.deepEqual(chat.context, { kind: 'unavailable', problem: t('ru', 'worker.remoteWorkspaceUnsupported') })
   await worker.deactivate()
+})
+
+test('a focused workspace missing from a complete list is not on this computer; a cut-off list stays a warning', async () => {
+  // A workspace focused on a paired Orca server has an id that this computer's list lacks.
+  const paired = setUp({ focusedId: () => 'identity:example-server|w-remote' })
+  const pairedWorker = await mountWorker(paired.main, { host: paired.host })
+  const snap = await pairedWorker.request('workspace.get', undefined)
+  assert.equal(snap.workspaceId, null)
+  assert.equal(snap.workspaceMissing, 'notLocal')
+  assert.deepEqual(snap.problems, [])
+  assert.deepEqual(paired.runs, [])
+  await pairedWorker.deactivate()
+
+  const cut = setUp({ focusedId: () => 'identity:example-server|w-remote', listTruncated: true })
+  const cutWorker = await mountWorker(cut.main, { host: cut.host })
+  const cutSnap = await cutWorker.request('workspace.get', { locale: 'ru' })
+  assert.equal(cutSnap.workspaceMissing, null)
+  assert.deepEqual(cutSnap.problems, [t('ru', 'worker.workspaceNotListed')])
+  await cutWorker.deactivate()
 })

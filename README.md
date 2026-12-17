@@ -169,8 +169,8 @@ Requires Orca 1.4.312 or newer and its local CLI for native chat delivery.
 
 Only local workspaces are supported. Orca runs plugin workers on the desktop computer,
 and the worker reads `openspec/` and runs `git`, `openspec`, `gh` and `glab` there.
-Workspaces on a remote Orca server or an SSH host are out of reach: the panel says so
-instead of showing an empty board.
+Workspaces on a remote Orca server or an SSH host are out of reach: instead of an empty
+board the panel shows a quiet placeholder saying the workspace is not on this computer.
 
 ```sh
 orca plugin install andreeyka/orca-plugin-openspec-pilot

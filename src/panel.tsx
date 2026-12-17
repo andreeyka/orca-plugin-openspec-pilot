@@ -2262,7 +2262,13 @@ export default function Panel() {
       {!snap ? (
         read(failure) ? null : <Spinner label={tr('header.loading')} />
       ) : !snap.workspaceId ? (
-        snap.problems.length > 0 ? null : (
+        snap.problems.length > 0 ? null : snap.workspaceMissing === 'notLocal' ? (
+          <EmptyState
+            icon="cloud"
+            title={tr('header.notLocalTitle')}
+            description={tr('header.notLocalDescription')}
+          />
+        ) : (
           <EmptyState
             icon="info"
             title={tr('header.noWorkspaceTitle')}

@@ -16,7 +16,7 @@ import {
   type Files
 } from './changes'
 import { CONFIG_FILE, parseConfig, type BoardConfig } from './config'
-import { createTranslator, resolveLocale, t, type Locale } from './i18n/index'
+import { createTranslator, resolveLocale, t, type Locale, type MessageKey, type Translate } from './i18n/index'
 import {
   artifactViews,
   fallbackChangeStatus,
@@ -46,6 +46,7 @@ import type {
   SendResult,
   Ticket,
   WorkspaceLockRecord,
+  WorkspaceMissing,
   WorkspaceQueryInput,
   WorkspaceSnapshot
 } from './protocol'
@@ -92,6 +93,15 @@ interface Located {
   openspecByDefault: boolean
   confirmBeforeSend: ConfirmMode
 }
+
+/** Why no workspace was located: `missing` names a normal state the panel shows as a placeholder;
+ *  null is a problem it shows as a warning. */
+interface Unlocated {
+  message: string
+  missing: WorkspaceMissing | null
+}
+
+const isUnlocated = <T extends object>(value: T | Unlocated): value is Unlocated => 'missing' in value
 
 interface CachedTarget {
   change: string
@@ -143,14 +153,22 @@ const isLocal = (workspace: WorkspaceRow): boolean => workspace.hostId === null 
 
 function pickFocused(
   workspaces: WorkspaceRow[],
+  truncated: boolean,
   workspaceId: string | undefined,
   branch: string,
   displayName: string,
   locale?: Locale
-): WorkspaceRow | string {
+): WorkspaceRow | Unlocated {
   const tr = createTranslator(locale)
+  const problem = (key: MessageKey): Unlocated => ({ message: tr(key), missing: null })
   if (workspaceId) {
-    return workspaces.find((w) => w.id === workspaceId) ?? tr('worker.workspaceNotListed')
+    const listed = workspaces.find((w) => w.id === workspaceId)
+    if (listed) {
+      return listed
+    }
+    // `workspace.list` reads this computer's Orca, so a workspace focused on a paired Orca server
+    // has an id but no row. Only a complete list shows that the workspace is not here.
+    return truncated ? problem('worker.workspaceNotListed') : notLocal(tr)
   }
   const named = workspaces.filter((w) => w.name === displayName)
   const exact = named.filter((w) => (w.branch ?? '') === branch)
@@ -160,7 +178,11 @@ function pickFocused(
   if (paths.size === 1) {
     return candidates[0]
   }
-  return paths.size === 0 ? tr('worker.workspaceNotListed') : tr('worker.multipleWorkspacesMatch')
+  return problem(paths.size === 0 ? 'worker.workspaceNotListed' : 'worker.multipleWorkspacesMatch')
+}
+
+function notLocal(tr: Translate): Unlocated {
+  return { message: tr('worker.remoteWorkspaceUnsupported'), missing: 'notLocal' }
 }
 
 function parsePorcelainPaths(output: string | null): string[] {
@@ -371,26 +393,27 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
   }
 
   async function locate(locale?: Locale): Promise<Located | string> {
+    const found = await locateFocused(locale)
+    return isUnlocated(found) ? found.message : found
+  }
+
+  async function locateFocused(locale?: Locale): Promise<Located | Unlocated> {
     const tr = createTranslator(locale)
     const context = await orca.host.call('workspace.readContext')
     if (!context) {
-      // Orca reports no focus for workspaces on a remote Orca server, so name that case when one exists.
-      const remote = await orca.host
-        .call('workspace.list')
-        .then(({ workspaces }) => workspaces.some((w) => !isLocal(w)), () => false)
-      return tr(remote ? 'worker.noLocalWorkspaceFocused' : 'worker.noWorkspaceFocused')
+      return { message: tr('worker.noWorkspaceFocused'), missing: 'unfocused' }
     }
-    const [{ workspaces }, openspecByDefault, confirmBeforeSend] = await Promise.all([
+    const [{ workspaces, truncated }, openspecByDefault, confirmBeforeSend] = await Promise.all([
       orca.host.call('workspace.list', { includeStatus: true }),
       readOpenspecByDefault(),
       readConfirmMode()
     ])
-    const focused = pickFocused(workspaces, context.workspaceId, context.branch, context.displayName, locale)
-    if (typeof focused === 'string') {
+    const focused = pickFocused(workspaces, truncated, context.workspaceId, context.branch, context.displayName, locale)
+    if (isUnlocated(focused)) {
       return focused
     }
     if (!isLocal(focused)) {
-      return tr('worker.remoteWorkspaceUnsupported')
+      return notLocal(tr)
     }
     const effectiveBranch = focused.branch ?? (context.branch || null)
     const workspace: WorkspaceRow = { ...focused, branch: effectiveBranch }
@@ -527,13 +550,14 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     location?: Located
   ): Promise<{ snapshot: WorkspaceSnapshot; state: TaskState | null }> {
     const locale = resolveLocale(query?.locale)
-    const located = location ?? await locate(locale)
-    if (typeof located === 'string') {
+    const located = location ?? await locateFocused(locale)
+    if (isUnlocated(located)) {
       current = null
       return {
         state: null,
         snapshot: {
           workspaceId: null,
+          workspaceMissing: located.missing,
           workspaceName: null,
           branch: null,
           openspecByDefault: true,
@@ -547,7 +571,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
           availableChanges: [],
           emptyStart: null,
           task: null,
-          problems: [located],
+          problems: located.missing ? [] : [located.message],
           spendEnabled: false,
           pullRequestsPending: false,
           checkedAt: Date.now()
@@ -586,6 +610,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
         state,
         snapshot: {
           workspaceId: located.workspace.id,
+          workspaceMissing: null,
           workspaceName: located.workspace.name,
           branch: located.workspace.branch,
           openspecByDefault: located.openspecByDefault,
@@ -765,6 +790,7 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       state,
       snapshot: {
         workspaceId: located.workspace.id,
+        workspaceMissing: null,
         workspaceName: located.workspace.name,
         branch: located.workspace.branch,
         openspecByDefault: located.openspecByDefault,

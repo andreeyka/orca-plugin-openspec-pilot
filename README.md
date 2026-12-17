@@ -316,10 +316,14 @@ orca plugin types .
 orca plugin validate .
 orca plugin test .
 orca plugin check .
+openspec validate --all --strict
 scripts/check-no-private-refs.sh
 ```
 
 Type-check with TypeScript 5 and `@types/node` against `.orca/types/tsconfig.json`.
+Without Orca, `scripts/orca-types.sh` writes the same typings from a pinned Orca
+release. **CI** runs the private-reference scan, the type-check and the strict
+OpenSpec validation on every pull request and every push to `main`.
 On macOS with ImageMagick installed, create the `docs/` directory before running
 `scripts/screenshots.sh` to regenerate images from `src/panel.check.ts` demo states.
 The script temporarily hides the Orca window. See [AGENTS.md](AGENTS.md) for repository rules.

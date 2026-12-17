@@ -166,7 +166,9 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
     edge that opens to the names of its requirements, one line each with the mark of its
     kind; a requirement the change adds stands on a green tint. The only capability of
     a change starts open. The design decisions are a row of the same kind, and the
-    proposal is reached from its document icon.
+    proposal is reached from its document icon. A decision is a `###` subheading of
+    the `Decisions` section of `design.md`, and the lists beneath it are its text;
+    before the first subheading, each item of a top-level list is a decision.
   - **Tasks** shows the agent’s time when a run log is configured (see
     [Agent time](#agent-time-optional)) and lists the sections of `tasks.md` in file
     order. The first section with an open task is a green card: a label (**Now** once

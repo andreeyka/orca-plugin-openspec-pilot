@@ -212,6 +212,8 @@ function extractOpenQuestions(
   const lines = extractSectionLines(markdown, 2, /^open\s+questions$/i)
   const questions: { source: 'proposal.md' | 'design.md'; text: string }[] = []
   let inFence = false
+  // The least indent of an item so far: an item indented beneath another one is part of it.
+  let topIndent = Infinity
 
   for (const line of lines) {
     if (FENCE_LINE.test(line)) {
@@ -223,6 +225,11 @@ function extractOpenQuestions(
     }
     const bullet = BULLET_LINE.exec(line) ?? NUMBERED_LINE.exec(line)
     if (!bullet) {
+      continue
+    }
+    const indent = indentWidth(line)
+    topIndent = Math.min(topIndent, indent)
+    if (indent >= topIndent + 2) {
       continue
     }
     let text = bullet[1].trim()
@@ -237,6 +244,12 @@ function extractOpenQuestions(
   }
 
   return questions
+}
+
+// The leading whitespace of a line in columns, a tab counting as four.
+function indentWidth(line: string): number {
+  const expanded = line.replace(/\t/g, '    ')
+  return expanded.length - expanded.trimStart().length
 }
 
 function parseCapabilityBullet(rawItem: string): string | null {
@@ -487,6 +500,12 @@ function parseDesign(markdown: string | null): {
       continue
     }
 
+    // A subheading's lines are the text of its decision, numbered and bulleted lists
+    // included, so list items are decisions only before the section's first subheading.
+    if (sawSubheading) {
+      continue
+    }
+
     const numberedBold = /^\d+\.\s+\*\*(.+?)\*\*/.exec(line)
     if (numberedBold) {
       const cleaned = numberedBold[1].trim()
@@ -515,7 +534,7 @@ function parseDesign(markdown: string | null): {
     }
 
     const bulletPlain = /^[-*]\s+(.+?)\s*$/.exec(line)
-    if (bulletPlain && !sawSubheading) {
+    if (bulletPlain) {
       const cleaned = bulletPlain[1].trim()
       if (cleaned && !DECISION_META_SUBITEM.test(cleaned)) {
         decisions.push({ text: cleaned, line: at })

@@ -548,6 +548,7 @@ test('the full worker serves plugin.version without a focused workspace and refu
     }
   })
   const io = {
+    readFocus: async () => ({ kind: 'unavailable' } as const),
     ...fakeFiles({}),
     homeDir: '/home/dev',
     plugin: ABOUT,
@@ -565,6 +566,7 @@ test('the full worker serves plugin.version without a focused workspace and refu
   assert.equal(view.canUpdate, true)
   assert.equal((await worker.request('plugin.update', undefined)).started, true)
   const send = await worker.request('message.send', {
+    planRevision: null,
     workspaceId: 'w1', target: { kind: 'chat', agent: 'claude', sessionId: 's1' }, intent: { kind: 'free' }, command: '', note: 'hi'
   })
   assert.equal(send.kind, 'refused')

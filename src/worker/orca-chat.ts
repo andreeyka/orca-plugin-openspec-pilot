@@ -2,7 +2,7 @@ import { hasControlCharacter } from '../shared/apply'
 import { createTranslator, type Locale } from '../shared/i18n/index'
 import { isRecord, parseJsonObject } from '../shared/json'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AgentModel, AgentState, ChatContext, ChatTarget, NewChatTarget, OpenSession, SendResult } from '../shared/protocol'
+import type { AgentModel, AgentState, ChatAttention, ChatContext, ChatTarget, NewChatTarget, OpenSession, SendResult } from '../shared/protocol'
 import type { Runner } from '../shared/pull-requests'
 
 // Orca waits for the provider on the first listing; the panel keeps working meanwhile.
@@ -21,6 +21,12 @@ interface LocalWorkspace {
 function scope(workspace: LocalWorkspace): string[] {
   const useSelector = workspace.kind === 'folder' || workspace.id.startsWith('identity:')
   return ['--worktree', useSelector ? workspace.id : `path:${workspace.path}`]
+}
+
+// The layout and CLI rows use the repository and path even for an identity selector.
+export function orcaWorkspaceKey(workspace: LocalWorkspace): string | null {
+  if (workspace.kind === 'folder') return workspace.id
+  return workspace.projectId ? `${workspace.projectId}::${workspace.path}` : null
 }
 
 async function agentCommand(run: Runner, workspace: LocalWorkspace, args: string[], timeoutMs = 10_000) {
@@ -54,7 +60,7 @@ function isState(value: unknown): value is AgentState {
   return value === 'waiting' || value === 'done' || value === 'working' || value === 'blocked'
 }
 
-function isSessionId(value: unknown): value is string {
+export function isSessionId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value)
 }
 
@@ -71,7 +77,9 @@ export async function chatContext(
   orca: OrcaWorkerApi,
   run: Runner,
   workspace: LocalWorkspace,
-  locale?: Locale
+  locale?: Locale,
+  focusedSessionId?: string,
+  pinnedTerminalId?: string
 ): Promise<ChatContext> {
   const tr = createTranslator(locale)
   const [listed, { result: live }] = await Promise.all([
@@ -82,12 +90,19 @@ export async function chatContext(
   if (!listed) return { kind: 'unavailable', problem: tr('worker.targetClosedOrUnavailable') }
   const { agents } = listed
   const sessions: OpenSession[] = []
-  // Even when selected by identity, agent list returns <repo-id>::<path>.
-  const worktreeId = workspace.projectId ? `${workspace.projectId}::${workspace.path}` : null
+  let paneKey: string | undefined
+  const worktreeId = orcaWorkspaceKey(workspace)
   if (Array.isArray(live?.agents)) {
     const seen = new Set<string>()
     for (const row of live.agents) {
       if (!isRecord(row)) return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
+      if (pinnedTerminalId && row.kind === 'terminal' && row.terminalHandle === pinnedTerminalId) {
+        if (paneKey || row.hostId !== 'local' || row.worktreeId !== worktreeId ||
+            typeof row.paneKey !== 'string' || !row.paneKey) {
+          return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
+        }
+        paneKey = row.paneKey
+      }
       if (row.kind !== 'chat') continue
       if (row.hostId !== 'local' || typeof row.agent !== 'string' || !row.agent ||
           (workspace.kind === 'worktree' && (!worktreeId || row.worktreeId !== worktreeId)) ||
@@ -95,27 +110,42 @@ export async function chatContext(
         return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
       }
       seen.add(row.orcaSessionId)
-      sessions.push({
-        target: { kind: 'chat', agent: row.agent, sessionId: row.orcaSessionId },
+      const target: ChatTarget = { kind: 'chat', agent: row.agent, sessionId: row.orcaSessionId }
+      const session: OpenSession = {
+        target,
         title: typeof row.title === 'string' ? row.title : '',
         state: row.state
-      })
+      }
+      sessions.push(session)
     }
   }
   if (live?.truncated || agents.filter((agent) => !agent.terminalId).length > sessions.length) {
     return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
   }
-  if (sessions.length) return { kind: 'current', sessions }
-  // Never mix terminals with native chats, or offer a new launch over an open chat.
+  // Native chats take precedence until a terminal owns the workspace. Then both
+  // inventories must agree about its handle and the live pane it represents.
+  if (pinnedTerminalId && (Boolean(paneKey) !== agents.some(agent => agent.terminalId === pinnedTerminalId))) {
+    return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
+  }
+  const nativeChats = sessions.length > 0
   for (const agent of agents) {
-    if (!agent.terminalId) continue
+    if (!agent.terminalId || (pinnedTerminalId ? agent.terminalId !== pinnedTerminalId : nativeChats)) continue
     sessions.push({
       target: { kind: 'terminal', terminalId: agent.terminalId, agent: agent.agent },
+      ...(paneKey ? { paneKey } : {}),
       title: agent.title ?? '',
       state: agent.state
     })
   }
-  if (sessions.length) return { kind: 'current', sessions }
+  if (sessions.length) {
+    // Never read the transcript of a background tab or of an ambiguous agent listing.
+    const selected = sessions.find(item => item.target.kind === 'chat' && item.target.sessionId === focusedSessionId)
+    if (selected && selected.target.kind === 'chat') {
+      const attention = await chatAttention(run, workspace, selected.target, selected.state)
+      if (attention) selected.attention = attention
+    }
+    return { kind: 'current', sessions }
+  }
   if (!Array.isArray(live?.agents)) return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
   const { result: available } = await agentCommand(run, workspace, ['installed', ...scope(workspace)])
   if (!Array.isArray(available?.agents)) return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
@@ -127,6 +157,43 @@ export async function chatContext(
   return installed.length
     ? { kind: 'start', agents: installed }
     : { kind: 'unavailable', problem: tr('orcaChat.installAgent') }
+}
+
+// Only surface a question at the end of the latest assistant message. A later user
+// message or tool entry supersedes it. A question in a finished reply is advisory.
+export function lastQuestion(raw: unknown, target: ChatTarget): string | null {
+  if (!isRecord(raw) || raw.orcaSessionId !== target.sessionId || raw.agent !== target.agent ||
+      raw.kind !== 'chat' || raw.source !== 'chat' || !Array.isArray(raw.entries)) return null
+  const entry = raw.entries.at(-1)
+  if (!isRecord(entry) || entry.kind !== 'message' || entry.role !== 'assistant' ||
+      entry.shortened === true || typeof entry.text !== 'string') return null
+  const lines = entry.text.trim().split(/\r?\n/u).map(line => line.trim())
+  let end = lines.length - 1
+  // A final question can be followed by a list of choices. Never promote a question
+  // from earlier in a reply if the agent went on to answer it or resumed work.
+  const questionEnd = /[?？][*_»”"')\]]*$/u
+  const listItem = /^(?:[-*•]|\d+[.)]|\p{L}[.)])\s+/u
+  while (end > 0 && !questionEnd.test(lines[end]) && (!lines[end] || listItem.test(lines[end]))) end--
+  if (!questionEnd.test(lines[end])) return null
+  let start = end
+  while (start > 0 && lines[start - 1]) start--
+  const paragraph = lines.slice(start, end + 1).join(' ')
+  if (paragraph.includes('```') || lines.slice(0, start).filter(line => line.startsWith('```')).length % 2) return null
+  const question = paragraph.length <= 480 ? paragraph : `…${paragraph.slice(-479)}`
+  const withChoices = [question, ...lines.slice(end + 1).filter(Boolean)].join('\n')
+  return withChoices.length <= 480 ? withChoices : question
+}
+
+async function chatAttention(
+  run: Runner, workspace: LocalWorkspace, target: ChatTarget, state: AgentState
+): Promise<ChatAttention | null> {
+  if (state === 'working') return null
+  if (state === 'blocked') return { kind: 'approval' }
+  const { result } = await agentCommand(run, workspace, ['read', '--id', sessionAddress(target.sessionId), '--limit', '1'])
+  // A finished assistant turn can still leave the host waiting for a person's choice.
+  const text = result?.state === state || result?.state === 'done' ? lastQuestion(result, target) : null
+  if (state === 'waiting') return { kind: 'question', text }
+  return text ? { kind: 'reply', text } : null
 }
 
 const cleanText = (value: unknown): string | null =>

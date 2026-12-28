@@ -41,6 +41,22 @@ jobs:
           "$tools/.bin/tsc" -p . --typeRoots ".orca/types,$tools/@types" \
             --types orca,orca-host,orca-frame,orca-worker,orca-services,orca-testing,node
 
+  html:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install browser test tools
+        run: |
+          npm install --no-save --package-lock=false --no-audit --no-fund playwright@1.66.0
+          npx playwright install --with-deps chromium
+      - name: Exercise the HTML panel
+        run: node scripts/check-html.mjs
+
   openspec:
     runs-on: ubuntu-latest
     env:

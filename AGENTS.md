@@ -4,13 +4,14 @@ An Orca plugin for the focused workspace. The worker reads repository files and
 runs `openspec`, `git`, `gh` and `glab`. It uses the local Orca CLI to discover
 agents and their models, deliver messages to native chats, show a file at a line in Orca's
 editor and update the plugin on request.
-`src/worker/main.ts` starts the worker, `src/panel/index.tsx` draws the panel and
+`src/worker/main.ts` starts the worker, `src/panel/index.html` loads the panel and
 `src/shared/protocol.ts` defines their contract.
 
 ## Layout
 
-- `src/panel/`: the panel, drawn with Orca's components. Its check scenarios stay beside
-  the entry as `index.check.ts`, where `orca plugin check` looks for them.
+- `src/panel/` contains the HTML entry, styles, DOM controls and shared Pilot logic.
+  `start.ts` mounts the panel in Orca's frame. `pilot.ts` drives both views.
+  `scripts/check-html.mjs` runs the real entry against `tests/panel/scenarios.ts`.
 - `src/worker/`: the Node side: request handlers, disk and process access, the Orca CLI.
 - `src/openspec/`: reading OpenSpec changes, specs, tasks and stages.
 - `src/shared/`: what both sides use: the protocol, terminal text, messages and `i18n/`.
@@ -52,12 +53,16 @@ orca plugin types .
 orca plugin validate .
 orca plugin test .
 orca plugin check .
+node scripts/check-html.mjs
 openspec validate --all --strict
 scripts/check-no-private-refs.sh
 ```
 
+Run the HTML checks with Node 22.13+ and the test-only Playwright and Chromium
+installation described in the README. Orca's component checks skip HTML panels.
+
 Type-check with any TypeScript 5 and `@types/node` against `tsconfig.json` (`tsc -p .`,
 which extends `.orca/types/tsconfig.json`). Without Orca, `scripts/orca-types.sh`
 writes the same typings from a pinned Orca release (`1.4.312`). CI runs the
-private-reference scan, the type-check and the strict OpenSpec validation (`2.4.1`) on
+private-reference scan, type-check, HTML checks and strict OpenSpec validation (`2.4.1`) on
 every pull request and every push to `main`.

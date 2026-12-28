@@ -1,11 +1,14 @@
 import { assert, mockHost, mount, test, type TestPanel, type TreeSnapshot } from 'orca/testing'
 import { createTranslator, SUPPORTED_LOCALES } from '../../src/shared/i18n/index'
 import { agentBlocker } from '../../src/shared/message'
-import * as panel from '../../src/panel/index'
+import * as pilot from '../support/pilot'
 import type {
-  ActiveTaskView, AgentModel, AgentState, ChatContext, ChatTarget, ChildWorkerStatus, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
+  ActiveTaskView, AgentModel, AgentState, ChatContext, ChatFocus, ChatTarget, ChildWorkerStatus, SendMessage, SendResult, PluginVersionInput, PluginVersionView, PreflightReport,
   PullRequest, WorkspaceQueryInput, WorkspaceSnapshot, WorkTime
 } from '../../src/shared/protocol'
+
+// Exercise the detailed workbench independently of the default control panel.
+const panel = { ...pilot, default: pilot.FullPanel }
 
 const CLEAN_PREFLIGHT: PreflightReport = {
   superpowers: null,
@@ -24,6 +27,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
     archived: false,
     directory: 'changes/proj-7-dark-mode',
     step: 'review-plan',
+    strictValidation: 'passed',
     schemaName: 'spec-driven',
     artifacts: [
       { id: 'proposal', status: 'done', requires: [], output: 'proposal.md', files: ['proposal.md'] },
@@ -131,6 +135,7 @@ function makeTask(overrides: Partial<ActiveTaskView> = {}, secondTaskText = '1.2
 function makeSnapshot(overrides: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot {
   return {
     workspaceId: 'w1',
+    planRevision: 'version-1',
     workspaceMissing: null,
     workspaceName: 'PROJ-7',
     branch: 'feat/proj-7-dark-mode',
@@ -196,6 +201,7 @@ interface HostSetup {
   snapshot?: WorkspaceSnapshot | ((input?: WorkspaceQueryInput) => WorkspaceSnapshot)
   pullRequests?: (input?: WorkspaceQueryInput) => WorkspaceSnapshot
   context?: () => ChatContext | Promise<ChatContext>
+  tab?: () => ChatFocus
   onSend?: (input: SendMessage) => SendResult | Promise<SendResult>
   focusedId?: () => string
   onBind?: (change: string) => { bound: boolean; message: string }
@@ -217,8 +223,10 @@ function hostWith(options: HostSetup = {}) {
 
   return mockHost({
     requests: {
-      'chat.context': async () => ({
+      'chat.focus': () => options.tab?.() ?? { kind: 'outside' },
+      'chat.context': async input => ({
         workspaceId: options.focusedId?.() ?? 'w1',
+        ...(input?.follow && options.tab ? { focus: options.tab() } : {}),
         context: await options.context?.() ?? {
           kind: 'current',
           sessions: [{
@@ -375,10 +383,10 @@ test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, 
   assert.equal(view.find({ type: 'Text', text: 'Implement' })?.props.muted, true)
   assert.equal(view.find({ type: 'Progress', label: '4. Implement completion' })?.props.value, 0)
   assert.ok(view.find({ text: 'Locked to workspace' }))
-  await view.press({ label: 'Show workspace details' })
-  assert.ok(view.find({ text: /OpenSpec is locked in this workspace\. Reset the binding/ }))
-  assert.equal(view.find({ text: 'feat/proj-7-dark-mode' })?.props.truncate, false)
-  await view.press({ label: 'Collapse workspace details' })
+  assert.equal(view.find({ label: 'Show workspace details' }), null)
+  assert.equal(view.find({ label: 'Collapse workspace details' }), null)
+  assert.equal(view.find({ type: 'Text', text: 'PROJ-7' })?.props.truncate, true)
+  assert.equal(view.find({ type: 'Text', text: 'feat/proj-7-dark-mode' })?.props.truncate, true)
   assert.ok(view.find({ text: 'Next: wire the toggle' }))
   assert.ok(view.find({ text: 'PROJ-7' }))
   // The pull request stands on a tab of its own, and the summary above the tabs does not name it.
@@ -453,7 +461,7 @@ test('Review plan renders OpenSpec lock indicator (no Switch), 5-stage stepper, 
     input: {
       workspaceId: 'w1', intent: { kind: 'procedure', change: 'proj-7-dark-mode', procedure: 'update' },
       target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
-      command: '/openspec-update-change proj-7-dark-mode', note: '', locale: 'en'
+      planRevision: 'version-1', command: '/openspec-update-change proj-7-dark-mode', note: '', locale: 'en'
     }
   })
 
@@ -756,7 +764,7 @@ test('Pre-start Step 0 allows toggling OpenSpec off/on, and locks hiding the Swi
     { kind: 'procedure', input: {
       workspaceId: 'w1', intent: { kind: 'procedure', change: null, procedure: 'explore' },
       target: { kind: 'terminal', terminalId: 't1', agent: 'claude' },
-      command: '/openspec-explore proj-7-dark-mode', note: '', locale: 'en'
+      planRevision: 'version-1', command: '/openspec-explore proj-7-dark-mode', note: '', locale: 'en'
     } }
   ])
   assert.equal(view.find({ type: 'Switch', label: 'OpenSpec' }), null)
@@ -795,7 +803,7 @@ test('native chat is selected by Orca ID, accepts a note and leaves To chat as a
     kind: 'procedure', input: {
       workspaceId: 'w1', target: { kind: 'chat', agent: 'antigravity', sessionId: 'sess-42' },
       intent: { kind: 'procedure', procedure: 'apply', change: 'proj-7-dark-mode' },
-      command: '/openspec-apply-change proj-7-dark-mode', note: 'Keep the tests', locale: 'en'
+      planRevision: 'version-1', command: '/openspec-apply-change proj-7-dark-mode', note: 'Keep the tests', locale: 'en'
     }
   })
   // Rows of Specs and Tasks only open their place; a pointer for the chat comes from a finding.
@@ -1504,6 +1512,7 @@ test('Not this change resets at once before the lock; a locked workspace asks fi
 
   await view.press({ type: 'IconButton', label: 'Reset binding' })
   assert.ok(view.find({ type: 'Callout', text: /Detach this workspace from proj-7-dark-mode\?/ }))
+  assert.ok(view.find({ text: /OpenSpec is locked in this workspace\. Reset the binding/ }))
   assert.equal(dispatched.length, 2)
   await view.press({ type: 'Button', text: 'Keep' })
   assert.equal(view.find({ text: /Detach this workspace/ }), null)
@@ -1620,6 +1629,173 @@ const FIRST_STEP = makeSnapshot({
 const FIRST_CHAT = { kind: 'chat', agent: 'codex', sessionId: 'chat-first' } as const
 const SECOND_CHAT = { ...FIRST_CHAT, sessionId: 'chat-second' }
 
+test('control panel opens a separate review even when the full view sends on the first press', async () => {
+  const dispatched: unknown[] = []
+  const view = await mount(pilot, { locale: 'ru-RU', host: hostWith({
+    dispatched, snapshot: { ...FIRST_STEP, confirmBeforeSend: 'never' }, context: () => chats(FIRST_CHAT)
+  }) })
+  assertZeroTextInputsAndNoFilesTab(view)
+  assert.equal(view.find({ label: 'Инспектор' }), null)
+  await view.press({ text: 'Составить план…' })
+  assert.ok(view.find({ text: 'Получатель · Codex · Theme' }))
+  assert.ok(view.find({ text: 'Изменение · add-dark-mode' }))
+  assert.ok(view.find({ text: 'После отправки Pilot в этом воркспейсе будет доступен только у выбранного агента.' }))
+  assert.equal(view.find({ type: 'Textarea' }), null)
+  await view.press({ text: 'Добавить условие' })
+  await view.type({ label: 'Условие' }, 'Сначала тесты')
+  await view.toggle({ label: 'Текст поручения' })
+  assert.equal(view.find({ type: 'CodeView' })?.props.code, '$openspec-propose add-dark-mode\n\nСначала тесты')
+  assert.deepEqual(dispatched, [])
+  await view.press({ type: 'Button', text: 'Составить план' })
+  assert.deepEqual(dispatched, [{ kind: 'procedure', input: {
+    workspaceId: 'w1', planRevision: 'version-1', target: FIRST_CHAT,
+    intent: { kind: 'procedure', change: null, procedure: 'propose' },
+    command: '$openspec-propose add-dark-mode', note: 'Сначала тесты', locale: 'ru'
+  } }])
+  assertZeroTextInputsAndNoFilesTab(view)
+  await view.press({ text: 'Составить план…' })
+  assert.equal(view.find({ label: 'Условие' }), null)
+  await view.unmount()
+})
+
+test('conditions follow their chat and action even across equally named tabs and editor switches', async () => {
+  const dispatched: unknown[] = []
+  let active: ChatFocus = FIRST_CHAT
+  const view = await mount(pilot, { host: hostWith({
+    dispatched, tab: () => active, context: () => readyChats(FIRST_CHAT, SECOND_CHAT)
+  }) })
+  const open = { text: 'Start implementation…' }
+  const picker = { label: 'Workspace chat' }
+  assert.equal(view.find(picker), null)
+  assert.equal(view.find(open)?.disabled, false)
+  await view.press(open)
+  await view.press({ text: 'Add a condition' })
+  await view.type({ label: 'Condition' }, 'Only the first task')
+  await view.press({ text: 'Cancel' })
+  await view.press({ label: 'More actions' })
+  await view.press({ text: 'Revise plan…' })
+  assert.equal(view.find({ label: 'Condition' }), null)
+  await view.press({ text: 'Cancel' })
+  active = SECOND_CHAT
+  await view.press({ label: 'Refresh' })
+  await view.press(open)
+  assert.equal(view.find({ label: 'Condition' }), null)
+  await view.press({ text: 'Cancel' })
+  active = FIRST_CHAT
+  await view.press({ label: 'Refresh' })
+  await view.press(open)
+  assert.equal(view.valueOf({ label: 'Condition' }), 'Only the first task')
+  active = { kind: 'outside' }
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.find({ type: 'Button', text: 'Start implementation' }), null)
+  assert.ok(view.find({ text: /Open an agent chat/ }))
+  assert.ok(view.find({ text: /previous assignment was not sent/ }))
+  active = { kind: 'unavailable' }
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.find(open)?.disabled, true)
+  assert.ok(view.find({ text: /Could not confirm the active chat/ }))
+  assert.equal(view.find(picker), null)
+  active = FIRST_CHAT
+  await view.press({ label: 'Refresh' })
+  await view.press(open)
+  assert.equal(view.valueOf({ label: 'Condition' }), 'Only the first task')
+  assert.deepEqual(dispatched, [])
+  await view.unmount()
+})
+
+test('a changed plan invalidates confirmation even when all commands stay identical', async () => {
+  const dispatched: unknown[] = []
+  let snapshot = makeSnapshot()
+  const view = await mount(pilot, { host: hostWith({ dispatched, snapshot: () => snapshot }) })
+  await view.press({ text: 'Start implementation…' })
+  await view.press({ text: 'Add a condition' })
+  await view.type({ label: 'Condition' }, 'No schema changes')
+  snapshot = { ...snapshot, planRevision: 'version-2' }
+  await view.post('board.changed', { at: 1 })
+  assert.ok(view.find({ text: /plan or branch changed/ }))
+  assert.equal(view.find({ type: 'Button', text: 'Start implementation' }), null)
+  await view.press({ text: 'Cancel' })
+  await view.press({ text: 'Start implementation…' })
+  assert.equal(view.valueOf({ label: 'Condition' }), 'No schema changes')
+  assert.deepEqual(dispatched, [])
+  await view.unmount()
+})
+
+test('unknown delivery requires an explicit check and never retries on a refresh', async () => {
+  const dispatched: unknown[] = []
+  const view = await mount(pilot, { host: hostWith({
+    dispatched, snapshot: FIRST_STEP, context: () => chats(FIRST_CHAT), onSend: () => ({ kind: 'uncertain' })
+  }) })
+  await view.press({ text: 'Create plan…' })
+  await view.press({ type: 'Button', text: 'Create plan' })
+  assert.equal(view.find({ type: 'Button', text: 'Create plan' }), null)
+  await view.press({ text: 'Back' })
+  await view.press({ label: 'Refresh' })
+  assert.equal(view.find({ text: 'Create plan…' }), null)
+  await view.press({ text: 'I checked delivery in Orca' })
+  assert.ok(view.find({ text: 'Create plan…' }))
+  assert.equal(dispatched.length, 1)
+  await view.unmount()
+})
+
+test('busy agents do not block documents, requirements or inspection of task and review sources', async () => {
+  const dispatched: unknown[] = []
+  const view = await mount(pilot, { host: hostWith({ dispatched, agentState: 'working' }) })
+  assert.equal(view.find({ text: 'Start implementation…' }), null)
+  await view.press({ type: 'ListItem', text: /Documents/ })
+  await view.press({ type: 'ListItem', text: /design\.md/ })
+  await view.press({ label: 'Back to materials' })
+  await view.press({ type: 'ListItem', text: /Specs/ })
+  await view.press({ type: 'ListItem', text: /Theme Persistence/ })
+  await view.press({ label: 'Back to materials' })
+  await view.press({ type: 'ListItem', text: /Tasks/ })
+  await view.press({ type: 'ListItem', text: /wire the toggle/ })
+  await view.press({ label: 'Back to materials' })
+  await view.press({ type: 'ListItem', text: /Plan checks/ })
+  assert.equal(view.find({ label: 'To chat ↗' }), null)
+  assert.equal(view.find({ text: 'Reconcile' }), null)
+  await view.press(view.findAll({ label: 'Open in editor' })[0])
+  const ref = { workspaceId: 'w1', change: 'proj-7-dark-mode', locale: 'en' }
+  assert.deepEqual(dispatched, [
+    { kind: 'edit', input: { ...ref, path: 'design.md' } },
+    { kind: 'edit', input: { ...ref, path: 'specs/dark-theme/spec.md', line: 3 } },
+    { kind: 'edit', input: { ...ref, path: 'tasks.md', line: 4 } },
+    { kind: 'edit', input: { ...ref, path: 'design.md' } }
+  ])
+  assertZeroTextInputsAndNoFilesTab(view)
+  await view.unmount()
+})
+
+test('full view starts at the active chat and a manual selection cannot override the control panel', async () => {
+  const dispatched: unknown[] = []
+  const view = await mount(pilot, { host: hostWith({
+    dispatched, tab: () => SECOND_CHAT, context: () => readyChats(FIRST_CHAT, SECOND_CHAT)
+  }) })
+  const picker = { label: 'Workspace chat' }
+  assert.equal(view.find(picker), null)
+  await view.press({ label: 'More actions' })
+  await view.press({ text: 'Full view' })
+  assert.ok(view.find({ label: 'Inspector' }))
+  assert.equal(view.persisted.plugin.fullView, true)
+  assert.equal(view.valueOf(picker), 'chat:chat-second')
+  await view.select(picker, 'chat:chat-first')
+  await view.press({ text: 'Control panel' })
+  assert.equal(view.find(picker), null)
+  assert.equal(view.persisted.plugin.fullView, false)
+  assert.equal(view.find({ label: 'Inspector' }), null)
+  await view.press({ text: 'Start implementation…' })
+  assert.ok(view.find({ text: /Codex · second · Theme/ }))
+  assert.deepEqual(dispatched, [])
+  await view.unmount()
+})
+
+function readyChats(...targets: ChatTarget[]): ChatContext {
+  return {
+    kind: 'current',
+    sessions: targets.map((target) => ({ target, state: 'done', title: 'Theme' }))
+  }
+}
+
 function chats(...targets: ChatTarget[]): ChatContext {
   return {
     kind: 'current',
@@ -1654,7 +1830,7 @@ test('before the first chat, the composer starts with the default agent and targ
     kind: 'procedure', input: {
       workspaceId: 'w1', target: { kind: 'new', agent: 'codex' },
       intent: { kind: 'procedure', change: null, procedure: 'propose' },
-      command: '$openspec-propose add-dark-mode', note: '', locale: 'en'
+      planRevision: 'version-1', command: '$openspec-propose add-dark-mode', note: '', locale: 'en'
     }
   }])
   assert.equal(view.find({ label: 'OpenSpec', type: 'Switch' }), null)
@@ -1704,7 +1880,7 @@ test('matching chat names require a choice and a closed chat never silently redi
   assert.deepEqual(dispatched, [{
     kind: 'procedure', input: {
       workspaceId: 'w1', target: SECOND_CHAT, intent: { kind: 'procedure', change: null, procedure: 'propose' },
-      command: '$openspec-propose add-dark-mode', note: 'No new settings', locale: 'en'
+      planRevision: 'version-1', command: '$openspec-propose add-dark-mode', note: 'No new settings', locale: 'en'
     }
   }])
   assert.ok(view.find({ type: 'Switch', label: 'OpenSpec' }))
@@ -1751,7 +1927,7 @@ test('switching providers updates the preview and retains the note until explici
   assert.deepEqual(dispatched, [{
     kind: 'procedure', input: {
       workspaceId: 'w1', target: pi, intent: { kind: 'procedure', change: null, procedure: 'propose' },
-      command: '/skill:openspec-propose add-dark-mode', note: 'Keep the shortcuts', locale: 'en'
+      planRevision: 'version-1', command: '/skill:openspec-propose add-dark-mode', note: 'Keep the shortcuts', locale: 'en'
     }
   }])
   await view.unmount()
@@ -2071,7 +2247,7 @@ test('Free chat sends plain text and switching on OpenSpec later keeps the same 
   await view.press({ text: 'Send to chat' })
   assert.deepEqual(dispatched, [{
     kind: 'free', input: {
-      workspaceId: 'w1', target: FIRST_CHAT, intent: { kind: 'free' }, command: '', note: 'What can we do here?', locale: 'en'
+      workspaceId: 'w1', target: FIRST_CHAT, intent: { kind: 'free' }, planRevision: null, command: '', note: 'What can we do here?', locale: 'en'
     }
   }])
   assert.equal(view.valueOf({ label: 'Message' }), '')
@@ -2092,7 +2268,7 @@ test('Free chat sends plain text and switching on OpenSpec later keeps the same 
   await view.unmount()
 })
 
-test('the title from the chat tab gets its own expandable line and follows renames without changing session', async () => {
+test('the static chat title follows renames without changing the session or offering a toggle', async () => {
   let title = '💬 ' + 'A long title from the open tab '.repeat(5).trim()
   const view = await mount(panel, { host: hostWith({
     snapshot: FIRST_STEP,
@@ -2100,15 +2276,14 @@ test('the title from the chat tab gets its own expandable line and follows renam
   }) })
   assert.equal(view.find({ type: 'Text', text: title })?.props.truncate, true)
   assert.equal(view.find({ type: 'Text', text: '●' })?.props.tone, 'success')
-  await view.press({ type: 'ListItem' })
-  assert.equal(view.find({ type: 'Text', text: title })?.props.truncate, false)
-  await view.press({ type: 'ListItem' })
+  assert.equal(view.find({ type: 'ListItem', text: title }), null)
+  assert.equal(view.find({ type: 'Button', text: title }), null)
   title = 'Updated tab name'
   await view.press({ label: 'Refresh' })
   assert.equal(view.find({ type: 'Text', text: title })?.props.truncate, true)
   title = ''
   await view.press({ label: 'Refresh' })
-  assert.equal(view.find({ type: 'List', label: 'Chat title' }), null)
+  assert.equal(view.find({ type: 'Text', text: 'Updated tab name' }), null)
   assert.equal(view.find({ text: 'Untitled chat' }), null)
   assert.equal(view.persisted.workspace.destination, 'chat:chat-first')
   assert.deepEqual(view.refusals, [])
@@ -2180,7 +2355,7 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, agent time, Supe
   // The verdict, the counters and the sections speak Russian; delta names stay as OpenSpec writes them
   assert.ok(view.find({ text: 'требует внимания' }))
   assert.ok(view.find({ type: 'Badge', text: 'Вопросы 1' }))
-  assert.equal(view.find({ text: 'Смотреть' })?.props.tooltip, 'Открыть вкладку «Замечания» со всеми замечаниями')
+  assert.equal(view.find({ text: 'Смотреть' })?.props.tooltip, 'Показать все замечания по плану')
   for (const label of ['требования', '1 сценарий · 1 решение']) {
     assert.ok(view.find({ type: 'Text', text: label }), label)
   }
@@ -2210,7 +2385,7 @@ test('Russian locale localizes stages, tooltips, hybrid tokens, agent time, Supe
       workspaceId: 'w1',
       target: { kind: 'chat', agent: 'antigravity', sessionId: 'sess-42' },
       intent: { kind: 'procedure', procedure: 'apply', change: 'proj-7-dark-mode' },
-      command: '/openspec-apply-change proj-7-dark-mode',
+      planRevision: 'version-1', command: '/openspec-apply-change proj-7-dark-mode',
       note: 'Начни с тестов',
       locale: 'ru'
     }
@@ -2520,9 +2695,10 @@ test('only the submitted action stays highlighted from delivery through the busy
   const dispatched: unknown[] = []
   let release!: (context: ChatContext) => void
   const listing = new Promise<ChatContext>(resolve => { release = resolve })
-  let context: ChatContext | Promise<ChatContext> = chats(CHAT)
+  let context: ChatContext | Promise<ChatContext> = readyChats(CHAT)
+  let active: ChatFocus = CHAT
   const view = await mount(panel, { host: hostWith({
-    dispatched, snapshot: implementing(), context: () => context,
+    dispatched, snapshot: { ...implementing(), pilotTarget: CHAT }, tab: () => active, context: () => context,
     onSend: () => {
       context = listing
       return { kind: 'confirmed', target: CHAT, delivery: 'accepted', lock: 'saved' }
@@ -2548,13 +2724,16 @@ test('only the submitted action stays highlighted from delivery through the busy
   release(working)
   await send
   checkLocked()
-  await view.select({ label: 'Workspace chat' }, 'chat:chat-second')
-  assert.equal(view.find(primary)?.disabled, false)
-  assert.equal(view.find(primary)?.props.tone, 'accent')
-  assert.equal(view.find(sent)?.props.tone, 'neutral')
-  await view.select({ label: 'Workspace chat' }, 'chat:sess-42')
+  assert.equal(view.find({ label: 'Workspace chat' }), null)
+  active = SECOND_CHAT
+  await view.press({ label: 'Refresh' })
+  assert.ok(view.find({ text: 'Switch to the Claude chat' }))
+  assert.equal(view.find(primary), null)
+  assert.equal(view.find(sent), null)
+  active = CHAT
+  await view.press({ label: 'Refresh' })
   checkLocked()
-  context = chats(CHAT)
+  context = readyChats(CHAT)
   await view.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p1', state: 'waiting', receivedAt: 1 })
   assert.equal(view.find(primary)?.props.tone, 'accent')
   assert.equal(view.find(sent)?.props.tone, 'neutral')
@@ -2578,7 +2757,7 @@ test('a stage action goes to the open chat on the first press and names what was
   assert.deepEqual(dispatched, [{
     kind: 'procedure', input: {
       workspaceId: 'w1', target: CHAT, intent: { kind: 'procedure', change: 'proj-7-dark-mode', procedure: 'apply' },
-      command: '/openspec-apply-change proj-7-dark-mode', note: '', locale: 'en'
+      planRevision: 'version-1', command: '/openspec-apply-change proj-7-dark-mode', note: '', locale: 'en'
     }
   }])
   assert.equal(view.find({ text: 'Continue implementation · Sent to chat.' })?.props.tone, 'success')
@@ -2657,7 +2836,7 @@ test('a matched change is reviewed before its first action binds it, and sends o
 
   await view.press({ text: 'Continue implementation' })
   assert.ok(view.find({ text: 'Selected action · Continue implementation' }))
-  assert.ok(view.find({ text: 'Sending this action locks the workspace to OpenSpec.' }))
+  assert.ok(view.find({ text: 'After sending, Pilot in this workspace will only be available to the selected agent.' }))
   assert.deepEqual(dispatched, [])
   await view.press({ text: 'Cancel action' })
 
@@ -2799,7 +2978,7 @@ test('a new chat starts with the chosen model and reasoning effort, and only aft
     kind: 'procedure', input: {
       workspaceId: 'w1', target: { kind: 'new', agent: 'codex', model: 'gpt-deep', effort: 'low' },
       intent: { kind: 'procedure', change: null, procedure: 'propose' },
-      command: '$openspec-propose add-dark-mode', note: '', locale: 'en'
+      planRevision: 'version-1', command: '$openspec-propose add-dark-mode', note: '', locale: 'en'
     }
   })
   // The listing is read once per agent, however often the panel refreshes its destinations.

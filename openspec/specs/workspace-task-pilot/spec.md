@@ -78,7 +78,7 @@ The system SHALL derive the current workflow stage (`start`, `build-plan`, `revi
 - **AND** a refresh after the root appears offers the usual start actions regardless of who created it
 
 #### Scenario: Five-stage progression in Russian locale
-- **WHEN** the panel shows an active OpenSpec workspace with `env.locale` set to `ru-RU`
+- **WHEN** Full view shows an active OpenSpec workspace with `orca.locale` set to `ru-RU`
 - **THEN** the five progress segments render centered Russian stage labels (`Постановка`, `План`, `Ревью плана`, `Код`, `Приёмка`) and the actions card displays a Russian heading, button labels and explanatory tooltips
 - **AND** the active stage remains highlighted and the selected procedure and readiness message use the same locale
 
@@ -91,7 +91,7 @@ The system SHALL derive the current workflow stage (`start`, `build-plan`, `revi
 - **THEN** the panel marks `review-plan` active, disables `Apply` with the validation reason, and promotes plan reconciliation (`update`) as the primary action
 
 #### Scenario: Workspace and action hierarchy
-- **WHEN** the panel shows an active OpenSpec workspace in English
+- **WHEN** Full view shows an active OpenSpec workspace in English
 - **THEN** it shows the workspace name above a smaller branch label when available, followed by five progress segments labeled Scope, Build plan, Review plan, Implement and Verify & MR
 - **AND** completed stages are marked, the current stage has a green caption and a green bar as thick as the other bars, and its action buttons occupy a separate card with explanatory tooltips
 
@@ -100,6 +100,12 @@ The system SHALL derive the current workflow stage (`start`, `build-plan`, `revi
 - **THEN** Scope remains current without a completion mark and Build plan remains pending
 - **AND** the lock, change name and available actions for continuing that change are visible
 - **AND** the panel offers neither a second change nor a new binding
+
+#### Scenario: A plan request finished without documents
+- **WHEN** Orca confirmed a request to create a plan and the agent finishes before any artifact is complete
+- **THEN** the control panel stays on Scope, identifies the missing files and offers to check again without sending a message
+- **AND** this state survives a restart and a metadata-only change directory
+- **AND** requesting the plan again requires a separate review even with first-press sending enabled
 
 #### Scenario: First actual planning artifact
 - **WHEN** the first planning artifact becomes done and the plan is still incomplete
@@ -155,7 +161,7 @@ The system SHALL translate canonical `/opsx:<command>` references in the guided 
 - **THEN** the native chat receives one message with both lines and a terminal destination refuses the input with a localized error before typing anything
 
 #### Scenario: English command preserved under Russian UI locale
-- **WHEN** `env.locale` is `ru-RU` and the user prepares a guided procedure with a Russian note
+- **WHEN** `orca.locale` is `ru-RU` and the user prepares a guided procedure with a Russian note
 - **THEN** the translated command remains in English for the selected provider while the refusal and preview UI chrome render in Russian
 
 ### Requirement: Pre-start OpenSpec workflow toggle and session lock
@@ -217,12 +223,36 @@ The system SHALL let the user reset a locked, matched or sealed workspace, askin
 - **WHEN** after a reset the user starts `proj-42-webhooks` again while `archive/2026-12-01-proj-42-webhooks` already exists
 - **THEN** the earlier archive does not complete the new change, and a later archive of it seals the workspace
 
+### Requirement: Workspace session ownership
+Pilot SHALL persist the exact recipient of the first confirmed guided delivery for each workspace. Both views and the worker SHALL enforce this link. A confirmed workspace reset SHALL remove it.
+
+#### Scenario: Choosing another tab
+- **WHEN** the user switches away from the linked chat or terminal pane
+- **THEN** both views show where to return and hide the workspace actions and recipient selector
+- **AND** the worker neither reads the other chat's messages nor allows dispatch, binding or reset from that tab
+- **AND** returning to the linked session restores the current stage
+
+#### Scenario: The linked chat closes
+- **WHEN** the linked recipient is missing from a complete list and the user opens another chat in the same workspace
+- **THEN** the user can review the new recipient and confirm moving Pilot
+- **AND** the worker rechecks the workspace, active session and absence of the previous recipient
+- **AND** only the recipient changes, preserving the plan, stage and pending plan request without sending anything
+
+#### Scenario: The transfer becomes stale
+- **WHEN** the old session returns, the selected chat changes, the list is incomplete or another operation is changing the link
+- **THEN** the worker rejects the transfer and preserves the existing link
+
+#### Scenario: A workspace was bound without a saved recipient
+- **WHEN** the user opens an existing bound change
+- **THEN** Pilot allows explicit confirmation of the active chat without resending a procedure
+- **AND** opening a tab by itself never creates the link
+
 ### Requirement: Native Orca chat-pane agent support
-The panel SHALL use native chats in the focused local workspace and address each by its Orca session ID. It SHALL use the selected agent's preflight and invocation syntax. If no agent is running, it SHALL offer installed agents for starting a chat. It SHALL never deliver a chat message to a fallback terminal. A single chat SHALL expose a visible status marker with text and an expandable title.
+The panel SHALL use native chats in the focused local workspace and address each by its Orca session ID. It SHALL use the selected agent's preflight and invocation syntax. If no agent is running, it SHALL offer installed agents for starting a chat. It SHALL never deliver a chat message to a fallback terminal. A single chat SHALL expose a visible status marker with text and a non-interactive title when available.
 
 #### Scenario: Running a start procedure with a native chat-pane agent
 - **WHEN** the focused workspace is not locked yet, has one native chat and the user selects `Explore decisions`
-- **THEN** the composer targets that chat, shows the provider and status separately from the expandable tab title and sends only on explicit submission
+- **THEN** the composer targets that chat, shows the provider and status separately from the tab title and sends only on explicit submission
 
 #### Scenario: First message
 - **WHEN** a user submits a draft with a new chat selected
@@ -230,12 +260,25 @@ The panel SHALL use native chats in the focused local workspace and address each
 - **AND** subsequent messages target the created chat while it remains open
 
 #### Scenario: Multiple conversations
-- **WHEN** two chats share a provider and a title
+- **WHEN** two chats share a provider and a title before Pilot is linked
 - **THEN** the selector above the header distinguishes their sessions and remembers the user's choice per workspace across reordering and renaming
 - **AND** if no saved session is available the user chooses the destination explicitly
 
+#### Scenario: Switching conversations in the same workspace
+- **WHEN** the control panel detects a different active chat before Pilot is linked
+- **THEN** it replaces the previous prompt, actions and recipient details with loading placeholders while keeping the stage and materials available
+- **AND** delivery remains disabled until Pilot confirms the selected session and its commands
+- **AND** a later selection supersedes pending results, including failures
+- **AND** an ordinary status refresh for the same chat leaves its controls in place
+
+#### Scenario: The tab layout and chat list settle at different times
+- **WHEN** Pilot cannot confirm the recipient during a chat switch
+- **THEN** the panel keeps the loading placeholders while it retries on the next two visible focus checks
+- **AND** a successful check resumes loading the selected chat without showing a temporary warning
+- **AND** if the recipient remains uncertain, Pilot shows the reason and keeps delivery disabled
+
 #### Scenario: Selected conversation closes
-- **WHEN** the chosen chat disappears while a draft is open
+- **WHEN** the chosen chat disappears while a draft is open before Pilot is linked
 - **THEN** the draft remains available and another destination requires explicit selection even if only one remains
 
 #### Scenario: A chat becomes busy during delivery
@@ -245,15 +288,25 @@ The panel SHALL use native chats in the focused local workspace and address each
 #### Scenario: Reading the selected conversation
 - **WHEN** one native chat has a long title and its state changes from waiting to busy
 - **THEN** both the visual marker and readable status reflect that state independently of the title
-- **AND** activating the title row with the pointer or keyboard reveals and collapses the title supplied by Orca without changing the recipient
+- **AND** the agent card shows the chat title directly below the provider and status without a separate “Active chat” heading or disclosure control
+- **AND** selecting text in the title leaves the recipient unchanged
 
 ### Requirement: Selected agent readiness
-The panel and worker SHALL allow sends to an existing native chat in `waiting` or `done` and to a terminal only in `done`. The worker SHALL recheck the selected recipient before delivery.
+The panel and worker SHALL allow sends to a manually selected native chat in `waiting` or `done`, and to a followed chat or a terminal only in `done`. The worker SHALL recheck the selected recipient before delivery.
 
 #### Scenario: Working or awaiting approval
 - **WHEN** the selected agent is `working` or `blocked`
-- **THEN** the panel keeps the stage buttons visible, disables dispatch including reconciliation, Free chat and keyboard submission, explains the restriction and preserves drafts
+- **THEN** the control panel shows one status next to the agent name in the card below the stage and hides the primary action
+- **AND** an active turn shows an inline spinner while an approval request expands that same card with instructions
+- **AND** Full view keeps the stage buttons visible and disabled
+- **AND** both views prevent dispatch including reconciliation, Free chat and keyboard submission, and preserve drafts
 - **AND** a stale submission causes no send, launch or lock change
+
+#### Scenario: A blocking question and an optional follow-up
+- **WHEN** the followed chat waits for an answer
+- **THEN** the agent card shows the question when available and directs the user to answer in Orca
+- **AND** a question at the end of a finished reply keeps the ready status and the eligible next action
+- **AND** each new status replaces the previous prompt without moving the agent name or chat title
 
 #### Scenario: Tracking an accepted action
 - **WHEN** the panel submits a procedure and Orca accepts it
@@ -261,7 +314,7 @@ The panel and worker SHALL allow sends to an existing native chat in `waiting` o
 - **AND** the submitted procedure stays highlighted while present on the current stage
 
 #### Scenario: Ready for the next message
-- **WHEN** the selected native chat enters `waiting` or `done`, or the selected terminal enters `done`
+- **WHEN** a manually selected native chat enters `waiting` or `done`, or the followed chat or selected terminal enters `done`
 - **THEN** the panel restores eligible actions, clears the running highlight and never submits a draft automatically
 - **AND** another busy chat does not block the selected recipient
 
@@ -297,7 +350,7 @@ The system SHALL let users prepare a stage action before a chat exists, add an o
 - **AND** any uncertain delivery stays visible with a prompt to check the conversation before retrying
 
 ### Requirement: First-press sending
-With a ready native chat or a terminal in `done` selected and no draft open, the panel SHALL send a stage action or a reconciliation on the first press and SHALL name the action and its outcome in the action card. It SHALL open the composer instead for the first guided message of a workspace, the start of implementation, parallel dispatch and finishing. The `confirmBeforeSend` setting SHALL extend that review to every guided action or to none.
+With a ready native chat or a terminal in `done` selected and no draft open, Full view SHALL send a stage action or a reconciliation on the first press and SHALL name the action and its outcome in the action card. By default it SHALL open the composer for the first guided message of a workspace, the start of implementation, parallel dispatch and finishing. The `confirmBeforeSend` setting SHALL control review of ordinary actions. Repeating a pending plan request SHALL always require confirmation.
 
 #### Scenario: Continuing implementation
 - **WHEN** a locked workspace on Implement has a ready chat and the user presses `Continue implementation`
@@ -333,7 +386,7 @@ With a ready native chat or a terminal in `done` selected and no draft open, the
 #### Scenario: Review setting
 - **WHEN** `confirmBeforeSend` is `always`
 - **THEN** every eligible guided action opens the composer and `Add instructions…` is not offered
-- **AND** with `never` every eligible guided action goes to a ready native chat or a terminal in `done` on the first press, including the one that locks the workspace
+- **AND** with `never` every eligible guided action except repeating a pending plan request goes to a ready native chat or a terminal in `done` on the first press, including the one that locks the workspace
 - **AND** a missing or unrecognised value means `irreversible`
 
 #### Scenario: Skipping review does not bypass terminal readiness
@@ -368,15 +421,40 @@ Before a chat exists, the panel SHALL offer the models Orca lists for the chosen
 - **THEN** the worker lists no models and the panel shows no model controls
 
 ### Requirement: Adaptive stage and action layout
-The panel SHALL keep workspace identity, mode, refresh and all five stage labels legible at supported sidebar widths. It SHALL distinguish the selected action and primary send control in both light and dark themes.
+The panel SHALL keep workspace identity, refresh and stage progress legible at supported sidebar widths. The control panel SHALL show the current stage name and position across five segments. Full view SHALL show the mode and all five stage labels. Both views SHALL distinguish the selected action and primary send control in light and dark themes.
 
 #### Scenario: A long branch in a narrow header
-- **WHEN** the sidebar is 320 px wide and the workspace and branch names are long
+- **WHEN** Full view is 320 px wide and the workspace and branch names are long
 - **THEN** the branch has a visible Git marker and the mode and refresh controls stay at the right
 - **AND** shortened labels retain access to their full text and the optional ticket control remains reachable
 
+#### Scenario: Reading workspace and chat names in either view
+- **WHEN** a workspace name or chat title is longer than the available width
+- **THEN** it wraps to at most two lines with the full text available on hover and no expand or collapse control
+- **AND** the control panel shows the full branch and current change when the user opens More actions or reviews an assignment
+
+#### Scenario: Control panel before materials appear
+- **WHEN** the current stage has no materials to show
+- **THEN** the stage, agent card and primary action use the full available width
+
+#### Scenario: Control panel with materials
+- **WHEN** materials are available for the current change
+- **THEN** the Materials heading is inside its card
+- **AND** at 720 px and above the card sits beside the stage with their top edges and labels aligned
+- **AND** below 720 px the card sits below the actions at full width
+
+#### Scenario: Navigating materials in the control panel
+- **WHEN** the user opens a section under Materials
+- **THEN** the card keeps the back arrow and section title visible as its contents scroll
+- **AND** the arrow or Escape returns to the previous page and restores the scroll position and focus to the opening control if it remains available
+
+#### Scenario: Inspecting plan findings from a material
+- **WHEN** the user follows a finding or blocking issue link from Specs or Tasks
+- **THEN** the control panel opens Plan checks
+- **AND** returning once restores the source section and returning again restores Materials
+
 #### Scenario: Progress labels fit without splitting words
-- **WHEN** the stage display is shown at 320, 375 or 450 px
+- **WHEN** Full view is shown at 320, 375 or 450 px
 - **THEN** centered captions omit stage numbers, keep each word including Implement and Постановка intact and use at most two lines per label at 320 px
 - **AND** the user can distinguish completed, current and upcoming stages without relying on color alone
 
@@ -463,5 +541,5 @@ The panel SHALL allow terminal input only for a selected terminal in `done`. The
 - **AND** only a confirmed guided delivery can establish a new binding through this send
 
 #### Scenario: A waiting native chat can still receive a message
-- **WHEN** the selected native chat reports `waiting` at the last check and Orca then acknowledges the message as queued for that session
+- **WHEN** the manually selected native chat reports `waiting` at the last check and Orca then acknowledges the message as queued for that session
 - **THEN** the panel reports the queued delivery without requiring the chat to enter `done`

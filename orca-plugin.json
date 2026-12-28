@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "openspec-pilot",
   "name": "OpenSpec Pilot",
-  "version": "1.13.2",
+  "version": "1.14.0",
   "description": "Single-workspace OpenSpec pilot and instrument panel for Orca: explicit workspace task binding with reset, five-stage spec-driven workflow, Superpowers conflict preflight, cross-agent and native chat OpenSpec 2.4 commands with model selection, verdict-led Specs, Tasks, Workers, PR/MR and Review inspector with jump-to-line in Orca's editor and optional agent work time, English/Russian localization, and in-panel version check with update through Orca.",
   "repository": "https://github.com/andreeyka/orca-plugin-openspec-pilot",
   "license": "MIT",
@@ -23,8 +23,9 @@
         "id": "openspec-pilot",
         "title": "OpenSpec Pilot",
         "icon": "layers",
-        "entry": "src/panel/index.tsx",
-        "ui": "components"
+        "entry": "src/panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
       }
     ],
     "settings": [
@@ -45,7 +46,7 @@
       {
         "key": "confirmBeforeSend",
         "title": "Review before sending",
-        "description": "Which stage and reconciliation actions open the composer for review instead of going to the agent on the first press. Irreversible actions are the first guided message, starting implementation, dispatching parallel workers and finishing.",
+        "description": "Choose which actions to review in Full view. Irreversible actions include the first guided message, starting implementation, dispatching parallel workers and finishing. The control panel always asks for confirmation, as do repeat plan requests in either view.",
         "type": "string",
         "default": "irreversible",
         "enum": ["irreversible", "never", "always"],

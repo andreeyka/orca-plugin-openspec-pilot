@@ -1,11 +1,13 @@
-import { defineCheck } from 'orca/testing'
-import { activeTaskProcedures, emptyStartProcedures } from '../openspec/changes'
-import { DEFAULT_CONFIG } from '../openspec/config'
-import { artifactViews } from '../openspec/cli'
+import type { CheckScenario } from 'orca/testing'
+import { activeTaskProcedures, emptyStartProcedures } from '../../src/openspec/changes'
+import { DEFAULT_CONFIG } from '../../src/openspec/config'
+import { artifactViews } from '../../src/openspec/cli'
 import type {
   ActiveTaskView,
   AgentModel,
   ChatContext,
+  ChatContextInput,
+  ChatFocus,
   ArtifactNode,
   ArtifactView,
   PluginVersionView,
@@ -13,15 +15,14 @@ import type {
   PullRequest,
   WorkspaceQueryInput,
   WorkspaceSnapshot
-} from '../shared/protocol'
+} from '../../src/shared/protocol'
 
 const TRACKER = 'https://tracker.example.com/browse/'
 const REPO = 'example-org/notes'
 
 const ticket = (key: string) => ({ key, url: `${TRACKER}${key}` })
 
-// Every scenario answers plugin.version itself: otherwise check would run the real
-// worker, which reads version tags over the network.
+// All requests in browser checks use fake data, including the release tag lookup.
 const UP_TO_DATE: PluginVersionView = {
   installed: '1.13.2',
   latest: 'v1.13.2',
@@ -100,6 +101,7 @@ const artifactsWith = (statuses: ArtifactNode['status'][], files: string[]): Art
 const ALL_DONE_ARTIFACTS = artifactsWith(['done', 'done', 'done', 'done'], PLAN_FILES)
 
 const DEMO_TASK: ActiveTaskView = {
+  strictValidation: 'passed',
   change: 'note-42-offline-sync',
   archived: false,
   directory: 'changes/note-42-offline-sync',
@@ -189,10 +191,15 @@ const DEMO_TASK: ActiveTaskView = {
   childWorkers: []
 }
 
+const ACTIVE_TAB: ChatFocus = { kind: 'chat', sessionId: 'chat-42' }
+const PILOT_CHAT = { ...ACTIVE_TAB, agent: 'codex' } as const
+const SECOND_CHAT = { ...PILOT_CHAT, sessionId: 'chat-43' }
+const FIRST_SESSION = { target: PILOT_CHAT, title: 'Синхронизация заметок без сети', state: 'done' } as const
+const NEXT_SESSION = { target: SECOND_CHAT, title: 'Разрешение конфликтов', state: 'done' } as const
 const CURRENT_CHAT: ChatContext = {
   kind: 'current',
   sessions: [
-    { target: { kind: 'chat', agent: 'antigravity', sessionId: 'chat-42' }, title: 'Offline sync and conflict resolution after reconnecting a mobile device', state: 'waiting' }
+    { target: { ...ACTIVE_TAB, agent: 'antigravity' }, title: 'Offline sync and conflict resolution after reconnecting a mobile device', state: 'done' }
   ]
 }
 const NEW_CHAT: ChatContext = {
@@ -224,11 +231,14 @@ function scenarioWith(
   options?: {
     persisted?: { workspace?: Record<string, unknown>; plugin?: Record<string, unknown> }
     chat?: ChatContext
+    focus?: ChatFocus
     models?: AgentModel[] | null
     version?: PluginVersionView
   }
 ) {
   const context = options?.chat ?? (snapshot.emptyStart ? NEW_CHAT : CURRENT_CHAT)
+  const focus = options?.focus ?? (context.kind === 'current' && context.sessions.some(s => s.target.kind === 'chat')
+    ? ACTIVE_TAB : undefined)
   function load(input?: WorkspaceQueryInput): WorkspaceSnapshot {
     const { branch, preflight, task, emptyStart } = snapshot
     const common = { agent: input?.agent ?? null, config: DEFAULT_CONFIG, branch, preflight, locale: input?.locale }
@@ -248,7 +258,10 @@ function scenarioWith(
   }
   return {
     requests: {
-      'chat.context': () => ({ workspaceId: snapshot.workspaceId, context }),
+      'chat.context': (input?: ChatContextInput) => ({
+        workspaceId: snapshot.workspaceId, context, ...((input?.follow || snapshot.pilotTarget) && focus ? { focus } : {})
+      }),
+      'chat.focus': () => focus ?? { kind: 'outside' } as const,
       'chat.models': () => ({ models: options?.models ?? null }),
       'workspace.get': load,
       'workspace.pullRequests': load,
@@ -259,6 +272,7 @@ function scenarioWith(
 }
 
 const STEP0_SNAPSHOT: WorkspaceSnapshot = {
+  planRevision: 'start',
   workspaceId: 'w-42',
   workspaceMissing: null,
   workspaceName: 'NOTE-42',
@@ -285,6 +299,7 @@ const STEP0_SNAPSHOT: WorkspaceSnapshot = {
 }
 
 const REVIEW_PLAN_SNAPSHOT: WorkspaceSnapshot = {
+  planRevision: 'review',
   workspaceId: 'w-42',
   workspaceMissing: null,
   workspaceName: 'NOTE-42',
@@ -464,8 +479,17 @@ const SEALED_SNAPSHOT: WorkspaceSnapshot = {
   }
 }
 
-export default defineCheck({
-  noFocusedWorkspace: { requests: { 'plugin.version': UP_TO_DATE } },
+export default {
+  noFocusedWorkspace: scenarioWith({
+    ...STEP0_SNAPSHOT,
+    workspaceId: null,
+    workspaceMissing: 'unfocused',
+    workspaceName: null,
+    branch: null,
+    preflight: null,
+    availableChanges: [],
+    emptyStart: null
+  }),
   workspaceNotLocal: scenarioWith({
     ...STEP0_SNAPSHOT,
     workspaceId: null,
@@ -477,6 +501,18 @@ export default defineCheck({
     emptyStart: null
   }),
   step0FreshWorkspace: scenarioWith(STEP0_SNAPSHOT),
+  pendingPlan: scenarioWith({
+    ...STEP0_SNAPSHOT, sessionLocked: true, pilotTarget: PILOT_CHAT, pendingPlan: 'note-42-offline-sync', availableChanges: []
+  }, { chat: { kind: 'current', sessions: [FIRST_SESSION] }, focus: PILOT_CHAT }),
+  pinnedOther: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, pilotTarget: PILOT_CHAT }, {
+    chat: { kind: 'current', sessions: [FIRST_SESSION, NEXT_SESSION] }, focus: SECOND_CHAT
+  }),
+  pinnedMissing: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, pilotTarget: PILOT_CHAT }, {
+    chat: { kind: 'current', sessions: [NEXT_SESSION] }, focus: SECOND_CHAT
+  }),
+  pinnedMoved: scenarioWith({ ...REVIEW_PLAN_SNAPSHOT, pilotTarget: SECOND_CHAT }, {
+    chat: { kind: 'current', sessions: [NEXT_SESSION] }, focus: SECOND_CHAT
+  }),
   setupRequired: scenarioWith({
     ...STEP0_SNAPSHOT,
     availableChanges: [],
@@ -487,21 +523,47 @@ export default defineCheck({
     persisted: { workspace: { destination: 'new:claude' } }
   }),
   boundStart: scenarioWith(BOUND_START_SNAPSHOT),
-  longWorkspace: scenarioWith({
-    ...BOUND_START_SNAPSHOT,
-    workspaceName: 'Offline sync across multiple devices',
-    branch: 'feat/note-42-offline-sync-and-automatic-conflict-resolution'
-  }),
+  longWorkspace: scenarioWith(
+    {
+      ...BOUND_START_SNAPSHOT,
+      workspaceName: 'Синхронизация заметок между устройствами',
+      branch: 'feat/note-42-offline-sync-and-automatic-conflict-resolution'
+    },
+    {
+      chat: {
+        kind: 'current',
+        sessions: [{
+          target: { ...ACTIVE_TAB, agent: 'codex' },
+          title: 'Как сохранить обе версии заметки, если её одновременно редактировали на двух устройствах без доступа к сети',
+          state: 'done'
+        }]
+      }
+    }
+  ),
   buildingPlan: scenarioWith(BUILD_PLAN_SNAPSHOT),
   matchedNotBound: scenarioWith({ ...BUILD_PLAN_SNAPSHOT, sessionLocked: false, matchedBy: 'name' }),
   reviewPlanWithSpecs: scenarioWith(REVIEW_PLAN_SNAPSHOT),
+  fullReview: scenarioWith(REVIEW_PLAN_SNAPSHOT, { persisted: { plugin: { fullView: true } } }),
+  fullStart: scenarioWith(STEP0_SNAPSHOT, { persisted: { plugin: { fullView: true } } }),
+  permissionRequired: scenarioWith(IMPLEMENTING_SNAPSHOT, {
+    chat: { kind: 'current', sessions: [{ ...CURRENT_CHAT.sessions[0], state: 'blocked', attention: { kind: 'approval' } }] }
+  }),
+  questionInActiveTab: scenarioWith(REVIEW_PLAN_SNAPSHOT, {
+    chat: { kind: 'current', sessions: [{
+      ...CURRENT_CHAT.sessions[0], state: 'waiting',
+      attention: { kind: 'question', text: 'Which copy should we keep when two devices edit the same note offline?' }
+    }, MULTIPLE_CHATS.sessions[1]] }
+  }),
+  editorInFront: scenarioWith(REVIEW_PLAN_SNAPSHOT, {
+    chat: MULTIPLE_CHATS, focus: { kind: 'outside' }
+  }),
   reviewWithoutFindings: scenarioWith({
     ...REVIEW_PLAN_SNAPSHOT,
     task: { ...DEMO_TASK, checkpoints: [], parsed: { ...DEMO_TASK.parsed, openQuestions: [] } }
   }),
   reviewBlocked: scenarioWith({
     ...REVIEW_PLAN_SNAPSHOT,
-    task: { ...DEMO_TASK, checkpoints: [{
+    task: { ...DEMO_TASK, strictValidation: 'failed', checkpoints: [{
       id: 'validation-0', kind: 'validation-error', tone: 'warning',
       title: 'Spec validation needs attention', detail: 'Add a scenario to the queue requirement.',
       targetFile: null, targetItem: null, fixAction: 'update'
@@ -575,11 +637,11 @@ export default defineCheck({
   newChatWithModels: scenarioWith(STEP0_SNAPSHOT, {
     chat: NEW_CHAT,
     models: DEMO_MODELS,
-    persisted: { plugin: { modelByAgent: { codex: { model: 'codex-default', effort: 'high' } } } }
+    persisted: { plugin: { newChatModel: 'codex-default', newChatEffort: 'high' } }
   }),
   terminalWaiting: scenarioWith(IMPLEMENTING_SNAPSHOT, { chat: WAITING_TERMINAL }),
-  multipleChats: scenarioWith(REVIEW_PLAN_SNAPSHOT, { chat: MULTIPLE_CHATS }),
-  updateAvailable: scenarioWith(REVIEW_PLAN_SNAPSHOT, { version: UPDATE_AVAILABLE, persisted: { plugin: { versionCard: true } } }),
-  updateNeedsApproval: scenarioWith(REVIEW_PLAN_SNAPSHOT, { version: UPDATE_NEEDS_APPROVAL }),
-  upToDate: scenarioWith(REVIEW_PLAN_SNAPSHOT, { persisted: { plugin: { versionCard: true } } })
-})
+  multipleChats: scenarioWith(REVIEW_PLAN_SNAPSHOT, { chat: MULTIPLE_CHATS, focus: { kind: 'chat', sessionId: 'chat-43' } }),
+  updateAvailable: scenarioWith(REVIEW_PLAN_SNAPSHOT, { version: UPDATE_AVAILABLE, persisted: { plugin: { fullView: true, versionCard: true } } }),
+  updateNeedsApproval: scenarioWith(REVIEW_PLAN_SNAPSHOT, { version: UPDATE_NEEDS_APPROVAL, persisted: { plugin: { fullView: true } } }),
+  upToDate: scenarioWith(REVIEW_PLAN_SNAPSHOT, { persisted: { plugin: { fullView: true, versionCard: true } } })
+} satisfies Record<string, CheckScenario>

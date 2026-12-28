@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { watch } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import type { Io } from './handlers'
+import { readFocus } from './focused-tab'
 import type { RunOptions } from '../shared/pull-requests'
 
 const PATH = `${process.env.PATH ?? ''}:/opt/homebrew/bin:/usr/local/bin`
@@ -25,6 +26,7 @@ function normalizeRunOptions(options?: number | RunOptions): Required<Pick<RunOp
 }
 
 export const diskIo: Io = {
+  readFocus,
   list: async (path, options) => {
     try {
       const entries = await readdir(path, { withFileTypes: true })

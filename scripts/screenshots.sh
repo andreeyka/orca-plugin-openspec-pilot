@@ -1,27 +1,15 @@
 #!/usr/bin/env bash
-# Redraws the images in docs/ from the made-up demo scenarios in src/panel/index.check.ts.
-# Orca renders a scenario inside its own window, so the window must be hidden: the script
-# brings Finder to the front, hides Orca, captures, then shows Orca again.
+# Redraws the images in docs/ using the HTML panel and the fixtures in tests/panel/scenarios.ts.
+# Uses Playwright with Chromium. No running Orca, workspace or agent is needed.
 # Needs ImageMagick (`magick`) to lay out the cover and the screenshots.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 FONT=/System/Library/Fonts/SFNS.ttf
 SHOTS=$(mktemp -d)
-trap 'rm -r "$SHOTS"; osascript -e "tell application \"System Events\" to set visible of process \"Orca\" to true" >/dev/null' EXIT
-
-osascript -e 'tell application "Finder" to activate' -e 'delay 0.5' \
-  -e 'tell application "System Events" to set visible of process "Orca" to false' -e 'delay 1.5' >/dev/null
-
-capture() {
-  orca plugin shot . --scenario "$1" --width 440 --theme "$2" --out "$SHOTS/$3.png" >/dev/null
-}
-capture reviewPlanWithSpecs dark board-dark
-capture reviewPlanWithSpecs light board-light
-capture implementingWithWorkers dark in-review-dark
-capture implementingWithWorkers light in-review-light
-capture sealedCompletedWorkspace dark merged-dark
-capture sealedCompletedWorkspace light merged-light
+trap 'rm -r "$SHOTS"' EXIT
+PILOT_SHOTS="$SHOTS" node scripts/check-html.mjs
+mkdir -p docs
 
 cp "$SHOTS/board-dark.png" docs/board-dark.png
 cp "$SHOTS/board-light.png" docs/board-light.png

@@ -2,19 +2,19 @@
 
 ## Purpose
 
-Provides automatic UI localization for OpenSpec Pilot driven by Orca's UI locale (`env.locale`), supporting English and Russian with an extensible catalog, human-readable localized tooltips and hints, hybrid Russian OpenSpec terminology, and English-invariant agent prompts and pointers.
+Provides automatic UI localization for OpenSpec Pilot driven by Orca's UI locale (`orca.locale`), supporting English and Russian with an extensible catalog, human-readable localized tooltips and hints, hybrid Russian OpenSpec terminology, and English-invariant agent prompts and pointers.
 
 ## Requirements
 
 ### Requirement: Automatic Orca locale resolution
-The system SHALL resolve the active UI locale automatically from Orca's `env.locale` BCP-47 tag without requiring a plugin language setting, mapping Russian tags (`ru` and `ru-*`, case-insensitive) to Russian (`ru`), falling back to English (`en`) for all unsupported or missing tags, and structuring the locale catalog so additional locales can be registered without rewriting UI components.
+The system SHALL resolve the active UI locale automatically from Orca's `orca.locale` BCP-47 tag without requiring a plugin language setting, mapping Russian tags (`ru` and `ru-*`, case-insensitive) to Russian (`ru`), falling back to English (`en`) for all unsupported or missing tags, and structuring the locale catalog so additional locales can be registered without rewriting UI components.
 
 #### Scenario: Russian Orca locale selects Russian UI
-- **WHEN** Orca mounts the panel with `env.locale` set to `ru` or `ru-RU`
+- **WHEN** Orca mounts the panel with `orca.locale` set to `ru` or `ru-RU`
 - **THEN** the panel and its worker requests resolve the active locale to `ru` and render Russian UI copy on the first paint
 
 #### Scenario: Unsupported locale falls back to English
-- **WHEN** Orca mounts the panel with `env.locale` set to `de-DE` or an empty string
+- **WHEN** Orca mounts the panel with `orca.locale` set to `de-DE` or an empty string
 - **THEN** the panel and worker fall back to `en` and render complete English UI copy without missing keys
 
 #### Scenario: Direct worker request omits locale

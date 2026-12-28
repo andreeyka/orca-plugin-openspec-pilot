@@ -46,6 +46,10 @@ export interface ParsedChange {
   packages: TaskPackage[]
 }
 
+export function scenarioCount({ requirements }: ParsedChange): number {
+  return requirements.reduce((sum, requirement) => sum + requirement.scenarios, 0)
+}
+
 export type FindingKind = 'validation-error' | 'validation-note' | 'question' | 'missing-spec' |
   'uncovered' | 'overlap' | 'uncommitted' | 'stale'
 

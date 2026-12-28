@@ -6,6 +6,82 @@ workspaces. The panel follows the focused workspace and guides you
 from discovery and specification review through parallel implementation, verification,
 archive, and pull or merge request tracking.
 
+## Control panel
+
+Pilot opens in **Control panel** by default. It follows the focused local
+workspace. Select **More actions** (⋯) → **Full view** to see the detailed
+workbench. Use **Control panel** in its header to return. Pilot remembers this
+choice across workspaces. Both views run in a single HTML panel. Orca's own
+chat holds the conversation.
+
+When upgrading from the components panel, workspace bindings and plugin
+settings stay with the same plugin. The first time you open the HTML panel,
+you may need to reselect the view, per-workspace OpenSpec toggle, manual
+recipient or new-chat model and reasoning effort. Pilot saves these choices
+in plugin storage. Finish any unsent draft before reloading the plugin.
+
+1. The header shows the workspace name and branch. **More actions** (⋯)
+   shows their full names and the current change. The stage card
+   shows progress through the five steps. At plan review it counts the
+   requirements and their scenarios. If Pilot found a matching change, you can
+   bind it or reject the match. Opening the panel does neither.
+2. Before the first guided send, select a native chat in Orca. The agent card
+   below the stage follows that tab, including the focused group in a split
+   workspace. It shows the agent and a single status above the chat title.
+   A small spinner beside **Working** marks an active turn. A question or
+   approval request expands the same card. Respond in Orca. A question at
+   the end of a finished reply leaves the next action available below the card.
+   When you switch chats, placeholders replace the
+   previous question, action and agent details until Pilot confirms the new
+   recipient and loads its commands. If the tab and agent list are briefly
+   out of sync, Pilot retries twice before showing a warning. The stage and
+   **Materials** stay available in the same workspace, including while the
+   agent works or waits.
+3. The stage and actions use the full panel width until there are materials
+   to inspect. The **Materials** card appears beside the stage in panels
+   at least 720 px wide and below the actions in narrower panels.
+   Open a section to inspect the current change. Its title and back arrow
+   stay visible while you scroll. Use **View** in
+   **Specs** or **Tasks** to open **Plan checks**. The arrow or **Esc**
+   returns to where you were in the previous section. File links open in
+   Orca's editor. Pilot distinguishes a missing validation result from a
+   successful check.
+4. Press the suggested action or choose another procedure under **More actions**.
+   The ellipsis opens a review card. Check the recipient and change, use
+   **Add a condition** for an optional note, and expand **Full message** to see
+   the provider-specific instruction. Only the named confirmation button sends
+   it. This applies even with **Review before sending** set to **Never**.
+5. **Cancel** keeps a condition in panel memory for the same workspace, branch,
+   change, action and destination. Switching chats closes the review and
+   keeps the condition with its original chat. Leaving the workspace clears these drafts.
+   If the plan changes, reopen the action and review it again. If delivery is
+   uncertain, inspect the destination in Orca before acknowledging the warning.
+   Pilot never retries automatically.
+
+**The first confirmed guided send links Pilot to that exact session in this
+workspace.** Both views then work only in the linked chat or terminal pane.
+On another tab, Pilot shows where to return. Two conversations with the same
+provider and title are distinguished by a short session ID. A cancelled
+review, an unconfirmed send and a Free chat message leave the choice open.
+If a workspace is already bound to OpenSpec without a saved recipient, use
+**More actions → Link Pilot to this chat…** or send the next guided action.
+
+If the linked session closes, open the new chat in the same workspace.
+Select **Move Pilot here…**, check the title and confirm **Link chat**.
+Pilot checks the active tab and the list of open sessions again. It keeps the
+change and stage, sends no message and does not copy the conversation.
+If the old session reappears or the list is incomplete, the move is refused.
+
+The first completed OpenSpec document advances **Scope**. After a plan
+request, Pilot shows any question from the agent and waits for the files.
+If the agent finishes without creating a document, **Check files** refreshes
+the workspace without sending anything. **More actions → Request the plan
+again…** opens a new review. A repeat always needs confirmation in both views.
+When the verification skill is available,
+**Verify result** requests a check and **Verify and archive** is a separate
+action under **More actions**. With the core profile, the combined finish
+instruction explicitly includes archiving.
+
 ## Design Principles
 
 - **One Orca workspace, one task**: the focused workspace works on at most one OpenSpec
@@ -18,16 +94,16 @@ archive, and pull or merge request tracking.
   It stays with the workspace once you bind it or send a guided action for it. Opening
   the panel never binds anything. A change the branch has not touched is only offered
   on `1. Scope`.
-- **Reset is the way out.** The ✕ next to the **OpenSpec** lock detaches the workspace
+- **Reset clears the session link.** In **Full view**, the ✕ next to the **OpenSpec** lock detaches the workspace
   from its change, or from a completion it was sealed with, after a confirmation. No
   file changes. A reset workspace is no longer guessed from names or branch history:
   you bind a change yourself, and only an archive made after that completes it.
 - **OpenSpec starts enabled** in new workspaces unless you turn off
-  `openspecByDefault`. Switch to **Free chat** to discuss an idea, then turn OpenSpec
+  `openspecByDefault`. In **Full view**, switch to **Free chat** to discuss an idea, then turn OpenSpec
   back on in the same conversation. The switch gives way to the **OpenSpec** lock when
   Orca accepts the first guided message sent from the panel, or when you bind a change.
   Drafting, cancelling and sending a Free chat message leave the switch available.
-- **One press sends. Review where it counts.** With a ready chat or terminal, a stage
+- **Full view follows the send setting.** With a ready chat or terminal, a stage
   action or **Reconcile** sends its instruction on the first press. The
   actions card names what went out and how it ended. A composer opens first for what
   is hard to take back: the first guided message of a workspace, which locks it, the
@@ -39,13 +115,13 @@ archive, and pull or merge request tracking.
   (`confirmBeforeSend`) in the plugin's settings changes this to **Always** or **Never**.
   When a plan error blocks implementation, use **Reconcile** if available, then
   refresh the plan.
-- **To chat ↗** on a review finding prepares a copyable reference for a native chat.
+- **To chat ↗** on a review finding in **Full view** prepares a copyable reference for a native chat.
   In a terminal marked **finished** (`done`), it inserts the reference without
   pressing Enter and requests focus if Orca supports it. **Open in editor** stays
   available for the same file even when terminal input is disabled.
 - **Read-only on disk.** The worker never creates, edits, or deletes repository files.
 
-## Sending messages
+## Sending messages in Full view
 
 If the workspace has no `openspec/` folder, choose **Initialize OpenSpec** first.
 With no chat open, **Start chat to set up OpenSpec** sends the setup request to
@@ -56,20 +132,21 @@ without setup, switch to **Free chat** before sending a guided action.
 While the selected agent is working or needs approval, the action buttons stay
 in place and are disabled. The panel keeps the submitted action highlighted
 while it remains on the current stage. You can edit a draft and read the files.
-Native chats accept messages in `waiting` or `done`. Terminals accept input
+When Pilot follows the linked chat, answer pending questions in Orca. A
+manually selected chat can receive messages in `waiting` or `done`. Terminals accept input
 only in `done`. The worker checks the recipient's status again before sending.
 
 The workspace name appears above the branch. Five segments show the stages
 with the current stage emphasized. The actions card contains the buttons for
-that stage. A single chat’s tab title gets its own line under the action heading.
-Activate that row with the keyboard or pointer to read the full title supplied
-by Orca. A dot and text identify the agent state. Each procedure keeps its
+that stage. A single chat’s title appears under the action heading. In both
+views the workspace name and chat title wrap to two lines. Hover over any
+shortened name to read it in full. A dot and text identify the agent state. Each procedure keeps its
 icon. **Selected action** above the note names the action being prepared.
 Compact stage labels keep the words intact in a narrow panel.
 
-After locking, the header shows a lock next to **OpenSpec**. Use the branch
-control to expand the workspace name, branch and lock explanation. The ✕ beside
-the lock resets the binding after a confirmation. Refresh remains available separately. A locked workspace can still be on **Scope**.
+After locking, the header shows a lock next to **OpenSpec**. The ✕ beside
+it opens a confirmation that explains the lock and what a reset changes.
+Refresh remains available separately. A locked workspace can still be on **Scope**.
 
 1. With no agent open, choose an installed agent. Every action opens the composer,
    and **Start chat with \<agent\>** (or **Start chat to set up OpenSpec** when
@@ -83,12 +160,9 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
    model) and **Model default** leave the choice to the agent or model. The worker
    passes only a model and an effort from its own listing. Orca offers no way to
    change the model of a chat that is already open, so the panel offers none either.
-3. With one open native chat, an action goes to that conversation, on the first press
-   or through **Send to chat** in the composer. With multiple chats, the selector
-   above the header remembers the chosen session in that workspace.
-   Orca 1.4.312 exposes the focused workspace but does not
-   tell plugins which chat tab is selected. Check the selector when changing tabs.
-   The panel never guesses from activity.
+3. Before linking, **Full view** lets you choose a recipient manually. With
+   multiple chats the selector remembers your choice in this workspace.
+   Once linked, the selector disappears. Return to the linked tab to work.
 4. With terminal agents only, select a terminal marked **finished** (`done`).
    Stage actions, **Reconcile** and **Free chat** send one line with Enter.
    Native chats accept line breaks. Even with **Review before sending** set to
@@ -115,6 +189,9 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
    messages typed in Orca's own composer.
 
 ## Features
+
+Both views share the workspace, session link and OpenSpec checks. The inspector tabs, version card and first-press
+actions described below are available in **Full view**.
 
 - **Five-stage guided workflow**: `1. Scope` → `2. Build plan` → `3. Review plan` →
   `4. Implement` → `5. Verify & MR`, computed from `openspec status --json` (with
@@ -216,7 +293,7 @@ the lock resets the binding after a confirmation. Refresh remains available sepa
   of how long the open tasks will take, from JSON Lines run logs when `runs` is enabled
   in `openspec/board.json`.
 - **Automatic UI localization (English & Russian)**: follows Orca's UI language
-  (`env.locale` — `ru` / `ru-*` renders Russian, all other locales fall back to English)
+  (`orca.locale` in the HTML frame, with Russian for `ru` / `ru-*` and English for other locales)
   across panel controls, explanatory tooltips, review checkpoints, preflight notices,
   and status messages using zero-dependency JSON catalogs (`src/shared/i18n/en.json`,
   `src/shared/i18n/ru.json`) with `Intl.PluralRules`. Guided commands, built-in prompts, and
@@ -243,15 +320,31 @@ orca plugin install andreeyka/orca-plugin-openspec-pilot
 The trusted worker requests workspace access, agent status, terminal
 text delivery, and plugin-owned settings and storage. It runs the local Orca CLI
 (`ORCA_CLI_COMMAND`, otherwise `orca-ide` on Linux or `orca` elsewhere) with
-`agent list`, `agent installed`, `agent models`, `agent launch --surface chat` and
-`agent send`. A press on a requirement, a decision or a task runs `file open --line`
+`agent list`, `agent read`, `agent installed`, `agent models`, `agent launch --surface chat`
+and `agent send`. A press on a requirement, a decision or a task runs `file open --line`
 with a file of the change and its line.
 For the version card it also runs `plugin list` and, on request, `plugin update`, and
 reads version tags with `git ls-remote`.
+
+The plugin API exposes agent status but has no selected-chat event. While the
+control panel or a linked full view is visible, Pilot checks the local tab layout every half
+second. It resolves the active profile under `ORCA_USER_DATA_PATH` and uses
+Node's built-in SQLite in read-only mode to query `workspaceSession` v1 in
+`profile-state.db`. This internal format can change and saved focus can lag
+behind a click. Pilot matches the selected session to the local workspace's
+agent list, requests at most the latest entry of the eligible chat with
+`agent read --limit 1` to find a question, and checks focus again before sending.
+For a linked terminal it checks the selected tab and pane against the handle
+reported by Orca. An uncertain selection blocks delivery to a linked session.
+The link stores only the provider and session or terminal ID. Pilot never
+approves requests or answers questions automatically.
+
 Text travels as a command-line argument and may be visible to other processes
 on the same machine. Avoid entering secrets. Draft text is held in panel memory.
 
 ## Version and updates
+
+Open **More actions** → **Full view** to access the version card.
 
 A button in the second header row displays the
 installed version, such as `v1.13.2`. When the plugin's Git repository has a newer
@@ -400,6 +493,7 @@ orca plugin types .
 orca plugin validate .
 orca plugin test .
 orca plugin check .
+node scripts/check-html.mjs
 openspec validate --all --strict
 scripts/check-no-private-refs.sh
 ```
@@ -407,11 +501,27 @@ scripts/check-no-private-refs.sh
 Type-check with TypeScript 5 and `@types/node` against `tsconfig.json` (`tsc -p .`,
 which extends `.orca/types/tsconfig.json`). Without Orca, `scripts/orca-types.sh`
 writes the same typings from a pinned Orca release (`1.4.312`). **CI** runs the
-private-reference scan, the type-check and the strict OpenSpec validation (`2.4.1`)
+private-reference scan, type-check, HTML checks and strict OpenSpec validation (`2.4.1`)
 on every pull request and every push to `main`.
-On macOS with ImageMagick installed, create the `docs/` directory before running
-`scripts/screenshots.sh` to regenerate images from `src/panel/index.check.ts` demo states.
-The script temporarily hides the Orca window. See [AGENTS.md](AGENTS.md) for repository rules.
+
+The plugin runs directly from source. For browser tests only, use Node 22.13+
+and install Playwright and its Chromium browser once.
+
+```sh
+npm install --no-save --package-lock=false playwright@1.66.0
+npx playwright install chromium
+```
+
+`orca plugin test` exercises the presentation logic and worker. Orca's component
+checker skips HTML panels. `node scripts/check-html.mjs` opens the manifest entry
+in Chromium and tests the DOM, navigation, keyboard controls, form state and
+confirmation flow with a simulated host. Requests stay local to the test.
+Set `CHROMIUM_PATH` to use an existing browser. Set `PILOT_SHOTS` to an output
+directory to capture fixtures in both themes.
+
+On macOS with ImageMagick installed, run `scripts/screenshots.sh` to regenerate the
+images in `docs/` from `tests/panel/scenarios.ts` without touching a live workspace.
+See [AGENTS.md](AGENTS.md) for repository rules.
 
 ### Releasing
 

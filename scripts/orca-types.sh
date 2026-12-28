@@ -43,7 +43,8 @@ while read -r _ path; do
 done <<<"$SUMS"
 
 if command -v sha256sum >/dev/null; then
-  (cd "$work" && sha256sum --quiet -c) <<<"$SUMS"
+  # Both BSD and GNU sha256sum accept an explicit '-' for the checksum list.
+  (cd "$work" && sha256sum -c -) <<<"$SUMS"
 else
   (cd "$work" && shasum -a 256 --quiet -c) <<<"$SUMS"
 fi

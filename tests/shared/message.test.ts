@@ -54,6 +54,13 @@ test('only the first guided message, the start of implementation, parallel worke
   }
 })
 
+test('a repeated plan request always opens review without changing the other procedures', () => {
+  const waiting = { ...snapshot('never', 'start'), pendingPlan: 'add-dark-mode' }
+  assert.equal(needsConfirmation(waiting, procedure('propose')), true)
+  assert.equal(needsConfirmation(waiting, procedure('ff')), true)
+  assert.equal(needsConfirmation(waiting, procedure('explore')), false)
+})
+
 test('the review setting can ask for every guided action or for none', () => {
   for (const intent of [procedure('finish'), procedure('continue')]) {
     for (const locked of [true, false]) {

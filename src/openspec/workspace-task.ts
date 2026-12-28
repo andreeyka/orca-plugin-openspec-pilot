@@ -253,7 +253,8 @@ export function resolveWorkspaceTask(input: {
     }
   }
 
-  const suggestedSlug = suggestSlug(input.workspaceName, input.branch)
+  // A repeat must address the same plan even if the workspace was renamed while waiting.
+  const suggestedSlug = lock?.boundChange ?? suggestSlug(input.workspaceName, input.branch)
   const emptyStart = (): ResolvedTask => ({
     kind: 'empty',
     suggestedSlug,

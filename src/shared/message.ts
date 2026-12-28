@@ -1,4 +1,5 @@
 import { createTranslator, type Locale, type MessageKey } from './i18n/index'
+import { requestsPlan } from './protocol'
 import type { AgentState, MessageIntent, OpenSession, ProcedureId, WorkspaceSnapshot } from './protocol'
 
 type Instruction = { text: string } | { refused: string }
@@ -10,11 +11,12 @@ const TERMINAL_BLOCKERS: Record<Exclude<AgentState, 'done'>, MessageKey> = {
 }
 
 // A waiting terminal may be prompting for an answer. Even a reference without Enter can disrupt it.
-export function agentBlocker(kind: OpenSession['target']['kind'], state: AgentState | null | undefined): MessageKey | null {
+export function agentBlocker(kind: OpenSession['target']['kind'], state: AgentState | null | undefined, follow = false): MessageKey | null {
   if (state === 'done') return null
   if (!state || !Object.hasOwn(TERMINAL_BLOCKERS, state)) return 'worker.targetClosedOrUnavailable'
   if (kind === 'terminal') return TERMINAL_BLOCKERS[state]
-  return state === 'waiting' ? null : `blockers.agent.${state}`
+  if (state === 'waiting') return follow ? 'control.answerInChat' : null
+  return `blockers.agent.${state}`
 }
 
 export function procedureInstruction(snap: WorkspaceSnapshot, id: ProcedureId, locale?: Locale): Instruction {
@@ -32,6 +34,7 @@ export type GuidedIntent = Exclude<MessageIntent, { kind: 'free' }>
 // Irreversible: the first guided message (it locks the workspace to OpenSpec), the start
 // of implementation, parallel workers and finishing.
 export function needsConfirmation(snap: WorkspaceSnapshot, intent: GuidedIntent): boolean {
+  if (snap.pendingPlan && requestsPlan(intent.procedure)) return true
   if (snap.confirmBeforeSend !== 'irreversible') return snap.confirmBeforeSend === 'always'
   if (!snap.sessionLocked) return true
   return intent.procedure === 'finish' || intent.procedure === 'parallel' ||

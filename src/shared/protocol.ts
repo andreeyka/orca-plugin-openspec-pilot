@@ -88,6 +88,9 @@ export interface WorkspaceLockRecord {
   lockedAt: number | null
   boundChange: string | null
   completedChange: string | null
+  // Only an accepted procedure (or an explicit handover) selects a recipient.
+  pilotTarget?: PilotTarget
+  planRequested?: true
   // Set by a reset. From then on nothing is inferred from names or branch history.
   resetAt?: number | null
   // Archive folders that already carried the bound name when it was bound.
@@ -115,6 +118,7 @@ export interface ActiveTaskView {
   pullRequestsUnknown: boolean
   // Null unless the board reads a run log.
   time: WorkTime | null
+  strictValidation: 'passed' | 'failed' | 'unavailable'
   checkpoints: Checkpoint[]
   parsed: ParsedChange
   procedures: ProcedureAction[]
@@ -131,6 +135,8 @@ export type WorkspaceMissing = 'unfocused' | 'notLocal'
 
 export interface WorkspaceSnapshot {
   workspaceId: string | null
+  /** Identifies the branch, stage and planning inputs, independent of polling and agent status. */
+  planRevision: string | null
   workspaceMissing: WorkspaceMissing | null
   workspaceName: string | null
   branch: string | null
@@ -138,6 +144,8 @@ export interface WorkspaceSnapshot {
   confirmBeforeSend: ConfirmMode
   sessionLocked: boolean
   lockPending: boolean
+  pilotTarget?: PilotTarget
+  pendingPlan?: string
   // The task is only a guess until the user binds it or sends a guided action.
   matchedBy: ChangeMatch | null
   workspaceSealed: boolean
@@ -164,11 +172,30 @@ export interface WorkspaceQueryInput {
 
 export interface ChatContextInput {
   locale?: Locale
+  follow?: boolean
 }
+
+export type ChatFocus =
+  | { kind: 'chat'; sessionId: string }
+  | { kind: 'terminal'; paneKey: string }
+  | { kind: 'outside' }
+  | { kind: 'unavailable' }
+
+export function sameFocus(first: ChatFocus, second: ChatFocus): boolean {
+  if (first.kind === 'terminal') return second.kind === 'terminal' && first.paneKey === second.paneKey
+  return first.kind === 'chat'
+    ? second.kind === 'chat' && first.sessionId === second.sessionId
+    : first.kind === second.kind
+}
+
+export type ChatAttention =
+  | { kind: 'approval' }
+  | { kind: 'question'; text: string | null }
+  | { kind: 'reply'; text: string }
 
 export type AgentState = 'working' | 'blocked' | 'waiting' | 'done'
 
-export interface ChatTarget {
+export type ChatTarget = {
   kind: 'chat'
   agent: string
   sessionId: string
@@ -198,10 +225,14 @@ export type MessageTarget =
   | NewChatTarget
   | { kind: 'terminal'; terminalId: string; agent: string | null }
 
+export type PilotTarget = Exclude<MessageTarget, NewChatTarget>
+
 export interface OpenSession {
-  target: Exclude<MessageTarget, NewChatTarget>
+  target: PilotTarget
+  paneKey?: string
   title: string
   state: AgentState
+  attention?: ChatAttention
 }
 
 export type ChatContext =
@@ -211,7 +242,8 @@ export type ChatContext =
 
 export interface ChatSnapshot {
   workspaceId: string | null
-  context: ChatContext
+  context: ChatContext | { kind: 'switching' }
+  focus?: ChatFocus
 }
 
 export function sameTarget(first: MessageTarget, second: MessageTarget): boolean {
@@ -223,12 +255,24 @@ export function sameTarget(first: MessageTarget, second: MessageTarget): boolean
   }
 }
 
+export function targetInFocus(target: PilotTarget, focus: ChatFocus | null, paneKey?: string): boolean {
+  return target.kind === 'chat'
+    ? focus?.kind === 'chat' && focus.sessionId === target.sessionId
+    : focus?.kind === 'terminal' && focus.paneKey === paneKey
+}
+
+export function requestsPlan(procedure: ProcedureId): boolean {
+  return procedure === 'propose' || procedure === 'ff'
+}
+
 export type MessageIntent =
   | { kind: 'procedure'; procedure: ProcedureId; change: string | null }
   | { kind: 'free' }
 
 export interface SendMessage {
   workspaceId: string
+  follow?: boolean
+  planRevision: string | null
   target: MessageTarget
   intent: MessageIntent
   command: string
@@ -282,8 +326,13 @@ declare module 'orca' {
     'workspace.get': { input: WorkspaceQueryInput | undefined; output: WorkspaceSnapshot }
     'workspace.pullRequests': { input: WorkspaceQueryInput | undefined; output: WorkspaceSnapshot }
     'workspace.bind': { input: ChangeRef & { locale?: Locale }; output: { bound: boolean; message: string } }
+    'workspace.attach': {
+      input: { workspaceId: string; previous: PilotTarget | null; target: ChatTarget; locale?: Locale }
+      output: { attached: boolean; message: string }
+    }
     'workspace.reset': { input: { workspaceId: string; locale?: Locale }; output: { reset: boolean; message: string } }
     'chat.context': { input: ChatContextInput | undefined; output: ChatSnapshot }
+    'chat.focus': { input: { workspaceId: string }; output: ChatFocus }
     // null: this agent takes no model at launch, or its provider listed none.
     'chat.models': { input: ChatModelsInput; output: { models: AgentModel[] | null } }
     'message.send': { input: SendMessage; output: SendResult }

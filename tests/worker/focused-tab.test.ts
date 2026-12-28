@@ -1,7 +1,10 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { assert, test } from 'orca/testing'
-import { selectedTab } from '../../src/worker/focused-tab'
-import { lastQuestion } from '../../src/worker/orca-chat'
+import { readFocus, selectedTab } from '../../src/worker/focused-tab'
+import { lastQuestion, unlistedFocusedSession } from '../../src/worker/orca-chat'
 
 test('only the active tab of the local focused group identifies a recipient', () => {
   const db = new DatabaseSync(':memory:')
@@ -73,4 +76,97 @@ test('only a complete, current assistant question in the matched session is disp
     { entries: [{ ...entry, text: '```sql\nSELECT ?' }] },
     { entries: [{ ...entry, text: '```sql\n\nSELECT ?' }] }
   ]) assert.equal(lastQuestion({ ...reply, ...invalid }, target), null)
+})
+
+test('unlistedFocusedSession admits only a verified empty start-session or live in-flight state', () => {
+  const base = { orcaSessionId: 'start-1', kind: 'chat', source: 'chat', agent: 'codex', entries: [], limited: false }
+  assert.deepEqual(unlistedFocusedSession(base, 'start-1'), {
+    target: { kind: 'chat', agent: 'codex', sessionId: 'start-1' },
+    title: '',
+    state: 'done'
+  })
+  assert.deepEqual(unlistedFocusedSession({ ...base, state: 'working' }, 'start-1'), {
+    target: { kind: 'chat', agent: 'codex', sessionId: 'start-1' },
+    title: '',
+    state: 'working'
+  })
+  assert.deepEqual(unlistedFocusedSession({ ...base, state: 'blocked' }, 'start-1'), {
+    target: { kind: 'chat', agent: 'codex', sessionId: 'start-1' },
+    title: '',
+    state: 'blocked',
+    attention: { kind: 'approval' }
+  })
+  assert.deepEqual(unlistedFocusedSession({
+    ...base,
+    state: 'waiting',
+    entries: [{ kind: 'message', role: 'assistant', text: 'Proceed?' }],
+    limited: true
+  }, 'start-1'), {
+    target: { kind: 'chat', agent: 'codex', sessionId: 'start-1' },
+    title: '',
+    state: 'waiting',
+    attention: { kind: 'question', text: 'Proceed?' }
+  })
+  assert.deepEqual(unlistedFocusedSession({
+    ...base,
+    state: 'waiting',
+    entries: [{ kind: 'message', role: 'assistant', text: 'Proceed?' }],
+    limited: true
+  }, 'start-1', false), {
+    target: { kind: 'chat', agent: 'codex', sessionId: 'start-1' },
+    title: '',
+    state: 'waiting',
+    attention: { kind: 'question', text: null }
+  })
+  const entry = { kind: 'message', role: 'assistant', text: 'Done.' }
+  for (const rejected of [
+    null,
+    { ...base, orcaSessionId: 'other' },
+    { ...base, kind: 'terminal' },
+    { ...base, source: 'terminal' },
+    { ...base, agent: '' },
+    { ...base, entries: [entry] },
+    { ...base, limited: true },
+    { ...base, state: 'done', entries: [entry] },
+    { ...base, state: 'done', limited: true },
+    { ...base, state: 'unknown' }
+  ]) {
+    assert.equal(unlistedFocusedSession(rejected, 'start-1'), null)
+  }
+})
+
+test('readFocus reads a WAL-mode profile database with busy_timeout enabled', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'openspec-pilot-focus-'))
+  const previous = process.env.ORCA_USER_DATA_PATH
+  try {
+    const profileDir = join(dir, 'profiles', 'local-default')
+    mkdirSync(profileDir, { recursive: true })
+    writeFileSync(join(dir, 'orca-profile-index.json'), JSON.stringify({ activeProfileId: 'local-default' }))
+    const db = new DatabaseSync(join(profileDir, 'profile-state.db'))
+    try {
+      db.exec(`PRAGMA journal_mode = WAL;
+        CREATE TABLE profile_state_document_parts_meta (domain TEXT, domain_version INTEGER);
+        INSERT INTO profile_state_document_parts_meta VALUES ('workspaceSession', 1);
+        CREATE TABLE profile_state_document_parts (domain TEXT, part_key TEXT, payload TEXT, PRIMARY KEY (domain, part_key))`)
+      const insert = db.prepare("INSERT OR REPLACE INTO profile_state_document_parts VALUES ('workspaceSession', ?, ?)")
+      const part = (key: string[], payload: unknown) => insert.run(JSON.stringify(key), JSON.stringify(payload))
+      const worktreeId = 'repo::/work/app'
+      part(['activeWorktreeId'], worktreeId)
+      part(['activeWorkspaceExecutionHostId'], 'local')
+      part(['activeGroupIdByWorktree', worktreeId], 'g1')
+      part(['tabGroups', worktreeId], [{ id: 'g1', worktreeId, activeTabId: 'tab-1' }])
+      part(['unifiedTabs', worktreeId], [{
+        id: 'tab-1', entityId: 'session-1', groupId: 'g1', worktreeId,
+        executionHostId: 'local', contentType: 'agent-session'
+      }])
+      process.env.ORCA_USER_DATA_PATH = dir
+      assert.deepEqual(await readFocus(worktreeId), { kind: 'chat', sessionId: 'session-1' })
+    } finally {
+      db.close()
+    }
+  } finally {
+    if (previous === undefined) delete process.env.ORCA_USER_DATA_PATH
+    else process.env.ORCA_USER_DATA_PATH = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

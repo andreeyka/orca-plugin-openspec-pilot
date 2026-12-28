@@ -1039,11 +1039,16 @@ export function createPilot<N>(ui: Controls<N>, host: PanelHost) {
 
   const FOCUS_MS = 500
   const FOCUS_RETRIES = 2
+  // After initial switch retries expire, recheck an unresolved focused chat quietly every 3s
+  // instead of waiting for the 30s background refresh or spamming the CLI on every focus tick.
+  const RECOVERY_TICKS = 6
   let tabEpoch = 0
+  let recoveryTicks = 0
 
   function followTab(focus: ChatFocus | null, fresh = false, retries = 0): void {
     tabEpoch++
     revision++
+    recoveryTicks = 0
     changeState('agentLoad', { phase: 'context', focus, retries })
     void bootstrap(fresh)
   }
@@ -1055,6 +1060,7 @@ export function createPilot<N>(ui: Controls<N>, host: PanelHost) {
     if (!followsTab() || isSending() || retries >= FOCUS_RETRIES) return false
     tabEpoch++
     revision++
+    recoveryTicks = 0
     changeState('agentLoad', { phase: 'retry', focus, fresh, retries: retries + 1 })
     return true
   }
@@ -1067,11 +1073,14 @@ export function createPilot<N>(ui: Controls<N>, host: PanelHost) {
   const bootstrap = singleFlight(async fresh => {
     if (state.agentLoad?.phase === 'retry') return
     const epoch = tabEpoch
+    recoveryTicks = 0
     const last = state.submission
     let next: ChatSnapshot
+    let requestFailed = false
     try {
       next = await plugin.request('chat.context', { locale: currentLocale(), follow: followsTab() }, REQUEST)
     } catch (error) {
+      requestFailed = true
       next = { workspaceId: null, context: { kind: 'unavailable', problem: messageOf(error) } }
     }
     if (epoch !== tabEpoch) return
@@ -1079,7 +1088,7 @@ export function createPilot<N>(ui: Controls<N>, host: PanelHost) {
       followTab(next.focus ?? null, fresh)
       return
     }
-    if (next.focus?.kind === 'unavailable' || next.context.kind === 'unavailable') {
+    if (requestFailed || (next.workspaceId && (next.focus?.kind === 'unavailable' || next.context.kind === 'unavailable'))) {
       const changed =
         state.snapshot && next.focus?.kind === 'chat' && (!state.activeTab || !sameFocus(state.activeTab, next.focus))
       const following = state.agentLoad || changed || (state.activeTab && chosenAgent())
@@ -1134,7 +1143,23 @@ export function createPilot<N>(ui: Controls<N>, host: PanelHost) {
     const epoch = tabEpoch
     const next = await readTab(workspaceId)
     if (epoch !== tabEpoch || before !== observedTab() || isSending()) return
-    if (before ? sameFocus(before, next) : next.kind !== 'chat') return
+    if (before ? sameFocus(before, next) : next.kind !== 'chat') {
+      if (
+        state.destinationProblem &&
+        !state.agentLoad &&
+        (before?.kind === 'chat' || before?.kind === 'unavailable')
+      ) {
+        recoveryTicks++
+        if (recoveryTicks >= RECOVERY_TICKS) {
+          recoveryTicks = 0
+          void bootstrap()
+        }
+      } else {
+        recoveryTicks = 0
+      }
+      return
+    }
+    recoveryTicks = 0
     followTab(next)
   })
 
@@ -1161,9 +1186,10 @@ export function createPilot<N>(ui: Controls<N>, host: PanelHost) {
       }),
       host.on('workspace.changed', ({ context }) => {
         if (!context || context.workspaceId !== state.snapshot?.workspaceId) {
-          const switching = context && followsTab() && (state.agentLoad || state.activeTab?.kind === 'chat')
+          const switching = Boolean(context && !state.fullView)
           tabEpoch++
           revision++
+          recoveryTicks = 0
           clearWorkspaceState()
           changeState('failure', null)
           changeState('activeTab', null)

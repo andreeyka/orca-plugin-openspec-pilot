@@ -976,19 +976,21 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     const workspaceId = located.workspace.id
     const owner = (await readWorkspaceLock(workspaceId))?.pilotTarget
     const focus = input?.follow || owner ? await focusOf(located.workspace) : undefined
-    const readSession = focus?.kind === 'chat' && (!owner || targetInFocus(owner, focus)) ? focus.sessionId : undefined
+    const readSession = focus?.kind === 'chat' ? focus.sessionId : undefined
     const context = await chatContext(orca, io.run, located.workspace, locale, readSession,
-      owner?.kind === 'terminal' ? owner.terminalId : undefined)
+      owner?.kind === 'terminal' ? owner.terminalId : undefined, { owner })
     if (!focus) return { workspaceId, context }
+    const after = await focusOf(located.workspace)
+    if (!sameFocus(focus, after)) {
+      // Focus settled or switched while reading agents. Request another sample without showing an error.
+      return { workspaceId, focus: after, context: { kind: 'switching' } }
+    }
     const chatIds = context.kind === 'current'
       ? context.sessions.flatMap(({ target }) => target.kind === 'chat' ? [target.sessionId] : []) : []
     if (!chatIds.length && focus.kind !== 'chat' && !owner) return { workspaceId, context }
-    const after = await focusOf(located.workspace)
-    if (!sameFocus(focus, after)) {
-      // The sampled question belongs to a different tab. Request another sample without showing an error.
-      return { workspaceId, focus: after, context: { kind: 'switching' } }
-    }
-    if (focus.kind === 'chat' && context.kind !== 'unavailable' && !chatIds.includes(focus.sessionId)) {
+    const ownerOpen = Boolean(owner && context.kind === 'current' &&
+      context.sessions.some(({ target }) => sameTarget(target, owner)))
+    if (focus.kind === 'chat' && context.kind !== 'unavailable' && !chatIds.includes(focus.sessionId) && !ownerOpen) {
       return { workspaceId, focus, context: { kind: 'unavailable', problem: t(locale, 'control.focusUnknown') } }
     }
     return { workspaceId, context, focus }
@@ -1019,8 +1021,11 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
     const tr = createTranslator(locale)
     const owner = (await readWorkspaceLock(workspace.id))?.pilotTarget
     if (owner && !sameTarget(owner, requested)) return tr('binding.otherAgent')
-    const context = await chatContext(orca, io.run, workspace, locale, undefined,
-      owner?.kind === 'terminal' ? owner.terminalId : undefined)
+    const initialFocus = follow || owner ? await focusOf(workspace) : undefined
+    const focusedChat = requested.kind === 'chat' && initialFocus && targetInFocus(requested, initialFocus)
+      ? requested.sessionId : undefined
+    const context = await chatContext(orca, io.run, workspace, locale, focusedChat,
+      owner?.kind === 'terminal' ? owner.terminalId : undefined, { owner, readAttention: false })
     if (context.kind === 'unavailable') return context.problem
     if (context.kind === 'start') {
       if (requested.kind !== 'new' || !context.agents.some((agent) => agent.id === requested.agent)) {
@@ -1186,8 +1191,10 @@ export function register(orca: OrcaWorkerApi, io: Io): () => void {
       if (!lock?.lockedAt) return refused
       const owner = lock.pilotTarget
       if (owner ? !previous || !sameTarget(owner, previous) : previous !== null) return refused
-      const context = await chatContext(orca, io.run, located.workspace, locale, undefined,
-        owner?.kind === 'terminal' ? owner.terminalId : undefined)
+      const initialFocus = await focusOf(located.workspace)
+      const focusedChat = targetInFocus(target, initialFocus) ? target.sessionId : undefined
+      const context = await chatContext(orca, io.run, located.workspace, locale, focusedChat,
+        owner?.kind === 'terminal' ? owner.terminalId : undefined, { owner, readAttention: false })
       if (context.kind !== 'current' || !context.sessions.some(entry => sameTarget(entry.target, target))) return refused
       if (owner && context.sessions.some(entry => sameTarget(entry.target, owner))) {
         return { attached: false, message: tr('binding.otherAgent') }

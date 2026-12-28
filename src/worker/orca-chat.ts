@@ -2,7 +2,7 @@ import { hasControlCharacter } from '../shared/apply'
 import { createTranslator, type Locale } from '../shared/i18n/index'
 import { isRecord, parseJsonObject } from '../shared/json'
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { AgentModel, AgentState, ChatAttention, ChatContext, ChatTarget, NewChatTarget, OpenSession, SendResult } from '../shared/protocol'
+import { sameTarget, type AgentModel, type AgentState, type ChatAttention, type ChatContext, type ChatTarget, type NewChatTarget, type OpenSession, type PilotTarget, type SendResult } from '../shared/protocol'
 import type { Runner } from '../shared/pull-requests'
 
 // Orca waits for the provider on the first listing; the panel keeps working meanwhile.
@@ -73,13 +73,47 @@ function launchedSessionId(outcome: unknown): string | null {
   return handle === `structured-agent-session-${sessionId}` || handle === sessionAddress(sessionId) ? sessionId : null
 }
 
+export interface ChatContextOptions {
+  owner?: PilotTarget
+  readAttention?: boolean
+}
+
+// A newly opened chat tab exists in Orca's layout and responds to `agent read` before its
+// first turn appears in `agent list`. Only admit a verified focused chat in this workspace:
+// an empty start-session (`entries: []`, `limited: false`) is ready; an active turn reports
+// its live state; an unlisted transcript with history and no live state stays unknown.
+export function unlistedFocusedSession(
+  raw: unknown,
+  sessionId: string,
+  readAttention = true
+): OpenSession | null {
+  if (!isRecord(raw) || raw.orcaSessionId !== sessionId || raw.kind !== 'chat' ||
+      raw.source !== 'chat' || typeof raw.agent !== 'string' || !raw.agent || !Array.isArray(raw.entries)) {
+    return null
+  }
+  const target: ChatTarget = { kind: 'chat', agent: raw.agent, sessionId }
+  if (isState(raw.state)) {
+    if (raw.state === 'done' && (raw.entries.length > 0 || raw.limited !== false)) return null
+    const attention: ChatAttention | undefined =
+      raw.state === 'blocked' ? { kind: 'approval' }
+      : raw.state === 'waiting' ? { kind: 'question', text: readAttention ? lastQuestion(raw, target) : null }
+      : undefined
+    return { target, title: '', state: raw.state, ...(attention ? { attention } : {}) }
+  }
+  if (raw.state === undefined && raw.entries.length === 0 && raw.limited === false) {
+    return { target, title: '', state: 'done' }
+  }
+  return null
+}
+
 export async function chatContext(
   orca: OrcaWorkerApi,
   run: Runner,
   workspace: LocalWorkspace,
   locale?: Locale,
   focusedSessionId?: string,
-  pinnedTerminalId?: string
+  pinnedTerminalId?: string,
+  options?: ChatContextOptions
 ): Promise<ChatContext> {
   const tr = createTranslator(locale)
   const [listed, { result: live }] = await Promise.all([
@@ -127,6 +161,24 @@ export async function chatContext(
   if (pinnedTerminalId && (Boolean(paneKey) !== agents.some(agent => agent.terminalId === pinnedTerminalId))) {
     return { kind: 'unavailable', problem: tr('orcaChat.unavailable') }
   }
+  const owner = options?.owner
+  const ownerPresent = Boolean(owner && (
+    owner.kind === 'chat'
+      ? sessions.some(entry => sameTarget(entry.target, owner))
+      : agents.some(agent => agent.terminalId === owner.terminalId)
+  ))
+  const focusedOwned = !owner || (owner.kind === 'chat' && owner.sessionId === focusedSessionId)
+  const readAttention = options?.readAttention !== false && focusedOwned
+  let resolvedByRead = false
+  if (focusedSessionId && isSessionId(focusedSessionId) && (focusedOwned || !ownerPresent) &&
+      Array.isArray(live?.agents) && !sessions.some(item => item.target.kind === 'chat' && item.target.sessionId === focusedSessionId)) {
+    const { result } = await agentCommand(run, workspace, ['read', '--id', sessionAddress(focusedSessionId), '--limit', '1'])
+    const unstarted = unlistedFocusedSession(result, focusedSessionId, readAttention)
+    if (unstarted) {
+      sessions.push(unstarted)
+      resolvedByRead = true
+    }
+  }
   const nativeChats = sessions.length > 0
   for (const agent of agents) {
     if (!agent.terminalId || (pinnedTerminalId ? agent.terminalId !== pinnedTerminalId : nativeChats)) continue
@@ -139,10 +191,12 @@ export async function chatContext(
   }
   if (sessions.length) {
     // Never read the transcript of a background tab or of an ambiguous agent listing.
-    const selected = sessions.find(item => item.target.kind === 'chat' && item.target.sessionId === focusedSessionId)
-    if (selected && selected.target.kind === 'chat') {
-      const attention = await chatAttention(run, workspace, selected.target, selected.state)
-      if (attention) selected.attention = attention
+    if (readAttention && !resolvedByRead) {
+      const selected = sessions.find(item => item.target.kind === 'chat' && item.target.sessionId === focusedSessionId)
+      if (selected && selected.target.kind === 'chat') {
+        const attention = await chatAttention(run, workspace, selected.target, selected.state)
+        if (attention) selected.attention = attention
+      }
     }
     return { kind: 'current', sessions }
   }

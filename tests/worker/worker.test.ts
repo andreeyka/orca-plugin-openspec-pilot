@@ -1283,7 +1283,10 @@ test('an unsettled or unlisted active tab never falls back to the remaining chat
     const unknown = await worker.request('chat.context', { follow: true })
     assert.equal(unknown.context.kind, 'unavailable')
     assert.equal((await worker.request('chat.context', { follow: false })).context.kind, 'current')
-    assert.equal(runs.filter(row => row[2] === 'read').length, 1)
+    assert.deepEqual(
+      runs.filter(row => row[2] === 'read').map(row => row[4]),
+      ['orca_session_id:first', 'orca_session_id:new-tab']
+    )
     assert.equal(runs.some(row => row[2] === 'send'), false)
   } finally {
     await worker.deactivate()
@@ -2446,4 +2449,149 @@ test('a focused workspace missing from a complete list is not on this computer; 
   assert.equal(cutSnap.workspaceMissing, null)
   assert.deepEqual(cutSnap.problems, [t('ru', 'worker.workspaceNotListed')])
   await cutWorker.deactivate()
+})
+
+test('an open unstarted chat tab is recognized as ready, receives the first message directly, and bridges post-send startup', async () => {
+  let started = false
+  const { host, main, runs } = setUp({
+    noAgent: true, tree: FRESH_TREE, tab: () => ({ kind: 'chat', sessionId: 'start-tab-1' }),
+    commandResponder(command, args) {
+      if (args[0] !== 'agent') return defaultResponder(command, args)
+      if (args[1] === 'list') return response({ agents: [], truncated: false })
+      if (args[1] === 'read' && args[3] === 'orca_session_id:start-tab-1') {
+        return response({
+          orcaSessionId: 'start-tab-1', kind: 'chat', source: 'chat', agent: 'codex',
+          entries: [], limited: false, ...(started ? { state: 'working' } : {})
+        })
+      }
+      if (args[1] === 'send' && args[3] === 'orca_session_id:start-tab-1') {
+        started = true
+        return accepted('start-tab-1')
+      }
+      return null
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const view = await mount(pilot, { locale: 'ru-RU', host: mockHost({ requests: {
+    'chat.context': input => worker.request('chat.context', input),
+    'chat.focus': input => worker.request('chat.focus', input),
+    'workspace.get': input => worker.request('workspace.get', input),
+    'workspace.pullRequests': input => worker.request('workspace.pullRequests', input),
+    'message.send': input => worker.request('message.send', input)
+  } }) })
+  try {
+    assert.ok(view.find({ type: 'Text', text: 'Codex' }))
+    assert.ok(view.find({ type: 'Text', text: '● Свободен' }))
+    assert.equal(view.find({ text: /Не удалось определить активный чат/ }), null)
+    const start = { text: 'Составить план…' }
+    assert.equal(view.find(start)?.disabled, false)
+    await view.press(start)
+    await view.press({ type: 'Button', text: 'Составить план' })
+    assert.equal(runs.some(row => row[2] === 'launch'), false)
+    const sent = runs.filter(row => row[2] === 'send')
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0][4], 'orca_session_id:start-tab-1')
+    assert.deepEqual(lockOf(host)?.pilotTarget, { kind: 'chat', agent: 'codex', sessionId: 'start-tab-1' })
+    // Even before `agent list` catches up, the post-send `working` state stays visible instead of focusUnknown.
+    assert.ok(view.find({ type: 'Spinner', label: 'Работает' }))
+    assert.equal(view.find({ text: /Не удалось определить активный чат/ }), null)
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+    await worker.deactivate()
+  }
+})
+
+test('an unstarted tab works beside an open chat, while linked sessions stay isolated until closed and then allow handover', async () => {
+  const first = { kind: 'chat', sessionId: 'chat-live', agent: 'codex' } as const
+  const empty = { kind: 'chat', sessionId: 'chat-empty', agent: 'antigravity' } as const
+  const dormant = { kind: 'chat', sessionId: 'chat-dormant', agent: 'codex' } as const
+  let focus: ChatFocus = empty
+  let liveOpen = true
+  const { host, main, runs } = setUp({
+    noAgent: true, tree: FRESH_TREE, tab: () => focus,
+    commandResponder(command, args) {
+      if (args[0] !== 'agent') return defaultResponder(command, args)
+      if (args[1] === 'list') {
+        return response({ agents: liveOpen ? [chat(first.agent, first.sessionId, 'done')] : [], truncated: false })
+      }
+      if (args[1] === 'read' && args[3] === `orca_session_id:${empty.sessionId}`) {
+        return response({ orcaSessionId: empty.sessionId, kind: 'chat', source: 'chat', agent: empty.agent, entries: [], limited: false })
+      }
+      if (args[1] === 'read' && args[3] === `orca_session_id:${dormant.sessionId}`) {
+        return response({
+          orcaSessionId: dormant.sessionId, kind: 'chat', source: 'chat', agent: dormant.agent,
+          entries: [{ kind: 'message', role: 'assistant', text: 'Old reply' }], limited: true
+        })
+      }
+      if (args[1] === 'send' && args[3] === `orca_session_id:${first.sessionId}`) return accepted(first.sessionId)
+      return null
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const view = await mount(pilot, { locale: 'en', host: mockHost({ requests: {
+    'chat.context': input => worker.request('chat.context', input),
+    'chat.focus': input => worker.request('chat.focus', input),
+    'workspace.get': input => worker.request('workspace.get', input),
+    'workspace.pullRequests': input => worker.request('workspace.pullRequests', input),
+    'workspace.attach': input => worker.request('workspace.attach', input),
+    'message.send': input => worker.request('message.send', input)
+  } }) })
+  try {
+    // Unlocked workspace: focusing a new empty Antigravity tab beside an open Codex chat selects Antigravity.
+    assert.ok(view.find({ type: 'Text', text: 'Antigravity' }))
+    assert.equal(view.find({ type: 'Text', text: 'Codex' }), null)
+    // An unlisted transcript with history and no live state stays unconfirmed.
+    focus = dormant
+    assert.deepEqual((await worker.request('chat.context', { follow: true })).context, {
+      kind: 'unavailable',
+      problem: en['control.focusUnknown']
+    })
+    // Lock Pilot to the live Codex chat.
+    focus = first
+    await view.press({ label: 'Refresh' })
+    await view.press({ text: 'Create plan…' })
+    await view.press({ type: 'Button', text: 'Create plan' })
+    assert.deepEqual(lockOf(host)?.pilotTarget, first)
+    // While the linked chat is still open, switching to the empty tab reads nothing and points back to Codex.
+    const readsBefore = runs.filter(row => row[2] === 'read').length
+    focus = empty
+    await view.press({ label: 'Refresh' })
+    assert.equal(runs.filter(row => row[2] === 'read').length, readsBefore)
+    assert.ok(view.find({ text: 'Switch to the Codex chat' }))
+    assert.equal(view.find({ text: /Could not check Orca tabs/ }), null)
+    // Once the linked chat closes, Pilot can be moved to the focused empty Antigravity tab.
+    liveOpen = false
+    await view.press({ label: 'Refresh' })
+    await view.press({ text: 'Move Pilot here…' })
+    await view.press({ text: 'Link chat' })
+    assert.deepEqual(lockOf(host)?.pilotTarget, empty)
+    assert.ok(view.find({ type: 'Text', text: 'Antigravity' }))
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+    await worker.deactivate()
+  }
+})
+
+test('readChat returns switching when workspace focus settles from unavailable to a chat during listing', async () => {
+  let polls = 0
+  const { host, main } = setUp({
+    noAgent: true, tree: FRESH_TREE,
+    tab: () => (++polls === 1 ? { kind: 'unavailable' } : { kind: 'chat', sessionId: 'settled-chat' }),
+    commandResponder(command, args) {
+      if (args[0] !== 'agent') return defaultResponder(command, args)
+      if (args[1] === 'list') return response({ agents: [], truncated: false })
+      if (args[1] === 'installed') return response({ agents: [{ id: 'codex', name: 'Codex', default: true }] })
+      return null
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  try {
+    const first = await worker.request('chat.context', { follow: true })
+    assert.equal(first.context.kind, 'switching')
+    assert.deepEqual(first.focus, { kind: 'chat', sessionId: 'settled-chat' })
+  } finally {
+    await worker.deactivate()
+  }
 })

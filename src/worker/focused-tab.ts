@@ -59,6 +59,8 @@ export function selectedTab(db: DatabaseSync, workspace: string): ChatFocus {
     : { kind: 'unavailable' }
 }
 
+const SQLITE_BUSY_TIMEOUT_MS = 1_000
+
 export async function readFocus(workspace: string): Promise<ChatFocus> {
   const root = process.env.ORCA_USER_DATA_PATH
   if (!root) return { kind: 'unavailable' }
@@ -68,6 +70,7 @@ export async function readFocus(workspace: string): Promise<ChatFocus> {
     const { DatabaseSync } = await import('node:sqlite')
     const db = new DatabaseSync(join(root, 'profiles', profile, 'profile-state.db'), { readOnly: true })
     try {
+      db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`)
       return selectedTab(db, workspace)
     } finally {
       db.close()

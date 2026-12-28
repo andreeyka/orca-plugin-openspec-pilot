@@ -285,3 +285,124 @@ test('verification and archiving are distinct actions and neither advances the s
     await view.unmount()
   }
 })
+
+test('switching workspaces in control view retries through layout lag without flashing a focus warning', async () => {
+  const first = scenarios.step0FreshWorkspace.requests
+  const second = scenarios.multipleChats.requests
+  let currentWorkspace: 'first' | 'second' = 'first'
+  let secondReads = 0
+  const host = mockHost({ requests: {
+    ...first,
+    'workspace.get': input => (currentWorkspace === 'first' ? first : second)['workspace.get'](input),
+    'chat.focus': () => currentWorkspace === 'first' ? { kind: 'outside' } : second['chat.focus'](),
+    'chat.context': input => {
+      if (currentWorkspace === 'first') return first['chat.context'](input)
+      secondReads++
+      const target = second['chat.context'](input)
+      return secondReads === 1 ? { ...target, focus: { kind: 'unavailable' } } : target
+    }
+  } })
+  mock.timers.enable({ apis: ['setInterval'] })
+  try {
+    const view = await mount(pilot, { host, visible: true, locale: 'en' })
+    try {
+      assert.ok(view.find({ text: 'Create plan…' }))
+      currentWorkspace = 'second'
+      await view.emit('workspace.changed', {
+        context: { workspaceId: 'w2', displayName: 'NOTE-42', branch: 'feat/note-42-offline-sync', terminals: [] }
+      })
+      assert.equal(secondReads, 1)
+      assert.ok(view.find({ type: 'Skeleton' }))
+      assert.equal(view.find({ text: /Could not confirm the active chat/ }), null)
+      mock.timers.tick(500)
+      await view.settled()
+      assert.equal(secondReads, 2)
+      assert.ok(view.find({ text: 'Merge conflicts' }))
+      assert.equal(view.find({ text: /Could not confirm the active chat/ }), null)
+      assert.equal(view.find({ type: 'Skeleton' }), null)
+      assert.deepEqual(view.errors, [])
+    } finally {
+      await view.unmount()
+    }
+  } finally {
+    mock.timers.reset()
+  }
+})
+
+test('switching to an unfocused or non-local workspace settles immediately without focus retries', async () => {
+  const first = scenarios.multipleChats.requests
+  const remote = scenarios.workspaceNotLocal.requests
+  let switched = false
+  let remoteReads = 0
+  const host = mockHost({ requests: {
+    ...first,
+    'workspace.get': input => (switched ? remote : first)['workspace.get'](input),
+    'chat.focus': () => switched ? { kind: 'unavailable' } : first['chat.focus'](),
+    'chat.context': input => {
+      if (!switched) return first['chat.context'](input)
+      remoteReads++
+      return { workspaceId: null, context: { kind: 'unavailable', problem: 'Remote workspace unsupported.' } }
+    }
+  } })
+  const view = await mount(pilot, { host, visible: true, locale: 'en' })
+  try {
+    assert.ok(view.find({ text: 'Merge conflicts' }))
+    switched = true
+    await view.emit('workspace.changed', {
+      context: { workspaceId: 'remote-1', displayName: 'Remote', branch: 'main', terminals: [] }
+    })
+    assert.equal(remoteReads, 1)
+    assert.equal(view.find({ type: 'EmptyState' })?.props.title, 'Workspace not found')
+    assert.equal(view.find({ type: 'Skeleton' }), null)
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('an unresolved focused chat quietly recovers after a slow startup without spamming focus checks', async () => {
+  const first = scenarios.questionInActiveTab.requests
+  const second = scenarios.multipleChats.requests
+  const issue = 'Could not confirm the active chat.'
+  let reads = 0
+  let ready = false
+  const host = mockHost({ requests: {
+    ...first,
+    'chat.focus': () => second['chat.focus'](),
+    'chat.context': input => {
+      reads++
+      if (reads === 1) return first['chat.context'](input)
+      const target = second['chat.context'](input)
+      return ready ? target : { ...target, context: { kind: 'unavailable', problem: issue } }
+    }
+  } })
+  mock.timers.enable({ apis: ['setInterval'] })
+  try {
+    const view = await mount(pilot, { host, visible: true, locale: 'en' })
+    try {
+      const tick = async () => {
+        mock.timers.tick(500)
+        await view.settled()
+      }
+      await view.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'p1', state: 'working', receivedAt: 1 })
+      await tick()
+      await tick()
+      assert.ok(view.find({ text: issue }))
+      assert.equal(reads, 4)
+      ready = true
+      for (let i = 0; i < 5; i++) {
+        await tick()
+        assert.equal(reads, 4)
+      }
+      await tick()
+      assert.equal(reads, 5)
+      assert.ok(view.find({ text: 'Merge conflicts' }))
+      assert.equal(view.find({ text: issue }), null)
+      assert.deepEqual(view.errors, [])
+    } finally {
+      await view.unmount()
+    }
+  } finally {
+    mock.timers.reset()
+  }
+})

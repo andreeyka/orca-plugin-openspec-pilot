@@ -227,13 +227,13 @@ The system SHALL let the user reset a locked, matched or sealed workspace, askin
 Pilot SHALL persist the exact recipient of the first confirmed guided delivery for each workspace. Both views and the worker SHALL enforce this link. A confirmed workspace reset SHALL remove it.
 
 #### Scenario: Choosing another tab
-- **WHEN** the user switches away from the linked chat or terminal pane
+- **WHEN** the user switches away from the linked chat or terminal pane, including to an unstarted chat tab
 - **THEN** both views show where to return and hide the workspace actions and recipient selector
 - **AND** the worker neither reads the other chat's messages nor allows dispatch, binding or reset from that tab
 - **AND** returning to the linked session restores the current stage
 
 #### Scenario: The linked chat closes
-- **WHEN** the linked recipient is missing from a complete list and the user opens another chat in the same workspace
+- **WHEN** the linked recipient is missing from a complete list and the user opens another chat in the same workspace, including an unstarted chat tab
 - **THEN** the user can review the new recipient and confirm moving Pilot
 - **AND** the worker rechecks the workspace, active session and absence of the previous recipient
 - **AND** only the recipient changes, preserving the plan, stage and pending plan request without sending anything
@@ -271,11 +271,18 @@ The panel SHALL use native chats in the focused local workspace and address each
 - **AND** a later selection supersedes pending results, including failures
 - **AND** an ordinary status refresh for the same chat leaves its controls in place
 
+#### Scenario: An unstarted native chat tab is already open
+- **WHEN** the focused workspace has an active native chat tab whose session is not yet listed by `orca agent list`, and Orca confirms it as an empty native chat with no prior entries
+- **THEN** the control panel recognizes that open chat as ready, previews commands for its agent and delivers directly to its session ID without launching a second chat tab
+- **AND** if Orca reports an unlisted chat as already working, blocked or waiting, Pilot shows that status and blocks dispatch instead of showing an unknown-chat error
+- **AND** an unlisted transcript with prior entries and no live state stays unconfirmed and never falls back to another chat
+
 #### Scenario: The tab layout and chat list settle at different times
-- **WHEN** Pilot cannot confirm the recipient during a chat switch
+- **WHEN** Pilot cannot confirm the recipient during a chat or workspace switch
 - **THEN** the panel keeps the loading placeholders while it retries on the next two visible focus checks
 - **AND** a successful check resumes loading the selected chat without showing a temporary warning
-- **AND** if the recipient remains uncertain, Pilot shows the reason and keeps delivery disabled
+- **AND** if the recipient remains uncertain, Pilot shows the reason, keeps delivery disabled and quietly rechecks while visible so a slow session startup recovers without manual refresh
+- **AND** switching to an unfocused or non-local workspace resolves immediately without waiting for focus retries
 
 #### Scenario: Selected conversation closes
 - **WHEN** the chosen chat disappears while a draft is open before Pilot is linked
